@@ -1,5 +1,7 @@
 """Tests for module oidc.checks"""
 
+import sys
+
 from django.core.checks import Tags, run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
 
@@ -44,6 +46,10 @@ class RequestModeCheckTestCase(SimpleTestCase):
         self.assertEqual(request_mode_warnings(), [])
 
 
+# One digit more than Python prints. With PYTHONINTMAXSTRDIGITS=0 there is
+# no limit, and the case that uses it fails.
+_TOO_LONG_TO_PRINT = 10 ** sys.get_int_max_str_digits()
+
 _LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 _REDIS = {"default": {"BACKEND": "django_redis.cache.RedisCache"}}
 
@@ -62,6 +68,19 @@ class TestFreshAuthenticationCheck(TestCase):
         warnings = check_step_up_demands_fresh_authentication()
 
         self.assertEqual([w.id for w in warnings], ["oidc.W001"])
+
+    def test_the_warning_follows_the_value_that_is_sent(self):
+        """A bad MAX_AGE is sent as 0, so it forces the prompt. Text of
+        digits is sent as it reads."""
+        for max_age, warned in ((True, False), (-5, False), ("600", True)):
+            servers = {"kc": {"STEP_UP": {"MAX_AGE": max_age}}}
+            with (
+                self.subTest(max_age=max_age),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_demands_fresh_authentication()]
+
+                self.assertEqual(ids, ["oidc.W001"] if warned else [])
 
 
 class TestGrantCacheCheck(TestCase):
@@ -205,7 +224,7 @@ class TestStepUpConfigurationCheck(TestCase):
                 MAX_AUTH_AGE_SECONDS=10**12
             ),
             "a SATISFIED_BY level too long to print": _with_step_up(
-                SATISFIED_BY=[10**5000]
+                SATISFIED_BY=[_TOO_LONG_TO_PRINT]
             ),
             "a percent-encoded login callback": _with_step_up(
                 REDIRECT_URI="https://app.example/oidc/k%63/callback"
@@ -215,12 +234,18 @@ class TestStepUpConfigurationCheck(TestCase):
             ),
             "a zero MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=0),
             "a bool MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=True),
-            "a text MAX_AGE": _with_step_up(MAX_AGE="0"),
+            "a MAX_AGE that is not a number": _with_step_up(MAX_AGE="zero"),
+            "a MAX_AGE over a day": _with_step_up(MAX_AGE=10**5),
             "a negative MAX_AGE": _with_step_up(MAX_AGE=-1),
             "a null REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME=None),
             "a text REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME="false"),
             "a null REQUIRE_VERIFIED_EMAIL": _with_step_up(REQUIRE_VERIFIED_EMAIL=None),
-            "a text AUTH_TIME_SKEW_SECONDS": _with_step_up(AUTH_TIME_SKEW_SECONDS="5"),
+            "an AUTH_TIME_SKEW_SECONDS that is not a number": _with_step_up(
+                AUTH_TIME_SKEW_SECONDS="5s"
+            ),
+            "an AUTH_TIME_SKEW_SECONDS as long as the age limit": _with_step_up(
+                AUTH_TIME_SKEW_SECONDS=300, MAX_AUTH_AGE_SECONDS=300
+            ),
             "a negative AUTH_TIME_SKEW_SECONDS": _with_step_up(
                 AUTH_TIME_SKEW_SECONDS=-1
             ),
@@ -250,12 +275,15 @@ class TestStepUpConfigurationCheck(TestCase):
 
     def test_shapes_that_work_at_runtime_are_accepted(self):
         """A frozenset level list, numeric-string time settings, an explicit
-        MAX_AGE of None (sent as 0) and a blank PROMPT (sent as none) all work
-        when a step-up runs, so refusing them at startup would be wrong."""
+        MAX_AGE of None (sent as 0) and a blank PROMPT (which sends no prompt
+        parameter) all work when a step-up runs, so refusing them at startup
+        would be wrong."""
         with override_settings(
             OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
                 SATISFIED_BY=frozenset({"gold"}),
                 MAX_AUTH_AGE_SECONDS="600",
+                MAX_AGE="0",
+                AUTH_TIME_SKEW_SECONDS="5",
                 PROMPT="",
             ),
             STEP_UP_GRANT_TTL="300",
@@ -292,16 +320,14 @@ class TestStepUpConfigurationCheck(TestCase):
         )
     )
     def test_a_path_prefix_is_removed_before_the_route_is_found(self):
-        """A deployment under a prefix serves the login callback there."""
-        from django.urls import set_script_prefix
-
-        set_script_prefix("/api/")
-        try:
+        """A deployment under FORCE_SCRIPT_NAME serves the login callback
+        there. The prefix is the only one a management command can see."""
+        with override_settings(FORCE_SCRIPT_NAME="/api"):
             self.assertEqual(
                 [e.id for e in check_step_up_configuration()], ["oidc.E003"]
             )
-        finally:
-            set_script_prefix("/")
+        with override_settings(FORCE_SCRIPT_NAME=None):
+            self.assertEqual(check_step_up_configuration(), [])
 
     def test_a_cache_that_does_not_wait_for_replies_is_an_error(self):
         """A grant could be spent twice."""

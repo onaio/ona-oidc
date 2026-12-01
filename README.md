@@ -227,17 +227,19 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
-| `MAX_AGE` | `max_age` sent to the provider. Default `0`, which forces a new factor. |
+| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which forces a new factor. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
-| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be. Default `300`. |
-| `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow. Default `0`. |
+| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
+| `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. |
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
-from 1 to 86400 seconds. The default is 300. The `oidc.E003` system check
-refuses a bad value in any of these settings. The cache must be shared by
+from 1 to 86400 seconds. The default is 300. A time setting may be an int
+or text of digits, such as `"300"`. At run time, a bad time setting falls
+back to its default, and the `oidc.E003` system check refuses a bad value
+in any of these settings. The cache must be shared by
 every process, and it must confirm each write and delete.
 
 ### Step-up popup

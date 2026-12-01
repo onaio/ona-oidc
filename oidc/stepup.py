@@ -22,6 +22,7 @@ result, and how to remember that a step-up happened.
 import json
 import logging
 import math
+import re
 import time
 from html import escape
 from typing import Any, Callable, Optional, Tuple
@@ -60,9 +61,9 @@ DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
 
 DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 
-#: The most ``MAX_AUTH_AGE_SECONDS`` may be. An older authentication is not a
+#: The most any step-up time setting may be. An older authentication is not a
 #: fresh factor.
-MAX_AUTH_AGE_LIMIT_SECONDS = 24 * 60 * 60
+TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
@@ -139,6 +140,8 @@ def build_step_up_url(
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
 
+    :raises ValueError: when the server has no authorization endpoint, no
+        step-up ``REDIRECT_URI`` or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -210,14 +213,17 @@ def build_step_up_url(
     return _with_query(client.authorization_endpoint, params), state
 
 
+def parse_max_age(config: dict) -> Optional[int]:
+    """``MAX_AGE`` as seconds, or None when it is not valid. Unset is 0."""
+    return parse_seconds(
+        config.get("MAX_AGE") or 0, TIME_SETTING_LIMIT_SECONDS, minimum=0
+    )
+
+
 def _max_age(config: dict) -> int:
-    """``MAX_AGE``, or 0 when it is not an int of 0 or more. A bad value
-    must not lose the forced prompt. The ``oidc.E003`` system check reports
-    it."""
-    value = config.get("MAX_AGE") or 0
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return 0
-    return value
+    """0 for a bad value, so that it cannot lose the forced prompt. The
+    ``oidc.E003`` system check reports it."""
+    return parse_max_age(config) or 0
 
 
 def _with_query(endpoint: str, params: dict) -> str:
@@ -343,22 +349,33 @@ def _auth_time(claims: dict) -> Optional[float]:
     return auth_time if math.isfinite(auth_time) else None
 
 
-def _auth_time_skew(config: dict) -> int:
-    skew = config.get("AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS)
-    if isinstance(skew, bool) or not isinstance(skew, int) or skew < 0:
-        return DEFAULT_AUTH_TIME_SKEW_SECONDS
+def parse_max_auth_age(config: dict) -> Optional[int]:
+    """``MAX_AUTH_AGE_SECONDS`` as seconds, or None when it is not valid."""
+    value = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
+    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS)
+
+
+def parse_auth_time_skew(config: dict) -> Optional[int]:
+    """``AUTH_TIME_SKEW_SECONDS`` as seconds, or None when it is not valid.
+
+    It must be less than the age limit. Otherwise a session from before the
+    flow passes both checks.
+    """
+    value = config.get("AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS)
+    skew = parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum=0)
+    if skew is None or skew >= _max_auth_age(config):
+        return None
     return skew
 
 
-def _max_auth_age(config: dict) -> int:
-    """The default, which is short, when the setting is not valid.
+def _auth_time_skew(config: dict) -> int:
+    return parse_auth_time_skew(config) or DEFAULT_AUTH_TIME_SKEW_SECONDS
 
-    A bad value must not remove the limit. The ``oidc.E003`` system check
-    reports it.
-    """
-    value = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
-    seconds = parse_seconds(value, MAX_AUTH_AGE_LIMIT_SECONDS)
-    return seconds or DEFAULT_MAX_AUTH_AGE_SECONDS
+
+def _max_auth_age(config: dict) -> int:
+    """The default, which is short, for a bad value, so that it cannot remove
+    the limit. The ``oidc.E003`` system check reports it."""
+    return parse_max_auth_age(config) or DEFAULT_MAX_AUTH_AGE_SECONDS
 
 
 def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) -> bool:
@@ -426,7 +443,7 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
     if not parsed:
         raise ValueError("must list at least one level")
     if len(levels) != len(parsed):
-        raise ValueError("must hold only ints, or non-blank text with no spaces")
+        raise ValueError("must hold only levels: ints, or text with no spaces")
     if isinstance(value, (set, frozenset)):
         return tuple(sorted(levels))
     return tuple(levels)
@@ -643,6 +660,11 @@ def _is_the_email_claim(claims: dict, expected: Any) -> bool:
     return address is not None and address == _comparable(expected, True)
 
 
+#: A host name or an IPv6 address. A browser refuses a target with any other
+#: character in the host.
+_HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
+
+
 def _origin_of(value: Any) -> Optional[str]:
     """The ``scheme://host[:port]`` of an http or https URL, or None.
 
@@ -657,7 +679,7 @@ def _origin_of(value: Any) -> Optional[str]:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
-    if "@" in parts.netloc or port == 0:
+    if "@" in parts.netloc or port == 0 or not _HOST.fullmatch(parts.hostname):
         return None
     return f"{parts.scheme}://{parts.netloc}"
 

@@ -145,9 +145,11 @@ class StepUpCallbackMixin:
         the popup can lose its opener when it goes to the provider, and the
         result does not arrive.
         """
-        origin = getattr(self, "step_up_popup_origin", None) or getattr(
-            settings, self.step_up_popup_origin_setting, ""
-        )
+        origin = getattr(self, "step_up_popup_origin", None)
+        source = "step_up_popup_origin"
+        if not origin:
+            origin = getattr(settings, self.step_up_popup_origin_setting, "")
+            source = self.step_up_popup_origin_setting
         request = getattr(self, "request", None)
         html = render_step_up_popup(
             origin,
@@ -159,7 +161,7 @@ class StepUpCallbackMixin:
             logger.error(
                 "step-up: %s is not an http or https URL; cannot return the "
                 "result to the opener",
-                self.step_up_popup_origin_setting,
+                source,
             )
             response = HttpResponse(
                 "<!doctype html><title>Verification</title>"

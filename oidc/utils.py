@@ -137,19 +137,22 @@ class CacheWriteFailed(RuntimeError):
     """The cache did not store a new entry, so a flow that needs it fails."""
 
 
-def parse_seconds(value: Any, maximum: int) -> Optional[int]:
-    """``value`` as whole seconds from 1 to ``maximum``, or None.
+def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
+    """``value`` as whole seconds from ``minimum`` to ``maximum``, or None.
 
-    Text such as ``"300"`` is accepted, because settings often come from the
-    environment. A bool or a fraction is not a number of seconds.
+    Text of ASCII digits, such as ``"300"``, is accepted, because settings
+    often come from the environment. Text longer than ``maximum`` is refused
+    before ``int()``, which raises for more than 4300 digits. A bool or a
+    fraction is not a number of seconds.
     """
     if isinstance(value, str):
-        if not (value.isascii() and value.isdigit()):
+        digits = value.isascii() and value.isdigit()
+        if not digits or len(value) > len(str(maximum)):
             return None
         value = int(value)
     if isinstance(value, bool) or not isinstance(value, int):
         return None
-    return value if 0 < value <= maximum else None
+    return value if minimum <= value <= maximum else None
 
 
 def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:

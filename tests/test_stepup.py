@@ -2,6 +2,7 @@
 
 import json
 import math
+import sys
 import time
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -154,14 +155,31 @@ class TestBuildStepUpUrl(TestCase):
         prove a factor for nothing. No state is stored either."""
         with (
             patch("oidc.stepup.add_to_cache") as store,
-            self.assertRaises(ValueError),
+            self.assertRaisesRegex(ValueError, "SATISFIED_BY"),
         ):
             build_step_up_url("kc")
         store.assert_not_called()
 
+    def test_a_configured_max_age_is_sent(self):
+        """Text of digits is sent as the int is."""
+        for max_age in (600, "600"):
+            servers = {
+                "kc": {
+                    **KEYCLOAK,
+                    "STEP_UP": {**KEYCLOAK["STEP_UP"], "MAX_AGE": max_age},
+                }
+            }
+            with (
+                self.subTest(max_age=max_age),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                url, _ = build_step_up_url("kc")
+
+                self.assertEqual(parse_qs(urlparse(url).query)["max_age"], ["600"])
+
     def test_a_max_age_that_is_not_valid_is_sent_as_zero(self):
         """A bad value must not lose the forced prompt."""
-        for max_age in (True, -1, "0 ", float("nan")):
+        for max_age in (True, -1, "0 ", float("nan"), 10**5, "9" * 5000):
             servers = {
                 "kc": {
                     **KEYCLOAK,
@@ -536,6 +554,28 @@ class TestRedeemStepUp(TestCase):
         self.assertIsNone(within[2])
         self.assertEqual(beyond[2], "auth_time_stale")
 
+    def test_a_skew_as_long_as_the_age_limit_is_no_allowance(self):
+        """Otherwise a session from before the flow passes both checks."""
+        started_at = 1_000_000.75
+        servers = {
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {
+                    **KEYCLOAK["STEP_UP"],
+                    "AUTH_TIME_SKEW_SECONDS": 300,
+                    "MAX_AUTH_AGE_SECONDS": 300,
+                },
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            _, _, reason = _redeem_with(
+                {"acr": "gold", "auth_time": math.floor(started_at) - 1},
+                "kc",
+                _start_flow_at(started_at),
+            )
+
+        self.assertEqual(reason, "auth_time_stale")
+
     def test_an_authentication_during_the_flow_is_accepted(self):
         _, state = build_step_up_url("kc")
 
@@ -756,18 +796,19 @@ class TestVerifyAssurance(TestCase):
 
     def test_the_configured_age_limit_is_the_one_applied(self):
         """120 rather than the default 300, so a setting that is ignored
-        or misspelled fails here."""
-        config = {**KEYCLOAK["STEP_UP"], "MAX_AUTH_AGE_SECONDS": 120}
+        or misspelled fails here. Text of digits works as the int does."""
+        for limit in (120, "120"):
+            config = {**KEYCLOAK["STEP_UP"], "MAX_AUTH_AGE_SECONDS": limit}
+            with self.subTest(limit=limit):
+                within = verify_assurance(
+                    {"acr": "gold", "auth_time": time.time() - 110}, config
+                )
+                beyond = verify_assurance(
+                    {"acr": "gold", "auth_time": time.time() - 130}, config
+                )
 
-        within = verify_assurance(
-            {"acr": "gold", "auth_time": time.time() - 110}, config
-        )
-        beyond = verify_assurance(
-            {"acr": "gold", "auth_time": time.time() - 130}, config
-        )
-
-        self.assertEqual(within, (True, ""))
-        self.assertEqual(beyond, (False, "auth_time_stale"))
+                self.assertEqual(within, (True, ""))
+                self.assertEqual(beyond, (False, "auth_time_stale"))
 
     def test_an_auth_time_too_large_for_a_float_is_refused(self):
         """JSON decodes a 400-digit number as an int that float() cannot
@@ -1040,11 +1081,13 @@ class TestPopupRendering(TestCase):
     def test_a_wildcard_origin_renders_nothing(self):
         self.assertEqual(render_step_up_popup("*", grant="g-1"), "")
 
-    def test_only_an_http_url_renders(self):
-        """postMessage throws for a target that is not a URL, inside a popup
-        where nobody sees it."""
+    def test_a_target_that_is_not_a_credential_free_http_url_renders_nothing(self):
+        """postMessage throws for a target that a browser cannot parse,
+        inside a popup where nobody sees it. A URL with credentials or port 0
+        names no origin to post to."""
         for origin in (
             "app.example",
+            "https://app example",
             "https://user@app.example",
             "https://app.example:0",
             "https://[app",
@@ -1172,7 +1215,8 @@ class TestProviderMisbehaviour(TestCase):
     def test_a_list_with_an_invalid_level_is_refused_whole(self):
         """The request and the callback read the same list. Part of it cannot
         be accepted while the rest is ignored."""
-        for invalid in (None, True, 2.0, "", "gold silver"):
+        too_long_to_print = 10 ** sys.get_int_max_str_digits()
+        for invalid in (None, True, 2.0, "", "gold silver", too_long_to_print):
             config = {
                 "CLAIM": "acr",
                 "SATISFIED_BY": ["gold", invalid],

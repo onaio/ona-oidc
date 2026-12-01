@@ -403,7 +403,7 @@ class TestStepUpCallbackMixin(TestCase):
         """The popup must report a failure, not hand over a grant that fails
         on its first use. A refused write and a lost connection both count,
         because the state and the code are already used."""
-        from oidc.stepup_grants import issue_grant
+        from oidc.stepup_grants import issue_grant, spend_grant
         from oidc.stepup_viewsets import StepUpCallbackMixin
 
         class View(StepUpCallbackMixin):
@@ -414,6 +414,11 @@ class TestStepUpCallbackMixin(TestCase):
                 return issue_grant("ana", context["audience"])
 
         claims = self._fresh(acr="gold", email="ana@example.org")
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        grant, reason = self._complete(View(), claims, state)
+        self.assertIsNone(reason)
+        self.assertTrue(spend_grant("ana", "reveal", grant))
+
         for failure in ({"return_value": False}, {"side_effect": ConnectionError}):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
             with (

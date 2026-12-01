@@ -18,6 +18,7 @@ from oidc.utils import (
     email_claim_is_unverified,
     get_login_query_param_allowlist,
     is_safe_login_redirect,
+    parse_seconds,
     str_to_bool,
 )
 from tests.error_reports import escaped_frames, reported_locals
@@ -276,6 +277,40 @@ class TestEmailClaimIsUnverified(TestCase):
         """str_to_bool passes None and ints through unchanged."""
         self.assertIs(email_claim_is_unverified({}, None), False)
         self.assertIs(email_claim_is_unverified({}, 1), True)
+
+
+class TestParseSeconds(TestCase):
+    """The one reading of every step-up time setting."""
+
+    def test_the_range_is_inclusive(self):
+        self.assertEqual(parse_seconds(1, 60), 1)
+        self.assertEqual(parse_seconds(60, 60), 60)
+        self.assertEqual(parse_seconds(0, 60, minimum=0), 0)
+        self.assertIsNone(parse_seconds(0, 60))
+        self.assertIsNone(parse_seconds(61, 60))
+
+    def test_text_of_ascii_digits_is_read_as_the_int(self):
+        """Settings often come from the environment."""
+        self.assertEqual(parse_seconds("60", 60), 60)
+        self.assertEqual(parse_seconds("060", 600), 60)
+
+    def test_anything_else_is_not_seconds(self):
+        """``int()`` accepts padding, underscores and other scripts' digits,
+        and raises for text of more than 4300 digits."""
+        for value in (
+            " 60",
+            "6_0",
+            "\uff16\uff10",
+            "\u00b2",
+            "-1",
+            "9" * 5000,
+            True,
+            1.5,
+            None,
+            [60],
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_seconds(value, 86400))
 
 
 class TestAddToCache(TestCase):

@@ -9,10 +9,16 @@ from django.conf import settings
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
-from django.urls import Resolver404, get_script_prefix, resolve
+from django.urls import Resolver404, resolve
 from django.utils.module_loading import import_string
 
-from oidc.stepup import MAX_AUTH_AGE_LIMIT_SECONDS, parse_levels
+from oidc.stepup import (
+    TIME_SETTING_LIMIT_SECONDS,
+    parse_auth_time_skew,
+    parse_levels,
+    parse_max_age,
+    parse_max_auth_age,
+)
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.utils import parse_seconds
 
@@ -61,7 +67,7 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     offenders = sorted(
         name
         for name, block in _step_up_blocks().items()
-        if isinstance(block, Mapping) and block.get("MAX_AGE", 0)
+        if isinstance(block, Mapping) and (parse_max_age(block) or 0) > 0
     )
     if not offenders:
         return []
@@ -116,10 +122,10 @@ def _text_problem(block, key: str, optional: bool = False):
     value = block.get(key)
     if optional and value is None:
         return None
+    if value is not None and not isinstance(value, str):
+        return f"STEP_UP[{key!r}] must be a string"
     if not value:
         return f"STEP_UP[{key!r}] is unset"
-    if not isinstance(value, str):
-        return f"STEP_UP[{key!r}] must be a string"
     if not value.strip() or value != value.strip():
         return f"STEP_UP[{key!r}] must be text with no space at either end"
     return None
@@ -131,11 +137,30 @@ def _bool_problem(block, key: str):
     return None
 
 
-def _skew_problem(block):
-    skew = block.get("AUTH_TIME_SKEW_SECONDS", 0)
-    if isinstance(skew, bool) or not isinstance(skew, int) or skew < 0:
-        return "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be an int of 0 or more"
-    return None
+def _seconds_problems(block) -> list:
+    """Each time setting as the run time reads it. A bad value there falls
+    back to a safe default, so only this check reports it."""
+    limit = TIME_SETTING_LIMIT_SECONDS
+    return [
+        message
+        for invalid, message in (
+            (
+                "MAX_AUTH_AGE_SECONDS" in block and parse_max_auth_age(block) is None,
+                f"STEP_UP['MAX_AUTH_AGE_SECONDS'] must be whole seconds from 1 to "
+                f"{limit}",
+            ),
+            (
+                parse_max_age(block) is None,
+                f"STEP_UP['MAX_AGE'] must be whole seconds from 0 to {limit}",
+            ),
+            (
+                parse_auth_time_skew(block) is None,
+                "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds from 0 "
+                "to less than MAX_AUTH_AGE_SECONDS",
+            ),
+        )
+        if invalid
+    ]
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -161,7 +186,11 @@ def _routes_to_login_callback(path: str) -> bool:
     route.
     """
     path = unquote(path) or "/"
-    prefix = get_script_prefix()
+    # Only FORCE_SCRIPT_NAME is known when a management command runs. A
+    # prefix that the server sends as SCRIPT_NAME is not seen here.
+    prefix = getattr(settings, "FORCE_SCRIPT_NAME", None) or "/"
+    if not prefix.endswith("/"):
+        prefix += "/"
     if prefix != "/" and path.startswith(prefix):
         path = "/" + path[len(prefix) :]
     try:
@@ -229,7 +258,6 @@ def _cache_problems() -> list:
 def _step_up_problems(block, server) -> list:
     if not isinstance(block, Mapping):
         return ["STEP_UP must be a dict"]
-    max_age = block.get("MAX_AGE") or 0
     problems = [
         _redirect_uri_problem(block, server),
         _text_problem(block, "CLAIM"),
@@ -237,22 +265,9 @@ def _step_up_problems(block, server) -> list:
         _text_problem(block, "SUBJECT_FIELD", optional=True),
         _prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
-        (
-            "STEP_UP['MAX_AUTH_AGE_SECONDS'] must be whole seconds from 1 to "
-            f"{MAX_AUTH_AGE_LIMIT_SECONDS}"
-            if "MAX_AUTH_AGE_SECONDS" in block
-            and parse_seconds(block["MAX_AUTH_AGE_SECONDS"], MAX_AUTH_AGE_LIMIT_SECONDS)
-            is None
-            else None
-        ),
-        (
-            "STEP_UP['MAX_AGE'] must be an int of 0 or more"
-            if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 0
-            else None
-        ),
+        *_seconds_problems(block),
         _bool_problem(block, "REQUIRE_AUTH_TIME"),
         _bool_problem(block, "REQUIRE_VERIFIED_EMAIL"),
-        _skew_problem(block),
     ]
     return [problem for problem in problems if problem]
 
