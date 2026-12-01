@@ -141,15 +141,17 @@ def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
     """``value`` as whole seconds from ``minimum`` to ``maximum``, or None.
 
     Text of ASCII digits, such as ``"300"``, is accepted, because settings
-    often come from the environment. Text longer than ``maximum`` is refused
-    before ``int()``, which raises for more than 4300 digits. A bool or a
-    fraction is not a number of seconds.
+    often come from the environment. Text with more significant digits than
+    ``maximum`` is refused before ``int()``, which raises for more than 4300
+    digits. A bool or a fraction is not a number of seconds.
     """
     if isinstance(value, str):
-        digits = value.isascii() and value.isdigit()
-        if not digits or len(value) > len(str(maximum)):
+        if not (value.isascii() and value.isdigit()):
             return None
-        value = int(value)
+        significant = value.lstrip("0") or "0"
+        if len(significant) > len(str(maximum)):
+            return None
+        value = int(significant)
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value if minimum <= value <= maximum else None

@@ -399,6 +399,25 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertNotIn("g-1", response.content.decode())
         self.assertEqual(response["Cache-Control"], "no-store")
 
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_the_view_attribute_is_used_before_the_setting(self):
+        """The log names the source that held the bad origin."""
+        view = self._view()
+        view.step_up_popup_origin = "*"
+
+        with self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs:
+            response = view.step_up_popup_response("g-1")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("step_up_popup_origin is not", logs.output[0])
+
+    @override_settings(STEP_UP_POPUP_ORIGIN="*")
+    def test_the_setting_is_named_when_it_holds_the_bad_origin(self):
+        with self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs:
+            self._view().step_up_popup_response("g-1")
+
+        self.assertIn("STEP_UP_POPUP_ORIGIN is not", logs.output[0])
+
     def test_a_grant_the_cache_did_not_store_is_a_refusal(self):
         """The popup must report a failure, not hand over a grant that fails
         on its first use. A refused write and a lost connection both count,

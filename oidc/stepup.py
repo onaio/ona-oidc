@@ -19,6 +19,7 @@ Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
 """
 
+import ipaddress
 import json
 import logging
 import math
@@ -213,17 +214,24 @@ def build_step_up_url(
     return _with_query(client.authorization_endpoint, params), state
 
 
-def parse_max_age(config: dict) -> Optional[int]:
-    """``MAX_AGE`` as seconds, or None when it is not valid. Unset is 0."""
-    return parse_seconds(
-        config.get("MAX_AGE") or 0, TIME_SETTING_LIMIT_SECONDS, minimum=0
-    )
+def seconds_setting(
+    config: dict, key: str, default: int, minimum: int = 1
+) -> Optional[int]:
+    """``config[key]`` as whole seconds up to a day, ``default`` when it is
+    unset, or None when it is not valid.
+
+    At run time a caller uses a safe default for None. The ``oidc.E003``
+    system check reports it.
+    """
+    value = config.get(key)
+    if value is None:
+        return default
+    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
 
 
 def _max_age(config: dict) -> int:
-    """0 for a bad value, so that it cannot lose the forced prompt. The
-    ``oidc.E003`` system check reports it."""
-    return parse_max_age(config) or 0
+    """0 for a bad value, so that it cannot lose the forced prompt."""
+    return seconds_setting(config, "MAX_AGE", 0, minimum=0) or 0
 
 
 def _with_query(endpoint: str, params: dict) -> str:
@@ -349,33 +357,24 @@ def _auth_time(claims: dict) -> Optional[float]:
     return auth_time if math.isfinite(auth_time) else None
 
 
-def parse_max_auth_age(config: dict) -> Optional[int]:
-    """``MAX_AUTH_AGE_SECONDS`` as seconds, or None when it is not valid."""
-    value = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
-    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS)
-
-
-def parse_auth_time_skew(config: dict) -> Optional[int]:
-    """``AUTH_TIME_SKEW_SECONDS`` as seconds, or None when it is not valid.
-
-    It must be less than the age limit. Otherwise a session from before the
-    flow passes both checks.
-    """
-    value = config.get("AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS)
-    skew = parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum=0)
-    if skew is None or skew >= _max_auth_age(config):
-        return None
-    return skew
+def _max_auth_age(config: dict) -> int:
+    """The default, which is short, for a bad value, so that it cannot remove
+    the limit."""
+    seconds = seconds_setting(
+        config, "MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS
+    )
+    return seconds or DEFAULT_MAX_AUTH_AGE_SECONDS
 
 
 def _auth_time_skew(config: dict) -> int:
-    return parse_auth_time_skew(config) or DEFAULT_AUTH_TIME_SKEW_SECONDS
-
-
-def _max_auth_age(config: dict) -> int:
-    """The default, which is short, for a bad value, so that it cannot remove
-    the limit. The ``oidc.E003`` system check reports it."""
-    return parse_max_auth_age(config) or DEFAULT_MAX_AUTH_AGE_SECONDS
+    """0 for a bad value. A skew as long as the age limit would make the
+    start-of-flow check refuse nothing."""
+    skew = seconds_setting(
+        config, "AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS, minimum=0
+    )
+    if skew is None or skew >= _max_auth_age(config):
+        return DEFAULT_AUTH_TIME_SKEW_SECONDS
+    return skew
 
 
 def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) -> bool:
@@ -400,11 +399,7 @@ def _as_level(value: Any) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    try:
-        text = str(value)
-    except ValueError:
-        # An int too long for Python to print, which no provider sends.
-        return None
+    text = str(value)
     if not text or any(char.isspace() for char in text):
         return None
     return text
@@ -443,7 +438,7 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
     if not parsed:
         raise ValueError("must list at least one level")
     if len(levels) != len(parsed):
-        raise ValueError("must hold only levels: ints, or text with no spaces")
+        raise ValueError("must hold only ints, or non-blank text with no spaces")
     if isinstance(value, (set, frozenset)):
         return tuple(sorted(levels))
     return tuple(levels)
@@ -660,9 +655,23 @@ def _is_the_email_claim(claims: dict, expected: Any) -> bool:
     return address is not None and address == _comparable(expected, True)
 
 
-#: A host name or an IPv6 address. A browser refuses a target with any other
-#: character in the host.
-_HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
+#: An ASCII host name. A browser converts an international name to this form.
+_HOST_NAME = re.compile(r"[a-z0-9._-]+")
+
+
+def _host_is_usable(hostname: str, bracketed: bool) -> bool:
+    """Whether a browser accepts this host in a ``postMessage`` target."""
+    if bracketed:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return False
+        return True
+    try:
+        ascii_name = hostname.encode("idna").decode("ascii")
+    except UnicodeError:
+        return False
+    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
 def _origin_of(value: Any) -> Optional[str]:
@@ -679,7 +688,11 @@ def _origin_of(value: Any) -> Optional[str]:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
-    if "@" in parts.netloc or port == 0 or not _HOST.fullmatch(parts.hostname):
+    if (
+        "@" in parts.netloc
+        or port == 0
+        or not _host_is_usable(parts.hostname, "[" in parts.netloc)
+    ):
         return None
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -694,8 +707,9 @@ def render_step_up_popup(
 
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
-    page listening. Returns empty unless ``target_origin`` is an http or
-    https URL, such as ``https://app.example``, so a caller can refuse loudly
+    page listening. Returns empty unless ``target_origin`` is a usable http or
+    https origin, such as ``https://app.example``, with no credentials and a
+    host that a browser accepts. So a caller can refuse loudly
     rather than ship a page whose ``postMessage`` throws inside a popup where
     nobody sees it, or posts to anyone. Only the origin of the URL is used.
 

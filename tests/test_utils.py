@@ -283,6 +283,7 @@ class TestParseSeconds(TestCase):
     """The one reading of every step-up time setting."""
 
     def test_the_range_is_inclusive(self):
+        """Both ends are valid values."""
         self.assertEqual(parse_seconds(1, 60), 1)
         self.assertEqual(parse_seconds(60, 60), 60)
         self.assertEqual(parse_seconds(0, 60, minimum=0), 0)
@@ -292,7 +293,8 @@ class TestParseSeconds(TestCase):
     def test_text_of_ascii_digits_is_read_as_the_int(self):
         """Settings often come from the environment."""
         self.assertEqual(parse_seconds("60", 60), 60)
-        self.assertEqual(parse_seconds("060", 600), 60)
+        self.assertEqual(parse_seconds("000300", 600), 300)
+        self.assertEqual(parse_seconds("0" * 5000 + "60", 600), 60)
 
     def test_anything_else_is_not_seconds(self):
         """``int()`` accepts padding, underscores and other scripts' digits,

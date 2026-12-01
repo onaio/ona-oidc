@@ -246,8 +246,9 @@ every process, and it must confirm each write and delete.
 
 A step-up callback built on `StepUpCallbackMixin` answers with a page
 that posts the result to the window that opened it. Set
-`STEP_UP_POPUP_ORIGIN` to the origin of that window. The callback page is
-sent with `Cross-Origin-Opener-Policy: unsafe-none`.
+`STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
+`step_up_popup_origin` on the view to use a different origin for that view.
+The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 
 The page that opens the popup also needs a compatible
 `Cross-Origin-Opener-Policy`. Django sends `same-origin` by default (see

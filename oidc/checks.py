@@ -13,11 +13,10 @@ from django.urls import Resolver404, resolve
 from django.utils.module_loading import import_string
 
 from oidc.stepup import (
+    DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
-    parse_auth_time_skew,
     parse_levels,
-    parse_max_age,
-    parse_max_auth_age,
+    seconds_setting,
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.utils import parse_seconds
@@ -67,7 +66,8 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     offenders = sorted(
         name
         for name, block in _step_up_blocks().items()
-        if isinstance(block, Mapping) and (parse_max_age(block) or 0) > 0
+        if isinstance(block, Mapping)
+        and (seconds_setting(block, "MAX_AGE", 0, minimum=0) or 0) > 0
     )
     if not offenders:
         return []
@@ -141,26 +141,24 @@ def _seconds_problems(block) -> list:
     """Each time setting as the run time reads it. A bad value there falls
     back to a safe default, so only this check reports it."""
     limit = TIME_SETTING_LIMIT_SECONDS
-    return [
-        message
-        for invalid, message in (
-            (
-                "MAX_AUTH_AGE_SECONDS" in block and parse_max_auth_age(block) is None,
-                f"STEP_UP['MAX_AUTH_AGE_SECONDS'] must be whole seconds from 1 to "
-                f"{limit}",
-            ),
-            (
-                parse_max_age(block) is None,
-                f"STEP_UP['MAX_AGE'] must be whole seconds from 0 to {limit}",
-            ),
-            (
-                parse_auth_time_skew(block) is None,
-                "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds from 0 "
-                "to less than MAX_AUTH_AGE_SECONDS",
-            ),
+    problems = []
+    max_auth_age = seconds_setting(
+        block, "MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS
+    )
+    if max_auth_age is None:
+        problems.append(
+            f"STEP_UP['MAX_AUTH_AGE_SECONDS'] must be whole seconds from 1 to {limit}"
         )
-        if invalid
-    ]
+    if seconds_setting(block, "MAX_AGE", 0, minimum=0) is None:
+        problems.append(f"STEP_UP['MAX_AGE'] must be whole seconds from 0 to {limit}")
+    skew = seconds_setting(block, "AUTH_TIME_SKEW_SECONDS", 0, minimum=0)
+    # Compared only with a valid age limit, so one bad setting is one error.
+    if skew is None or (max_auth_age is not None and skew >= max_auth_age):
+        problems.append(
+            "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds, less than "
+            "MAX_AUTH_AGE_SECONDS"
+        )
+    return problems
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}

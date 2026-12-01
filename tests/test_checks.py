@@ -1,7 +1,5 @@
 """Tests for module oidc.checks"""
 
-import sys
-
 from django.core.checks import Tags, run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
 
@@ -46,10 +44,6 @@ class RequestModeCheckTestCase(SimpleTestCase):
         self.assertEqual(request_mode_warnings(), [])
 
 
-# One digit more than Python prints. With PYTHONINTMAXSTRDIGITS=0 there is
-# no limit, and the case that uses it fails.
-_TOO_LONG_TO_PRINT = 10 ** sys.get_int_max_str_digits()
-
 _LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 _REDIS = {"default": {"BACKEND": "django_redis.cache.RedisCache"}}
 
@@ -70,7 +64,7 @@ class TestFreshAuthenticationCheck(TestCase):
         self.assertEqual([w.id for w in warnings], ["oidc.W001"])
 
     def test_the_warning_follows_the_value_that_is_sent(self):
-        """A bad MAX_AGE is sent as 0, so it forces the prompt. Text of
+        """A bad ``MAX_AGE`` is sent as 0, so it forces the prompt. Text of
         digits is sent as it reads."""
         for max_age, warned in ((True, False), (-5, False), ("600", True)):
             servers = {"kc": {"STEP_UP": {"MAX_AGE": max_age}}}
@@ -223,9 +217,6 @@ class TestStepUpConfigurationCheck(TestCase):
             "a MAX_AUTH_AGE_SECONDS over a day": _with_step_up(
                 MAX_AUTH_AGE_SECONDS=10**12
             ),
-            "a SATISFIED_BY level too long to print": _with_step_up(
-                SATISFIED_BY=[_TOO_LONG_TO_PRINT]
-            ),
             "a percent-encoded login callback": _with_step_up(
                 REDIRECT_URI="https://app.example/oidc/k%63/callback"
             ),
@@ -236,6 +227,7 @@ class TestStepUpConfigurationCheck(TestCase):
             "a bool MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=True),
             "a MAX_AGE that is not a number": _with_step_up(MAX_AGE="zero"),
             "a MAX_AGE over a day": _with_step_up(MAX_AGE=10**5),
+            "a false MAX_AGE": _with_step_up(MAX_AGE=False),
             "a negative MAX_AGE": _with_step_up(MAX_AGE=-1),
             "a null REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME=None),
             "a text REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME="false"),
@@ -320,7 +312,7 @@ class TestStepUpConfigurationCheck(TestCase):
         )
     )
     def test_a_path_prefix_is_removed_before_the_route_is_found(self):
-        """A deployment under FORCE_SCRIPT_NAME serves the login callback
+        """A deployment under ``FORCE_SCRIPT_NAME`` serves the login callback
         there. The prefix is the only one a management command can see."""
         with override_settings(FORCE_SCRIPT_NAME="/api"):
             self.assertEqual(

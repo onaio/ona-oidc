@@ -2,7 +2,6 @@
 
 import json
 import math
-import sys
 import time
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -1091,6 +1090,7 @@ class TestPopupRendering(TestCase):
             "https://user@app.example",
             "https://app.example:0",
             "https://[app",
+            "https://[v1.x]",
             "javascript://app.example",
             "null",
             None,
@@ -1107,11 +1107,16 @@ class TestPopupRendering(TestCase):
             ("https://app.example/", "https://app.example"),
             (" https://app.example/path?x=1#y ", "https://app.example"),
             ("http://localhost:3000", "http://localhost:3000"),
+            ("http://[::1]:8000/", "http://[::1]:8000"),
         ):
             with self.subTest(origin=origin):
                 html = render_step_up_popup(origin, grant="g-1")
 
                 self.assertIn(f'"g-1"}}, "{expected}");', html)
+
+    def test_an_international_host_renders(self):
+        """A browser converts the name to ASCII, so it is a valid target."""
+        self.assertTrue(render_step_up_popup("https://bücher.example", grant="g-1"))
 
     def test_an_unset_origin_renders_nothing(self):
         """postMessage(data, "") throws inside a popup, where nobody sees it.
@@ -1215,8 +1220,7 @@ class TestProviderMisbehaviour(TestCase):
     def test_a_list_with_an_invalid_level_is_refused_whole(self):
         """The request and the callback read the same list. Part of it cannot
         be accepted while the rest is ignored."""
-        too_long_to_print = 10 ** sys.get_int_max_str_digits()
-        for invalid in (None, True, 2.0, "", "gold silver", too_long_to_print):
+        for invalid in (None, True, 2.0, "", "gold silver"):
             config = {
                 "CLAIM": "acr",
                 "SATISFIED_BY": ["gold", invalid],
