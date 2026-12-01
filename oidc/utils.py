@@ -1,10 +1,12 @@
+import logging
 import math
 import re
 import secrets
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -14,6 +16,8 @@ import jwt
 from jwt.exceptions import InvalidTokenError
 
 import oidc.settings as default
+
+logger = logging.getLogger(__name__)
 
 
 @sensitive_variables()
@@ -131,6 +135,23 @@ def email_claim_is_unverified(claims: dict, require_claim: bool) -> bool:
 
 class CacheWriteFailed(RuntimeError):
     """The cache did not store a new entry, so a flow that needs it fails."""
+
+
+def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
+    """Store a new cache entry, or raise :class:`CacheWriteFailed`.
+
+    An error from the backend, such as a lost connection, raises
+    :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
+    as they handle a refused write. The log gives only the error type,
+    because the message can contain the key.
+    """
+    try:
+        stored = cache.add(key, value, timeout)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("could not store the %s (%s)", what, type(error).__name__)
+        raise CacheWriteFailed(f"the cache did not store the {what}") from None
+    if not stored:
+        raise CacheWriteFailed(f"the cache did not store the {what}")
 
 
 _TOKEN_BYTES = 32

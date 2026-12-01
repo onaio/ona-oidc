@@ -98,6 +98,18 @@ class TestStepUpConfigurationCheck(TestCase):
         broken = {
             "a STEP_UP that is not a dict": {"kc": {**KEYCLOAK, "STEP_UP": True}},
             "no REDIRECT_URI": _with_step_up(REDIRECT_URI=None),
+            "a bool REDIRECT_URI": _with_step_up(REDIRECT_URI=True),
+            "a blank REDIRECT_URI": _with_step_up(REDIRECT_URI="  "),
+            "a relative REDIRECT_URI": _with_step_up(REDIRECT_URI="/stepup/callback"),
+            "a REDIRECT_URI with another scheme": _with_step_up(
+                REDIRECT_URI="javascript://app.example/stepup/callback"
+            ),
+            "the login REDIRECT_URI": _with_step_up(
+                REDIRECT_URI=KEYCLOAK["REDIRECT_URI"]
+            ),
+            "the login REDIRECT_URI spelled differently": _with_step_up(
+                REDIRECT_URI="HTTPS://App.Example/oidc/kc/callback/"
+            ),
             "no CLAIM": _with_step_up(CLAIM=""),
             "a list CLAIM": _with_step_up(CLAIM=["acr"]),
             "a list SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=["email"]),
@@ -112,6 +124,13 @@ class TestStepUpConfigurationCheck(TestCase):
             "a dict SATISFIED_BY": _with_step_up(SATISFIED_BY={"gold": True}),
             "a SATISFIED_BY nothing can match": _with_step_up(
                 SATISFIED_BY=[None, True, 2.0]
+            ),
+            "a blank SATISFIED_BY level": _with_step_up(SATISFIED_BY=[""]),
+            "a SATISFIED_BY level with a space": _with_step_up(
+                SATISFIED_BY=["gold silver"]
+            ),
+            "a SATISFIED_BY with one invalid level": _with_step_up(
+                SATISFIED_BY=["gold", None]
             ),
             "a text MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS="300"),
             "a zero MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=0),
@@ -171,6 +190,25 @@ class TestStepUpConfigurationCheck(TestCase):
             OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
                 SUBJECT_CLAIM=None, SUBJECT_FIELD="email"
             )
+        ):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_cache_that_does_not_wait_for_replies_is_an_error(self):
+        """A grant could be spent twice."""
+        noreply = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.memcached.PyMemcacheCache",
+                "LOCATION": "127.0.0.1:11211",
+                "OPTIONS": {"default_noreply": True},
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=noreply):
+            self.assertEqual(
+                [e.id for e in check_step_up_configuration()], ["oidc.E003"]
+            )
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}},
+            CACHES=noreply,
         ):
             self.assertEqual(check_step_up_configuration(), [])
 

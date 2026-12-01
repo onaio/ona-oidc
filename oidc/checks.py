@@ -3,11 +3,12 @@ System checks for the oidc app
 """
 
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.checks import Error, Warning
 
-from oidc.stepup import LEVEL_COLLECTIONS, _as_level
+from oidc.stepup import parse_levels
 
 
 def _auth_servers() -> Mapping:
@@ -99,10 +100,10 @@ def _is_positive_int(value) -> bool:
 
 
 def _satisfied_by_problem(value):
-    if not isinstance(value, LEVEL_COLLECTIONS):
-        return "STEP_UP['SATISFIED_BY'] must be a list, tuple or set"
-    if not any(_as_level(item) is not None for item in value):
-        return "STEP_UP['SATISFIED_BY'] must list at least one text or int level"
+    try:
+        parse_levels(value)
+    except ValueError as error:
+        return f"STEP_UP['SATISFIED_BY'] {error}"
     return None
 
 
@@ -130,12 +131,53 @@ def _skew_problem(block):
     return None
 
 
-def _step_up_problems(block) -> list:
+def _comparable_uri(uri: str) -> tuple:
+    parts = urlsplit(uri.strip())
+    return (
+        parts.scheme.lower(),
+        parts.netloc.lower(),
+        parts.path.rstrip("/"),
+        parts.query,
+    )
+
+
+def _redirect_uri_problem(block, server):
+    """The step-up callback must be its own absolute URL.
+
+    The login callback cannot redeem a step-up state, so a step-up sent there
+    fails after the user proves a factor.
+    """
+    uri = block.get("REDIRECT_URI")
+    if not isinstance(uri, str) or not uri.strip():
+        return "STEP_UP['REDIRECT_URI'] must be a URL"
+    scheme, netloc, _path, _query = _comparable_uri(uri)
+    if scheme not in ("http", "https") or not netloc:
+        return "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL"
+    login_uri = server.get("REDIRECT_URI")
+    if isinstance(login_uri, str) and _comparable_uri(login_uri) == _comparable_uri(
+        uri
+    ):
+        return "STEP_UP['REDIRECT_URI'] must not be the login REDIRECT_URI"
+    return None
+
+
+def _cache_problems() -> list:
+    """With ``default_noreply``, pymemcache reports success for an ``add`` or a
+    ``delete`` without waiting for the server. Two requests could then both
+    spend one grant or redeem one state."""
+    caches = getattr(settings, "CACHES", {}) or {}
+    options = caches.get("default", {}).get("OPTIONS") or {}
+    if isinstance(options, Mapping) and options.get("default_noreply"):
+        return ["CACHES['default'] must not set OPTIONS['default_noreply']"]
+    return []
+
+
+def _step_up_problems(block, server) -> list:
     if not isinstance(block, Mapping):
         return ["STEP_UP must be a dict"]
     max_age = block.get("MAX_AGE") or 0
     problems = [
-        "STEP_UP['REDIRECT_URI'] is unset" if not block.get("REDIRECT_URI") else None,
+        _redirect_uri_problem(block, server),
         _text_problem(block, "CLAIM"),
         _text_problem(block, "SUBJECT_CLAIM", optional=True),
         _text_problem(block, "SUBJECT_FIELD", optional=True),
@@ -167,12 +209,14 @@ def check_step_up_configuration(app_configs=None, **kwargs):
     problems = [
         f"{name}: {problem}"
         for name, block in sorted(_step_up_blocks().items())
-        for problem in _step_up_problems(block)
+        for problem in _step_up_problems(block, _auth_servers()[name])
     ]
     if hasattr(settings, "STEP_UP_GRANT_TTL") and not _is_positive_int(
         settings.STEP_UP_GRANT_TTL
     ):
         problems.append("STEP_UP_GRANT_TTL must be a positive int")
+    if _step_up_blocks():
+        problems.extend(_cache_problems())
     return [
         Error(f"Step-up is misconfigured: {problem}.", id="oidc.E003")
         for problem in problems

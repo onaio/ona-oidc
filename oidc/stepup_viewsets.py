@@ -48,9 +48,10 @@ class StepUpCallbackMixin:
 
         Returns a refusal reason, or None to accept.
 
-        Runs after the code exchange but before the token's claims are
-        checked, so a state belonging to someone else is reported as such
-        rather than as a subject mismatch.
+        Runs before the state is used up and before the code exchange. A
+        refusal leaves the flow open for the session that started it, and a
+        state belonging to someone else is reported as such rather than as a
+        subject mismatch.
 
         The default refuses. An unbound state lets one user finish a flow,
         and act on its context, that another user started. Override this to
@@ -96,12 +97,13 @@ class StepUpCallbackMixin:
             logger.warning("step-up: no auth server carries a STEP_UP block")
             return None, "step_up_unavailable"
 
-        claims, context, reason = redeem_step_up(auth_server, code, state)
+        claims, context, reason = redeem_step_up(
+            auth_server,
+            code,
+            state,
+            check_context=lambda stored: self.verify_step_up_context(request, stored),
+        )
         if claims is None:
-            return None, reason
-
-        reason = self.verify_step_up_context(request, context)
-        if reason:
             return None, reason
 
         config = step_up_config(auth_server)

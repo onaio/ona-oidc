@@ -27,6 +27,16 @@ class RefusedWriteCache(LocMemCache):
         return None
 
 
+class UnreachableCache(LocMemCache):
+    """
+    Raises on ``add``, as Redis and Memcached backends do when the
+    connection fails.
+    """
+
+    def add(self, key, *args, **kwargs):
+        raise ConnectionError(f"lost the connection while storing {key}")
+
+
 class MemcachedKeyRulesCache(LocMemCache):
     """
     Raises for a key that Memcached refuses, as Django's Memcached backends

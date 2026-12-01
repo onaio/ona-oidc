@@ -11,6 +11,8 @@ import jwt
 from rest_framework.test import APIRequestFactory
 
 from oidc.utils import (
+    CacheWriteFailed,
+    add_to_cache,
     authenticate_sso,
     email_claim_is_unverified,
     get_login_query_param_allowlist,
@@ -273,3 +275,19 @@ class TestEmailClaimIsUnverified(TestCase):
         """str_to_bool passes None and ints through unchanged."""
         self.assertIs(email_claim_is_unverified({}, None), False)
         self.assertIs(email_claim_is_unverified({}, 1), True)
+
+
+class TestAddToCache(TestCase):
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_a_backend_error_is_logged_without_its_message(self):
+        """The message names the key, and a step-up key contains the grant."""
+        with self.assertLogs("oidc.utils", "ERROR") as logs:
+            with self.assertRaises(CacheWriteFailed) as raised:
+                add_to_cache("secret-key", True, 60, "step-up grant")
+
+        self.assertEqual(
+            logs.output,
+            ["ERROR:oidc.utils:could not store the step-up grant (ConnectionError)"],
+        )
+        self.assertNotIn("secret-key", str(raised.exception))
+        self.assertIsNone(raised.exception.__cause__)

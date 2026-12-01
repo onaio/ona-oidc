@@ -28,6 +28,13 @@ class TestGrants(TestCase):
         with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
 
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_an_unreachable_cache_is_a_failed_write(self):
+        """Callers handle CacheWriteFailed. Any other error is a 500 after the
+        user proved a factor."""
+        with self.assertRaises(CacheWriteFailed):
+            issue_grant(1, "reveal-key")
+
     def test_a_colon_cannot_move_the_subject_audience_boundary(self):
         """Unescaped, subject "1:x" with audience "y" and subject "1" with
         audience "x:y" build the same key."""

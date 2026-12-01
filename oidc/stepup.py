@@ -24,7 +24,7 @@ import logging
 import math
 import time
 from html import escape
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
@@ -34,6 +34,7 @@ from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.utils import (
     CacheWriteFailed,
+    add_to_cache,
     email_claim_is_unverified,
     is_token,
     new_token,
@@ -87,7 +88,8 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
     (RFC 6749 4.1.3), and the login callback establishes a session, so a
     step-up sent there would re-authenticate the user as a side effect.
     """
-    return step_up_config(auth_server).get("REDIRECT_URI")
+    uri = step_up_config(auth_server).get("REDIRECT_URI")
+    return uri if isinstance(uri, str) and uri.strip() else None
 
 
 def step_up_state_auth_server(state: str) -> Optional[str]:
@@ -114,9 +116,9 @@ def build_step_up_url(
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
 
-    :raises CacheWriteFailed: when the cache does not store the state. The
-        provider would otherwise prompt the user for a flow that cannot
-        complete.
+    :raises CacheWriteFailed: when the cache does not store the state, or
+        cannot be reached. The provider would otherwise prompt the user for a
+        flow that cannot complete.
     """
     client = OpenIDClient(auth_server)
     if not client.authorization_endpoint:
@@ -131,7 +133,7 @@ def build_step_up_url(
     state = new_token()
     nonce = new_token()
 
-    stored = cache.add(
+    add_to_cache(
         _step_up_state_key(state),
         {
             "code_verifier": verifier,
@@ -141,9 +143,8 @@ def build_step_up_url(
             "nonce": nonce,
         },
         STEP_UP_STATE_TTL,
+        "step-up state",
     )
-    if not stored:
-        raise CacheWriteFailed("the cache did not store the step-up state")
 
     params = {
         "client_id": client.client_id,
@@ -171,7 +172,7 @@ def build_step_up_url(
     # parameter, so they are configured to always emit the claim.
     satisfied_by = _satisfied_by(config)
     if satisfied_by and config.get("CLAIM") == "acr":
-        params["acr_values"] = " ".join(str(value) for value in satisfied_by)
+        params["acr_values"] = " ".join(satisfied_by)
 
     # For providers that do not honour max_age. Azure AD B2C documents only
     # prompt=login as the way to make the user sign in again.
@@ -198,14 +199,21 @@ def _with_query(endpoint: str, params: dict) -> str:
 
 
 def redeem_step_up(
-    auth_server: str, code: str, state: str
+    auth_server: str,
+    code: str,
+    state: str,
+    check_context: Optional[Callable[[dict], Optional[str]]] = None,
 ) -> Tuple[Optional[dict], dict, Optional[str]]:
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``exchange_failed``, ``nonce_mismatch`` or ``auth_time_stale``. The state
-    is burned before the exchange, so a failure cannot be retried against the
-    same authorization.
+    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_stale`` or the
+    reason ``check_context`` returned. The state is burned before the
+    exchange, so a failure cannot be retried against the same authorization.
+
+    ``check_context`` gets the stored context before the state is burned, and
+    returns a refusal reason or None. A refused callback leaves the state, so
+    a callback from another session cannot cancel the flow.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
     :func:`verify_email_verified` and :func:`verify_assurance` on them, as
@@ -228,6 +236,9 @@ def redeem_step_up(
     if stashed.get(_STATE_SERVER) != auth_server:
         logger.warning("step-up: callback auth server does not match the state")
         return None, context, "state_unknown"
+    refusal = check_context(context) if check_context else None
+    if refusal:
+        return None, context, refusal
     # Delete-as-check, as in spend_grant: of two callbacks racing on one
     # state, only one goes on to exchange.
     if not cache.delete(key):
@@ -317,14 +328,18 @@ def _as_level(value: Any) -> Optional[str]:
 
     Text, because a level configured as ``2`` is sent in ``acr_values`` as
     "2" and comes back as the string "2". Never a bool, because Python treats
-    True as 1 and it would satisfy a level by accident.
+    True as 1 and it would satisfy a level by accident. Never blank or with
+    whitespace, because ``acr_values`` separates levels with spaces.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    return str(value)
+    text = str(value)
+    if not text or any(char.isspace() for char in text):
+        return None
+    return text
 
 
-def _claim_matches(value: Any, accepted: Tuple[Any, ...]) -> bool:
+def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
     """Any-of: a list-valued claim is satisfied by any accepted member.
 
     A bare string is kept whole, because ``set("gold")`` would match a
@@ -332,8 +347,7 @@ def _claim_matches(value: Any, accepted: Tuple[Any, ...]) -> bool:
     text nor whole numbers, such as objects, never match.
     """
     presented = value if isinstance(value, (list, tuple, set)) else [value]
-    wanted = {_as_level(item) for item in accepted} - {None}
-    return any(_as_level(item) in wanted for item in presented)
+    return any(_as_level(item) in accepted for item in presented)
 
 
 #: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
@@ -342,13 +356,34 @@ def _claim_matches(value: Any, accepted: Tuple[Any, ...]) -> bool:
 LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
 
 
-def _satisfied_by(config: dict) -> Tuple[Any, ...]:
-    """The accepted claim values, or ``()`` when misconfigured."""
-    value = config.get("SATISFIED_BY") or ()
+def parse_levels(value: Any) -> Tuple[str, ...]:
+    """``SATISFIED_BY`` as the level texts to request and to accept.
+
+    A set is sorted, so that every process sends ``acr_values`` in the same
+    order.
+
+    :raises ValueError: with the problem, when ``value`` is not a collection
+        of levels or one of its entries is not a level.
+    """
     if not isinstance(value, LEVEL_COLLECTIONS):
-        logger.warning("step-up: SATISFIED_BY must be a list, tuple or set")
+        raise ValueError("must be a list, tuple or set")
+    levels = [_as_level(item) for item in value]
+    if not levels:
+        raise ValueError("must list at least one level")
+    if None in levels:
+        raise ValueError("must hold only ints, or text with no spaces")
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(levels))
+    return tuple(levels)
+
+
+def _satisfied_by(config: dict) -> Tuple[str, ...]:
+    """The accepted levels, or ``()`` when misconfigured."""
+    try:
+        return parse_levels(config.get("SATISFIED_BY"))
+    except ValueError as error:
+        logger.warning("step-up: SATISFIED_BY %s", error)
         return ()
-    return tuple(value)
 
 
 def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
@@ -430,14 +465,17 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     return claim, field
 
 
-def subject_binding_is_safe(config: Optional[dict] = None) -> bool:
-    """Whether the binding is to the field step-up was designed around.
+def binds_to_email_field(config: Optional[dict] = None) -> bool:
+    """Whether the binding reads into the user's email field.
 
-    True only when it binds by email, for the reason :func:`subject_binding`
-    gives. Either way the binding is only as safe as the application's control
-    over the bound field. A user who can change it to match a different
-    provider identity passes every gate with that identity's factor, so the
-    application must require a step-up to change it, email included.
+    This says nothing about the claim. A claim other than ``email`` or
+    ``emails`` mapped onto the email field may hold a value that the provider
+    never verifies, and :func:`verify_email_verified` does not check it.
+
+    Any binding is only as safe as the application's control over the bound
+    field. A user who can change it to match a different provider identity
+    passes every gate with that identity's factor, so the application must
+    require a step-up to change it, email included.
     """
     _claim, field = subject_binding(config)
     return field == "email"
@@ -458,8 +496,10 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     Only the ID token is read. A provider that releases the claim only from
     its UserInfo endpoint must be configured to put it in the ID token.
     """
-    claim, field = subject_binding(config)
-    is_email = field == "email"
+    claim, _field = subject_binding(config)
+    # Chosen by the claim, not the field. A ``sub`` read into the email field
+    # is still an opaque, case-sensitive identifier.
+    is_email = claim in ("email", "emails")
     candidates = {
         _comparable(value, is_email) for value in _presented(claims, claim)
     } - {None}
@@ -592,6 +632,7 @@ def render_step_up_popup(
 __all__ = [
     "CacheWriteFailed",
     "STEP_UP_STATE_TTL",
+    "binds_to_email_field",
     "build_step_up_url",
     "find_step_up_auth_server",
     "redeem_step_up",
@@ -600,7 +641,6 @@ __all__ = [
     "step_up_redirect_uri",
     "step_up_state_auth_server",
     "subject_binding",
-    "subject_binding_is_safe",
     "verify_assurance",
     "verify_email_verified",
     "verify_subject",

@@ -91,6 +91,26 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIsNone(result)
         self.assertEqual(reason, "state_unbound")
 
+    def test_a_callback_from_another_session_leaves_the_flow_open(self):
+        """Otherwise any session that gets the state can cancel the flow of
+        the user who started it."""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        claims = self._fresh(acr="gold", email="ana@example.org")
+
+        with patch(
+            "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+        ) as exchange:
+            refused = self._view(context_reason="state_user_mismatch")
+            result, reason = refused.complete_step_up(
+                SimpleNamespace(user=None), "code", state, "kc"
+            )
+
+        self.assertEqual((result, reason), (None, "state_user_mismatch"))
+        exchange.assert_not_called()
+        self.assertEqual(
+            self._complete(self._view(), claims, state), ("granted:reveal", None)
+        )
+
     def test_the_application_checks_its_own_state_first(self):
         """Before the token is examined, so a state belonging to someone else
         is reported as that rather than as a subject mismatch."""
@@ -395,6 +415,27 @@ class TestStepUpCallbackMixin(TestCase):
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         claims = self._fresh(acr="gold", email="ana@example.org")
         with patch("oidc.stepup_grants.cache.add", return_value=False):
+            result, reason = self._complete(View(), claims, state)
+
+        self.assertIsNone(result)
+        self.assertEqual(reason, "storage_failed")
+
+    def test_an_unreachable_cache_for_the_grant_is_a_refusal(self):
+        """The state and the code are already used, so a 500 here would leave
+        the user nothing to retry."""
+        from oidc.stepup_grants import issue_grant
+        from oidc.stepup_viewsets import StepUpCallbackMixin
+
+        class View(StepUpCallbackMixin):
+            def verify_step_up_context(self, request, context):
+                return None
+
+            def on_step_up_verified(self, request, claims, context):
+                return issue_grant("ana", context["audience"])
+
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        claims = self._fresh(acr="gold", email="ana@example.org")
+        with patch("oidc.stepup_grants.cache.add", side_effect=ConnectionError):
             result, reason = self._complete(View(), claims, state)
 
         self.assertIsNone(result)

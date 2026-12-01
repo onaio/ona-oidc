@@ -16,13 +16,13 @@ from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
     CacheWriteFailed,
     _step_up_state_key,
+    binds_to_email_field,
     build_step_up_url,
     find_step_up_auth_server,
     redeem_step_up,
     render_step_up_popup,
     step_up_state_auth_server,
     subject_binding,
-    subject_binding_is_safe,
     verify_assurance,
     verify_subject,
 )
@@ -114,6 +114,40 @@ class TestBuildStepUpUrl(TestCase):
 
         self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["2"])
 
+    def test_a_set_of_levels_is_asked_for_in_one_order(self):
+        """Set order changes from process to process."""
+        for levels in ({"silver", "gold"}, frozenset({"silver", "gold"})):
+            servers = {
+                "kc": {
+                    **KEYCLOAK,
+                    "STEP_UP": {**KEYCLOAK["STEP_UP"], "SATISFIED_BY": levels},
+                }
+            }
+            with (
+                self.subTest(levels=levels),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                url, _ = build_step_up_url("kc")
+
+                self.assertEqual(
+                    parse_qs(urlparse(url).query)["acr_values"], ["gold silver"]
+                )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "SATISFIED_BY": ["gold", None]},
+            }
+        }
+    )
+    def test_a_list_with_an_invalid_level_asks_for_none(self):
+        """The callback refuses every token for this list, so asking the
+        provider for "gold" would only prompt the user for nothing."""
+        url, _ = build_step_up_url("kc")
+
+        self.assertNotIn("acr_values", parse_qs(urlparse(url).query))
+
     def test_it_asks_for_the_servers_scope(self):
         """A bare ``openid`` drops the claim the subject check reads, and the
         step-up is then refused as unverifiable for every user."""
@@ -198,6 +232,13 @@ class TestBuildStepUpUrl(TestCase):
     )
     def test_a_state_the_cache_did_not_store_is_not_returned(self):
         """The user would prove a factor and then get state_unknown."""
+        with self.assertRaises(CacheWriteFailed):
+            build_step_up_url("kc")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_an_unreachable_cache_is_a_failed_write(self):
+        """Callers handle CacheWriteFailed, so a lost connection must not
+        reach them as another error."""
         with self.assertRaises(CacheWriteFailed):
             build_step_up_url("kc")
 
@@ -751,16 +792,20 @@ class TestVerifySubject(TestCase):
 
     def test_an_opaque_subject_must_match_exactly(self):
         """Some providers treat ``sub`` as case-sensitive. Two subjects that
-        differ only by case can be two accounts."""
-        config = {"SUBJECT_CLAIM": "sub"}
-
-        self.assertEqual(
-            verify_subject({"sub": "AbC123"}, "abc123", config),
-            (False, "subject_mismatch"),
-        )
-        self.assertEqual(
-            verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
-        )
+        differ only by case can be two accounts. That holds when the subject
+        is read into the email field too."""
+        for config in (
+            {"SUBJECT_CLAIM": "sub"},
+            {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "email"},
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(
+                    verify_subject({"sub": "AbC123"}, "abc123", config),
+                    (False, "subject_mismatch"),
+                )
+                self.assertEqual(
+                    verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
+                )
 
     def test_a_blank_email_falls_back_to_the_emails_list(self):
         """As login does. Otherwise a user who can sign in fails step-up."""
@@ -786,6 +831,19 @@ class TestVerifySubject(TestCase):
 
         self.assertFalse(satisfied)
         self.assertEqual(reason, "subject_unverifiable")
+
+    def test_the_default_falls_back_to_the_emails_list(self):
+        claims = {"emails": ["ana@example.org"]}
+
+        self.assertTrue(verify_subject(claims, "ana@example.org", {})[0])
+
+    def test_a_list_valued_claim_matches_any_member(self):
+        """Azure AD B2C sends ``emails``, a list."""
+        config = {"SUBJECT_CLAIM": "emails", "SUBJECT_FIELD": "email"}
+        claims = {"emails": ["old@example.org", "ana@example.org"]}
+
+        self.assertTrue(verify_subject(claims, "ana@example.org", config)[0])
+        self.assertFalse(verify_subject(claims, "bo@example.org", config)[0])
 
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
@@ -848,34 +906,21 @@ class TestSubjectBinding(TestCase):
         self.assertFalse(verify_subject(claims, "bo", {})[0])
 
 
-class TestSubjectBindingIsSafe(TestCase):
-    """Only an email binding is safe without the application gating the field
-    against change."""
+class TestBindsToEmailField(TestCase):
+    """Whether the binding reads into the email field, whatever the claim."""
 
-    def test_the_default_binding_is_safe(self):
-        self.assertTrue(subject_binding_is_safe({}))
+    def test_the_default_binding_reads_into_the_email_field(self):
+        self.assertTrue(binds_to_email_field({}))
 
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
     )
-    def test_a_claim_remapped_onto_the_email_field_is_safe(self):
-        self.assertTrue(subject_binding_is_safe({"SUBJECT_CLAIM": "upn"}))
+    def test_a_claim_remapped_onto_the_email_field_reads_into_it(self):
+        """True although the provider may never verify ``upn``."""
+        self.assertTrue(binds_to_email_field({"SUBJECT_CLAIM": "upn"}))
 
-    def test_a_username_field_is_not_safe(self):
-        self.assertFalse(subject_binding_is_safe({"SUBJECT_FIELD": "username"}))
-
-    def test_the_default_falls_back_to_the_emails_list(self):
-        claims = {"emails": ["ana@example.org"]}
-
-        self.assertTrue(verify_subject(claims, "ana@example.org", {})[0])
-
-    def test_a_list_valued_claim_matches_any_member(self):
-        """Azure AD B2C sends ``emails``, a list."""
-        config = {"SUBJECT_CLAIM": "emails", "SUBJECT_FIELD": "email"}
-        claims = {"emails": ["old@example.org", "ana@example.org"]}
-
-        self.assertTrue(verify_subject(claims, "ana@example.org", config)[0])
-        self.assertFalse(verify_subject(claims, "bo@example.org", config)[0])
+    def test_a_username_field_is_not_the_email_field(self):
+        self.assertFalse(binds_to_email_field({"SUBJECT_FIELD": "username"}))
 
 
 class TestPopupRendering(TestCase):
@@ -989,6 +1034,35 @@ class TestProviderMisbehaviour(TestCase):
         self.assertEqual(
             verify_assurance({"loa": True}, config), (False, "claim_unmatched")
         )
+
+    def test_a_blank_level_is_not_a_level(self):
+        """A token with a blank claim would otherwise prove a blank level."""
+        for blank in ("", " "):
+            config = {
+                "CLAIM": "acr",
+                "SATISFIED_BY": [blank],
+                "REQUIRE_AUTH_TIME": False,
+            }
+            with self.subTest(blank=blank):
+                self.assertEqual(
+                    verify_assurance({"acr": blank}, config),
+                    (False, "claim_unconfigured"),
+                )
+
+    def test_a_list_with_an_invalid_level_is_refused_whole(self):
+        """The request and the callback read the same list. Part of it cannot
+        be accepted while the rest is ignored."""
+        for invalid in (None, True, 2.0, "", "gold silver"):
+            config = {
+                "CLAIM": "acr",
+                "SATISFIED_BY": ["gold", invalid],
+                "REQUIRE_AUTH_TIME": False,
+            }
+            with self.subTest(invalid=invalid):
+                self.assertEqual(
+                    verify_assurance({"acr": "gold"}, config),
+                    (False, "claim_unconfigured"),
+                )
 
     def test_a_string_satisfied_by_is_refused_not_split(self):
         """As a string, "10" would accept a level-1 token."""
