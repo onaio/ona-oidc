@@ -197,6 +197,22 @@ address ownership in a different way. Step-up then applies the server's
 that builds its own step-up callback must call `verify_email_verified`
 itself.
 
+### Step-up popup
+
+A step-up callback built on `StepUpCallbackMixin` answers with a page
+that posts the result to the window that opened it. Set
+`STEP_UP_POPUP_ORIGIN` to the origin of that window. The callback page is
+sent with `Cross-Origin-Opener-Policy: unsafe-none`.
+
+The page that opens the popup also needs a compatible
+`Cross-Origin-Opener-Policy`. Django sends `same-origin` by default (see
+`SECURE_CROSS_ORIGIN_OPENER_POLICY`). With that policy on the opening
+page, the popup can lose its opener when it goes to the identity
+provider. The callback page cannot restore the connection, so the popup
+closes and the result does not arrive. Serve the opening page with a
+policy that keeps the connection, for example `same-origin-allow-popups`
+when the provider uses `unsafe-none`.
+
 ### The username form
 
 When a new user needs to choose a username, the callback renders

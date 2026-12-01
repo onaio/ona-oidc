@@ -134,6 +134,13 @@ class StepUpCallbackMixin:
         Sent with ``Cross-Origin-Opener-Policy: unsafe-none``. Django's default
         ``same-origin`` cuts the popup off from an opener that does not send
         the same policy, and ``window.opener`` is then null.
+
+        This header cannot restore a connection that the opening page cut.
+        The page that opens the popup must also send a compatible policy, for
+        example ``same-origin-allow-popups`` when the provider sends
+        ``unsafe-none``. With Django's default ``same-origin`` on that page,
+        the popup can lose its opener when it goes to the provider, and the
+        result does not arrive.
         """
         origin = getattr(self, "step_up_popup_origin", None) or getattr(
             settings, self.step_up_popup_origin_setting, ""
