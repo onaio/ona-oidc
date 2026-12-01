@@ -336,15 +336,17 @@ def _claim_matches(value: Any, accepted: Tuple[Any, ...]) -> bool:
     return any(_as_level(item) in wanted for item in presented)
 
 
-def _satisfied_by(config: dict) -> Tuple[Any, ...]:
-    """The accepted claim values, or ``()`` when misconfigured.
+#: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
+#: flow, so a one-shot iterator is refused. A string is refused too, because
+#: it is iterated character by character, and ``"10"`` would accept ``"1"``.
+LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
 
-    A bare string would be iterated character by character, so ``"10"`` would
-    accept ``"1"``.
-    """
+
+def _satisfied_by(config: dict) -> Tuple[Any, ...]:
+    """The accepted claim values, or ``()`` when misconfigured."""
     value = config.get("SATISFIED_BY") or ()
-    if isinstance(value, str):
-        logger.warning("step-up: SATISFIED_BY must be a list, not a string")
+    if not isinstance(value, LEVEL_COLLECTIONS):
+        logger.warning("step-up: SATISFIED_BY must be a list, tuple or set")
         return ()
     return tuple(value)
 

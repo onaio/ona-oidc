@@ -106,6 +106,10 @@ class TestStepUpConfigurationCheck(TestCase):
             "no SATISFIED_BY": _with_step_up(SATISFIED_BY=[]),
             "a string SATISFIED_BY": _with_step_up(SATISFIED_BY="gold"),
             "an int SATISFIED_BY": _with_step_up(SATISFIED_BY=2),
+            "a generator SATISFIED_BY": _with_step_up(
+                SATISFIED_BY=(level for level in ["gold"])
+            ),
+            "a dict SATISFIED_BY": _with_step_up(SATISFIED_BY={"gold": True}),
             "a SATISFIED_BY nothing can match": _with_step_up(
                 SATISFIED_BY=[None, True, 2.0]
             ),

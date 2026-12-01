@@ -2,12 +2,12 @@
 System checks for the oidc app
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 
 from django.conf import settings
 from django.core.checks import Error, Warning
 
-from oidc.stepup import _as_level
+from oidc.stepup import LEVEL_COLLECTIONS, _as_level
 
 
 def _auth_servers() -> Mapping:
@@ -99,8 +99,8 @@ def _is_positive_int(value) -> bool:
 
 
 def _satisfied_by_problem(value):
-    if isinstance(value, str) or not isinstance(value, Iterable):
-        return "STEP_UP['SATISFIED_BY'] must be a list"
+    if not isinstance(value, LEVEL_COLLECTIONS):
+        return "STEP_UP['SATISFIED_BY'] must be a list, tuple or set"
     if not any(_as_level(item) is not None for item in value):
         return "STEP_UP['SATISFIED_BY'] must list at least one text or int level"
     return None

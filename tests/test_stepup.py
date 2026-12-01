@@ -998,6 +998,30 @@ class TestProviderMisbehaviour(TestCase):
             verify_assurance({"acr": "1"}, config), (False, "claim_unconfigured")
         )
 
+    def test_a_one_shot_satisfied_by_is_refused_not_consumed(self):
+        """A generator gives its levels once. The first read would empty it
+        and leave nothing for the next request."""
+        config = {
+            "CLAIM": "acr",
+            "SATISFIED_BY": (level for level in ["gold"]),
+            "REQUIRE_AUTH_TIME": False,
+        }
+
+        self.assertEqual(
+            verify_assurance({"acr": "gold"}, config), (False, "claim_unconfigured")
+        )
+        self.assertEqual(list(config["SATISFIED_BY"]), ["gold"])
+
+    def test_each_reusable_satisfied_by_is_accepted(self):
+        for levels in (["gold"], ("gold",), {"gold"}, frozenset({"gold"})):
+            with self.subTest(levels=levels):
+                config = {
+                    "CLAIM": "acr",
+                    "SATISFIED_BY": levels,
+                    "REQUIRE_AUTH_TIME": False,
+                }
+                self.assertEqual(verify_assurance({"acr": "gold"}, config), (True, ""))
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"broken": {"CLIENT_ID": "x"}})
     def test_a_server_with_no_authorization_endpoint_fails_loudly(self):
         """Otherwise the browser is sent to "None?client_id=..."."""
