@@ -201,6 +201,28 @@ class TestBuildStepUpUrl(TestCase):
         with self.assertRaises(CacheWriteFailed):
             build_step_up_url("kc")
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://b2c.example/authorize?p=B2C_1_mfa&max_age=600"
+                ),
+            }
+        }
+    )
+    def test_the_authorization_endpoint_keeps_its_query(self):
+        """A second "?" folds client_id into the last configured value, and
+        the provider gets no client_id."""
+        url, _ = build_step_up_url("kc")
+        parts = urlparse(url)
+        query = parse_qs(parts.query)
+
+        self.assertEqual(parts.path, "/authorize")
+        self.assertEqual(query["p"], ["B2C_1_mfa"])
+        self.assertEqual(query["client_id"], ["app"])
+        self.assertEqual(query["max_age"], ["0"])
+
     def test_a_missing_step_up_callback_fails_loudly(self):
         """Falling back to the login callback would strand every step-up
         there: it looks the state up in the login namespace and refuses."""

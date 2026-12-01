@@ -25,7 +25,7 @@ import math
 import time
 from html import escape
 from typing import Any, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
 from django.core.cache import cache
@@ -179,7 +179,22 @@ def build_step_up_url(
     if prompt:
         params["prompt"] = prompt
 
-    return f"{client.authorization_endpoint}?{urlencode(params)}", state
+    return _with_query(client.authorization_endpoint, params), state
+
+
+def _with_query(endpoint: str, params: dict) -> str:
+    """``endpoint`` with ``params`` added to the query that it has.
+
+    Azure AD B2C, for example, names the user flow in that query. A parameter
+    in both keeps the value from ``params``, so ``max_age=0`` always applies.
+    """
+    parts = urlsplit(endpoint)
+    kept = [
+        (name, value)
+        for name, value in parse_qsl(parts.query, keep_blank_values=True)
+        if name not in params
+    ]
+    return urlunsplit(parts._replace(query=urlencode([*kept, *params.items()])))
 
 
 def redeem_step_up(
