@@ -181,8 +181,14 @@ callback matches. Don't rely on it if your provider lists unverified
 addresses in `emails`, or if `MAP_CLAIM_TO_MODEL` maps another claim
 onto `email`.
 
-Step-up identifies the user by the `email` or `emails` claim by default.
-It then accepts the token only when the address that matched is the
+By default, step-up identifies the user by the claim that
+`MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
+`emails`. Only `email` and `emails` are compared without regard to case.
+Other claims, such as `sub` or a `upn` mapped onto `email`, must match
+exactly, and the check below does not apply to them.
+
+When the claim is `email` or `emails`, step-up accepts the token only when
+the address that matched is the
 `email` claim and `email_verified` is `true` or the string `"true"`,
 whatever the login settings are. Otherwise it refuses with
 `email_unverified`. `email_verified` covers only the `email` claim, so a
@@ -196,6 +202,43 @@ address ownership in a different way. Step-up then applies the server's
 `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. An app
 that builds its own step-up callback must call `verify_email_verified`
 itself.
+
+### Step-up authentication
+
+Step-up asks the provider for a new second factor before one action. Add a
+`STEP_UP` block to the auth server:
+
+```python
+OPENID_CONNECT_AUTH_SERVERS = {
+    "keycloak": {
+        # ...the login settings...
+        "STEP_UP": {
+            "REDIRECT_URI": "https://app.example/stepup/callback",
+            "CLAIM": "acr",
+            "SATISFIED_BY": ["gold"],
+        },
+    },
+}
+STEP_UP_POPUP_ORIGIN = "https://app.example"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL. It must not go to the login callback. |
+| `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
+| `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
+| `MAX_AGE` | `max_age` sent to the provider. Default `0`, which forces a new factor. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
+| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be. Default `300`. |
+| `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow. Default `0`. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. See below. |
+| `REQUIRE_VERIFIED_EMAIL` | See below. Default `True`. |
+
+`STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
+from 1 to 86400 seconds. The default is 300. The `oidc.E003` system check
+refuses a bad value in any of these settings. The cache must be shared by
+every process, and it must confirm each write and delete.
 
 ### Step-up popup
 

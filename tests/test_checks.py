@@ -65,8 +65,20 @@ class TestFreshAuthenticationCheck(TestCase):
 
 
 class TestGrantCacheCheck(TestCase):
+    """A grant or state written by one process must be readable by the next."""
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_LOCMEM)
     def test_local_memory_with_step_up_is_reported(self):
+        warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W002"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}},
+    )
+    def test_a_subclass_of_local_memory_is_reported(self):
+        """The backend's class decides, not its dotted path."""
         warnings = check_step_up_grants_use_a_shared_cache()
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
@@ -92,13 +104,61 @@ class TestStepUpConfigurationCheck(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
     def test_a_complete_configuration_is_silent(self):
+        """The step-up callback is its own route, so it is not refused."""
         self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_callback_beside_the_login_one_is_accepted(self):
+        """Only the login route is refused, not every path on its host."""
+        for uri in (
+            "http://localhost:8000/stepup/callback",
+            "https://app.example/oidc/kc/step-up",
+        ):
+            with (
+                self.subTest(uri=uri),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=_with_step_up(REDIRECT_URI=uri)
+                ),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}},
+    )
+    def test_a_cache_that_stores_nothing_is_an_error(self):
+        """Every step-up would fail after the user proves a factor."""
+        self.assertEqual([e.id for e in check_step_up_configuration()], ["oidc.E003"])
 
     def test_each_misconfiguration_is_an_error(self):
         broken = {
             "a STEP_UP that is not a dict": {"kc": {**KEYCLOAK, "STEP_UP": True}},
             "no REDIRECT_URI": _with_step_up(REDIRECT_URI=None),
             "a bool REDIRECT_URI": _with_step_up(REDIRECT_URI=True),
+            "a padded REDIRECT_URI": _with_step_up(
+                REDIRECT_URI="https://app.example/stepup/callback\n"
+            ),
+            "an unparsable REDIRECT_URI": _with_step_up(REDIRECT_URI="https://[app/cb"),
+            "the login REDIRECT_URI with its default port": {
+                "kc": {
+                    **KEYCLOAK,
+                    # A path this project does not route, so only the
+                    # comparison with the login URI can catch it.
+                    "REDIRECT_URI": "https://app.example/auth/done",
+                    "STEP_UP": {
+                        **KEYCLOAK["STEP_UP"],
+                        "REDIRECT_URI": "https://app.example:443/auth/done",
+                    },
+                }
+            },
+            "a path below the login callback": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/kc/callback/step-up"
+            ),
+            "the login callback with a query": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/kc/callback?step_up=1"
+            ),
+            "another server's login callback": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/azure/callback"
+            ),
             "a blank REDIRECT_URI": _with_step_up(REDIRECT_URI="  "),
             "a relative REDIRECT_URI": _with_step_up(REDIRECT_URI="/stepup/callback"),
             "a REDIRECT_URI with another scheme": _with_step_up(
@@ -115,6 +175,10 @@ class TestStepUpConfigurationCheck(TestCase):
             "a list SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=["email"]),
             "an empty SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=""),
             "a list SUBJECT_FIELD": _with_step_up(SUBJECT_FIELD=["email"]),
+            "a padded CLAIM": _with_step_up(CLAIM="acr "),
+            "a blank SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM="  "),
+            "a bool PROMPT": _with_step_up(PROMPT=True),
+            "a padded PROMPT": _with_step_up(PROMPT=" login"),
             "no SATISFIED_BY": _with_step_up(SATISFIED_BY=[]),
             "a string SATISFIED_BY": _with_step_up(SATISFIED_BY="gold"),
             "an int SATISFIED_BY": _with_step_up(SATISFIED_BY=2),
@@ -156,7 +220,7 @@ class TestStepUpConfigurationCheck(TestCase):
                 )
 
     def test_a_grant_ttl_that_is_not_a_positive_int_is_an_error(self):
-        for ttl in (0, -5, "five", True, float("inf")):
+        for ttl in (0, -5, "five", True, float("inf"), 1.5, 10**12):
             with (
                 self.subTest(ttl=ttl),
                 override_settings(
@@ -214,6 +278,7 @@ class TestStepUpConfigurationCheck(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}})
     def test_no_step_up_server_is_silent(self):
+        """An empty STEP_UP block means step-up is off for that server."""
         self.assertEqual(check_step_up_configuration(), [])
 
     @override_settings(
@@ -226,17 +291,22 @@ class TestStepUpConfigurationCheck(TestCase):
 
 
 class TestChecksAreRegistered(TestCase):
+    """A check that is not registered never runs."""
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=_with_step_up(CLAIM="", MAX_AGE=600),
         CACHES=_LOCMEM,
     )
     def test_the_app_registers_its_step_up_checks(self):
+        """Through run_checks, so removing a register call fails this test."""
         ids = {message.id for message in run_checks(tags=[Tags.security])}
 
         self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002"} <= ids)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": "not a dict"})
     def test_a_server_that_is_not_a_dict_does_not_crash_the_step_up_checks(self):
+        """Only the step-up checks. The older request-mode check is not
+        covered here."""
         self.assertEqual(check_step_up_configuration(), [])
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])

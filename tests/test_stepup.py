@@ -27,6 +27,12 @@ from oidc.stepup import (
     verify_subject,
 )
 
+
+def _any_session(context):
+    """Accepts the stored context. The session binding has its own tests."""
+    return None
+
+
 # Keycloak's shape: emits acr, driven by the realm's acr.loa.map.
 KEYCLOAK = {
     "AUTHORIZATION_ENDPOINT": (
@@ -115,8 +121,10 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["2"])
 
     def test_a_set_of_levels_is_asked_for_in_one_order(self):
-        """Set order changes from process to process."""
-        for levels in ({"silver", "gold"}, frozenset({"silver", "gold"})):
+        """Set order changes from process to process. Ten levels, so a set
+        that is not sorted almost never comes out in order by chance."""
+        names = [f"level-{number}" for number in range(10)]
+        for levels in (set(names), frozenset(names)):
             servers = {
                 "kc": {
                     **KEYCLOAK,
@@ -130,7 +138,7 @@ class TestBuildStepUpUrl(TestCase):
                 url, _ = build_step_up_url("kc")
 
                 self.assertEqual(
-                    parse_qs(urlparse(url).query)["acr_values"], ["gold silver"]
+                    parse_qs(urlparse(url).query)["acr_values"], [" ".join(names)]
                 )
 
     @override_settings(
@@ -303,7 +311,7 @@ def _redeem_with(claims, auth_server, state, echo_nonce=True):
     if echo_nonce:
         claims = {"nonce": flow_nonce(state), **claims}
     with provider_returns(claims):
-        return redeem_step_up(auth_server, "code", state)
+        return redeem_step_up(auth_server, "code", state, check_context=_any_session)
 
 
 def _start_flow_at(started_at, auth_server="kc"):
@@ -318,6 +326,24 @@ def _start_flow_at(started_at, auth_server="kc"):
 class TestRedeemStepUp(TestCase):
     def setUp(self):
         cache.clear()
+
+    def test_an_unreachable_cache_is_an_unknown_state(self):
+        """A refusal the callback reports, not a 500."""
+        _, state = build_step_up_url("kc")
+        for method in ("get", "delete"):
+            with (
+                self.subTest(method=method),
+                patch(f"oidc.stepup.cache.{method}", side_effect=ConnectionError),
+            ):
+                # No nonce echo: the helper reads it through the cache.
+                claims, _, reason = _redeem_with(
+                    {"acr": "gold"}, "kc", state, echo_nonce=False
+                )
+
+                self.assertIsNone(claims)
+                self.assertEqual(reason, "state_unknown")
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+        self.assertIsNotNone(claims)
 
     def test_the_state_is_single_use(self):
         """An outstanding state is a live authorisation; spending it twice
@@ -380,7 +406,7 @@ class TestRedeemStepUp(TestCase):
                 return_value={"acr": "gold"},
             ),
         ):
-            redeem_step_up("kc", "code", state)
+            redeem_step_up("kc", "code", state, check_context=_any_session)
 
         verifier = exchange.call_args.kwargs["code_verifier"]
         self.assertEqual(
@@ -401,7 +427,7 @@ class TestRedeemStepUp(TestCase):
                 "oidc.stepup.OpenIDClient.verify_and_decode_id_token", return_value={}
             ),
         ):
-            redeem_step_up("kc", "code", state)
+            redeem_step_up("kc", "code", state, check_context=_any_session)
 
         self.assertEqual(
             exchange.call_args.kwargs["redirect_uri"],
@@ -624,7 +650,8 @@ class TestRedeemStepUp(TestCase):
             with self.subTest(state=state):
                 self.assertIsNone(step_up_state_auth_server(state))
                 self.assertEqual(
-                    redeem_step_up("kc", "code", state), (None, {}, "state_unknown")
+                    redeem_step_up("kc", "code", state, check_context=_any_session),
+                    (None, {}, "state_unknown"),
                 )
 
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", good)[2])
@@ -668,6 +695,22 @@ class TestVerifyAssurance(TestCase):
 
         self.assertFalse(satisfied)
         self.assertEqual(reason, "claim_unmatched")
+
+    def test_an_age_limit_that_is_not_a_positive_int_is_the_default(self):
+        """Text would raise after the state is burned, and infinity would
+        remove the limit."""
+        for limit in ("600", float("inf"), True, 0, -1):
+            config = {**KEYCLOAK["STEP_UP"], "MAX_AUTH_AGE_SECONDS": limit}
+            with self.subTest(limit=limit):
+                within = verify_assurance(
+                    {"acr": "gold", "auth_time": time.time() - 290}, config
+                )
+                beyond = verify_assurance(
+                    {"acr": "gold", "auth_time": time.time() - 310}, config
+                )
+
+                self.assertEqual(within, (True, ""))
+                self.assertEqual(beyond, (False, "auth_time_stale"))
 
     def test_the_configured_age_limit_is_the_one_applied(self):
         """120 rather than the default 300, so a setting that is ignored
@@ -952,6 +995,28 @@ class TestPopupRendering(TestCase):
     def test_a_wildcard_origin_renders_nothing(self):
         self.assertEqual(render_step_up_popup("*", grant="g-1"), "")
 
+    def test_only_a_plain_origin_renders(self):
+        """postMessage throws for anything else, inside a popup where nobody
+        sees it."""
+        for origin in (
+            "app.example",
+            "https://app.example ",
+            "https://app.example/",
+            "https://app.example/path",
+            "https://app.example?x=1",
+            "https://user@app.example",
+            "https://app.example:0",
+            "javascript://app.example",
+            "null",
+            None,
+            42,
+        ):
+            with self.subTest(origin=origin):
+                self.assertEqual(render_step_up_popup(origin, grant="g-1"), "")
+        for origin in ("https://app.example", "http://localhost:3000"):
+            with self.subTest(origin=origin):
+                self.assertIn("g-1", render_step_up_popup(origin, grant="g-1"))
+
     def test_an_unset_origin_renders_nothing(self):
         """postMessage(data, "") throws inside a popup, where nobody sees it.
         Empty lets the caller refuse loudly instead."""
@@ -988,7 +1053,9 @@ class TestProviderMisbehaviour(TestCase):
             ),
             self.assertLogs("oidc.stepup", "ERROR") as logs,
         ):
-            claims, _, reason = redeem_step_up("kc", "code", state)
+            claims, _, reason = redeem_step_up(
+                "kc", "code", state, check_context=_any_session
+            )
 
         self.assertIsNone(claims)
         self.assertEqual(reason, "exchange_failed")

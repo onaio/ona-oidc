@@ -94,8 +94,26 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
 
 def step_up_state_auth_server(state: str) -> Optional[str]:
     """The auth server an outstanding step-up was started against."""
-    stashed = cache.get(_step_up_state_key(state)) if is_token(state) else None
+    stashed = _read_state(_step_up_state_key(state)) if is_token(state) else None
     return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
+
+
+def _read_state(key: str) -> Any:
+    """The stored state, or None when the cache cannot be reached. The log
+    gives only the error type, because the message can contain the key."""
+    try:
+        return cache.get(key)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("step-up: could not read the state (%s)", type(error).__name__)
+        return None
+
+
+def _delete_state(key: str) -> bool:
+    try:
+        return bool(cache.delete(key))
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("step-up: could not delete the state (%s)", type(error).__name__)
+        return False
 
 
 def find_step_up_auth_server() -> Optional[str]:
@@ -202,7 +220,8 @@ def redeem_step_up(
     auth_server: str,
     code: str,
     state: str,
-    check_context: Optional[Callable[[dict], Optional[str]]] = None,
+    *,
+    check_context: Callable[[dict], Optional[str]],
 ) -> Tuple[Optional[dict], dict, Optional[str]]:
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
@@ -212,8 +231,9 @@ def redeem_step_up(
     exchange, so a failure cannot be retried against the same authorization.
 
     ``check_context`` gets the stored context before the state is burned, and
-    returns a refusal reason or None. A refused callback leaves the state, so
-    a callback from another session cannot cancel the flow.
+    returns a refusal reason or None. It binds the flow to the session that
+    started it, so it is required. A refused callback leaves the state, so a
+    callback from another session cannot cancel the flow.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
     :func:`verify_email_verified` and :func:`verify_assurance` on them, as
@@ -223,7 +243,7 @@ def redeem_step_up(
         logger.warning("step-up: malformed state")
         return None, {}, "state_unknown"
     key = _step_up_state_key(state)
-    stashed = cache.get(key)
+    stashed = _read_state(key)
     if not isinstance(stashed, dict):
         logger.warning("step-up: unknown or expired state")
         return None, {}, "state_unknown"
@@ -236,12 +256,12 @@ def redeem_step_up(
     if stashed.get(_STATE_SERVER) != auth_server:
         logger.warning("step-up: callback auth server does not match the state")
         return None, context, "state_unknown"
-    refusal = check_context(context) if check_context else None
+    refusal = check_context(context)
     if refusal:
         return None, context, refusal
     # Delete-as-check, as in spend_grant: of two callbacks racing on one
     # state, only one goes on to exchange.
-    if not cache.delete(key):
+    if not _delete_state(key):
         logger.warning("step-up: state already consumed")
         return None, context, "state_unknown"
 
@@ -311,6 +331,18 @@ def _auth_time_skew(config: dict) -> int:
     return skew
 
 
+def _max_auth_age(config: dict) -> int:
+    """The default, which is short, when the setting is not a positive int.
+
+    Text would raise after the state is burned, and infinity would remove the
+    limit. The ``oidc.E003`` system check reports the bad setting.
+    """
+    value = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return DEFAULT_MAX_AUTH_AGE_SECONDS
+    return value
+
+
 def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) -> bool:
     """Whether ``auth_time`` is before the flow started.
 
@@ -367,11 +399,12 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
     """
     if not isinstance(value, LEVEL_COLLECTIONS):
         raise ValueError("must be a list, tuple or set")
-    levels = [_as_level(item) for item in value]
-    if not levels:
+    parsed = [_as_level(item) for item in value]
+    levels = [level for level in parsed if level is not None]
+    if not parsed:
         raise ValueError("must list at least one level")
-    if None in levels:
-        raise ValueError("must hold only ints, or text with no spaces")
+    if len(levels) != len(parsed):
+        raise ValueError("must hold only ints, or non-blank text with no spaces")
     if isinstance(value, (set, frozenset)):
         return tuple(sorted(levels))
     return tuple(levels)
@@ -423,7 +456,7 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
         )
         return False, "auth_time_absent"
     age = time.time() - auth_time
-    max_age = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
+    max_age = _max_auth_age(config)
     if age > max_age or age < -AUTH_TIME_LEEWAY_SECONDS:
         return False, "auth_time_stale"
     return True, ""
@@ -471,11 +504,8 @@ def binds_to_email_field(config: Optional[dict] = None) -> bool:
     This says nothing about the claim. A claim other than ``email`` or
     ``emails`` mapped onto the email field may hold a value that the provider
     never verifies, and :func:`verify_email_verified` does not check it.
-
-    Any binding is only as safe as the application's control over the bound
-    field. A user who can change it to match a different provider identity
-    passes every gate with that identity's factor, so the application must
-    require a step-up to change it, email included.
+    Whatever the field, :func:`subject_binding` gives the condition that makes
+    a binding safe.
     """
     _claim, field = subject_binding(config)
     return field == "email"
@@ -591,6 +621,25 @@ def _is_the_email_claim(claims: dict, expected: Any) -> bool:
     return address is not None and address == _comparable(expected, True)
 
 
+def _is_origin(value: Any) -> bool:
+    """Whether ``value`` is ``scheme://host[:port]`` and nothing more."""
+    if not isinstance(value, str) or value != value.strip():
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        port != 0
+        and parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and "@" not in parts.netloc
+        and not (parts.path or parts.query or parts.fragment)
+        and value.lower() == f"{parts.scheme}://{parts.netloc}".lower()
+    )
+
+
 def render_step_up_popup(
     target_origin: str,
     grant: Optional[str] = None,
@@ -601,14 +650,15 @@ def render_step_up_popup(
 
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
-    page listening. Returns empty when the origin is unset or ``*``, so a
-    caller can refuse loudly rather than ship a page whose ``postMessage``
-    throws inside a popup where nobody sees it, or posts to anyone.
+    page listening. Returns empty unless the origin is an http or https
+    origin, such as ``https://app.example``, so a caller can refuse loudly
+    rather than ship a page whose ``postMessage`` throws inside a popup where
+    nobody sees it, or posts to anyone.
 
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
     ``'unsafe-inline'`` blocks the script otherwise.
     """
-    if not target_origin or target_origin.strip() == "*":
+    if not _is_origin(target_origin):
         return ""
     if reason:
         message = {"type": "oidc-step-up", "error": str(reason)}

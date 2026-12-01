@@ -118,7 +118,7 @@ def has_email_address(claims: dict) -> bool:
     return "email" in cleaned or "emails" in cleaned
 
 
-def email_claim_is_unverified(claims: dict, require_claim: bool) -> bool:
+def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
     """Whether ``claims`` fail to mark their address verified.
 
     A missing ``email_verified`` claim counts as unverified only when

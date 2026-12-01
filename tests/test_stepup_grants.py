@@ -15,10 +15,50 @@ class TestGrants(TestCase):
         cache.clear()
 
     def test_a_grant_lasts_the_configured_window(self):
-        with patch("oidc.stepup_grants.cache.add", return_value=True) as cache_add:
-            issue_grant(1, "reveal-key")
+        """Five minutes by default, or the deployment's own window."""
+        for configured, expected in ((None, 300), (90, 90), ("120", 120)):
+            overrides = {} if configured is None else {"STEP_UP_GRANT_TTL": configured}
+            with (
+                self.subTest(configured=configured),
+                override_settings(**overrides),
+                patch("oidc.stepup_grants.cache.add", return_value=True) as cache_add,
+            ):
+                issue_grant(1, "reveal-key")
 
-        self.assertEqual(cache_add.call_args.args[2], grant_ttl())
+                self.assertEqual(cache_add.call_args.args[2], expected)
+
+    def test_a_window_that_is_not_valid_is_the_default(self):
+        """A bad setting must not lengthen a grant. The system check reports
+        it."""
+        for configured in (0, -5, True, 1.5, "five", 10**12, None):
+            with (
+                self.subTest(configured=configured),
+                override_settings(STEP_UP_GRANT_TTL=configured),
+            ):
+                self.assertEqual(grant_ttl(), 300)
+
+    def test_a_grant_needs_a_subject_and_an_audience(self):
+        """A blank or absent scope is shared by every caller that has none."""
+        for subject, audience in ((None, "reveal-key"), (1, ""), (1, "  "), (1, None)):
+            with self.subTest(subject=subject, audience=audience):
+                with self.assertRaises(ValueError):
+                    issue_grant(subject, audience)
+        grant = issue_grant(1, "reveal-key")
+        self.assertFalse(spend_grant(None, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
+
+    def test_an_unreachable_cache_spends_nothing(self):
+        """The gated action refuses, rather than failing with a 500."""
+        grant = issue_grant(1, "reveal-key")
+        for method in ("get", "delete"):
+            with (
+                self.subTest(method=method),
+                patch(
+                    f"oidc.stepup_grants.cache.{method}", side_effect=ConnectionError
+                ),
+            ):
+                self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
 
     @override_settings(
         CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
@@ -114,16 +154,15 @@ class TestGrants(TestCase):
         self.assertLessEqual(len(_grant_key(subject, "reveal-key", grant)), 250)
         self.assertTrue(spend_grant(subject, "reveal-key", grant))
 
-    @override_settings(
-        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}}
-    )
-    def test_a_malformed_grant_is_refused_not_raised(self):
-        """The grant comes from the request. Memcached raises for a key with
-        spaces or control characters."""
+    def test_a_malformed_grant_is_refused_before_the_cache(self):
+        """The grant comes from the request, so a value that is not a grant
+        costs no cache lookup."""
         good = issue_grant(1, "reveal-key")
-        for grant in ("a b", "x" * 300, "\n" * 43, 12345):
-            with self.subTest(grant=grant):
-                self.assertFalse(spend_grant(1, "reveal-key", grant))
+        with patch("oidc.stepup_grants.cache.get") as cache_get:
+            for grant in ("a b", "x" * 300, "\n" * 43, 12345):
+                with self.subTest(grant=grant):
+                    self.assertFalse(spend_grant(1, "reveal-key", grant))
+        cache_get.assert_not_called()
         self.assertTrue(spend_grant(1, "reveal-key", good))
 
     def test_an_empty_grant_never_spends(self):
@@ -133,7 +172,3 @@ class TestGrants(TestCase):
     def test_grants_are_not_guessable(self):
         """Short grants would be brute-forceable within the TTL."""
         self.assertGreaterEqual(len(issue_grant(1, "reveal-key")), 32)
-
-    @override_settings(STEP_UP_GRANT_TTL=90)
-    def test_a_deployment_can_choose_its_own_window(self):
-        self.assertEqual(grant_ttl(), 90)

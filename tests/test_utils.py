@@ -3,6 +3,7 @@
 import time
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 from django.test.utils import override_settings
@@ -278,6 +279,31 @@ class TestEmailClaimIsUnverified(TestCase):
 
 
 class TestAddToCache(TestCase):
+    """Every way a write can fail reaches the caller as CacheWriteFailed."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_a_new_entry_is_stored(self):
+        add_to_cache("new-key", "value", 60, "step-up grant")
+
+        self.assertEqual(cache.get("new-key"), "value")
+
+    def test_an_entry_that_exists_is_a_failed_write(self):
+        """add stores only a new key, so the caller's entry was not stored."""
+        cache.set("taken-key", "first", 60)
+
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("taken-key", "second", 60, "step-up grant")
+        self.assertEqual(cache.get("taken-key"), "first")
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_refused_write_is_a_failed_write(self):
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
     @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
     def test_a_backend_error_is_logged_without_its_message(self):
         """The message names the key, and a step-up key contains the grant."""

@@ -14,6 +14,7 @@ the callback mixin hands over, for example by setting a session flag.
 
 import hashlib
 import json
+import logging
 from typing import Any, Optional
 
 from django.conf import settings
@@ -26,11 +27,46 @@ from oidc.utils import add_to_cache, is_token, new_token
 #: because the right window depends on what the gated action is.
 DEFAULT_GRANT_TTL = 5 * 60
 
+#: The most a grant may last. A longer grant defeats a step-up that asks for a
+#: fresh factor.
+MAX_GRANT_TTL = 24 * 60 * 60
+
 _GRANT_PREFIX = "oidc:step-up-grant:"
+
+logger = logging.getLogger(__name__)
+
+
+def parse_grant_ttl(value: Any) -> Optional[int]:
+    """``value`` as whole seconds from 1 to :data:`MAX_GRANT_TTL`, or None.
+
+    Text such as ``"300"`` is accepted, because settings often come from the
+    environment. A bool or a fraction is not a number of seconds.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        seconds = int(value)
+    except ValueError:
+        return None
+    return seconds if 0 < seconds <= MAX_GRANT_TTL else None
 
 
 def grant_ttl() -> int:
-    return int(getattr(settings, "STEP_UP_GRANT_TTL", DEFAULT_GRANT_TTL))
+    """``STEP_UP_GRANT_TTL``, or the default when it is not valid.
+
+    The default is the short window, so a bad setting cannot lengthen a grant.
+    The ``oidc.E003`` system check reports the bad setting.
+    """
+    configured = getattr(settings, "STEP_UP_GRANT_TTL", DEFAULT_GRANT_TTL)
+    return parse_grant_ttl(configured) or DEFAULT_GRANT_TTL
+
+
+def _scope_is_valid(subject: Any, audience: Any) -> bool:
+    """A blank or absent scope is shared by every caller that has none."""
+    return all(
+        value is not None and not isinstance(value, bool) and str(value).strip()
+        for value in (subject, audience)
+    )
 
 
 def _grant_key(subject: Any, audience: str, grant: str) -> str:
@@ -54,6 +90,8 @@ def issue_grant(subject: Any, audience: str) -> str:
         grant, or cannot be reached. A grant that is not stored fails on its
         first use.
     """
+    if not _scope_is_valid(subject, audience):
+        raise ValueError("a grant needs a subject and an audience")
     grant = new_token()
     add_to_cache(
         _grant_key(subject, audience, grant), True, grant_ttl(), "step-up grant"
@@ -65,16 +103,22 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     """Redeem a grant, once.
 
     False when the grant is absent, malformed, expired, already spent, or
-    minted for another subject or audience.
+    minted for another subject or audience, and when the cache cannot be
+    reached.
 
     The read enforces expiry. Django's database, file and local-memory caches
     all delete an expired key and report success. The delete is what makes
     the grant single-use. ``cache.delete`` reports whether it removed
     anything, so of two requests racing on one grant exactly one gets True.
     """
-    if not is_token(grant):
+    if not is_token(grant) or not _scope_is_valid(subject, audience):
         return False
     key = _grant_key(subject, audience, grant)
-    if cache.get(key) is None:
+    try:
+        if cache.get(key) is None:
+            return False
+        return bool(cache.delete(key))
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        # Only the type, because the message can contain the key.
+        logger.error("step-up: could not spend a grant (%s)", type(error).__name__)
         return False
-    return bool(cache.delete(key))

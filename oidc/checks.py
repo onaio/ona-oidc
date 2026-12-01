@@ -6,9 +6,14 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
+from django.urls import Resolver404, resolve
+from django.utils.module_loading import import_string
 
 from oidc.stepup import parse_levels
+from oidc.stepup_grants import MAX_GRANT_TTL, parse_grant_ttl
 
 
 def _auth_servers() -> Mapping:
@@ -76,9 +81,7 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     created on one worker is unknown to the next."""
     if not _step_up_blocks():
         return []
-    caches = getattr(settings, "CACHES", {}) or {}
-    backend = caches.get("default", {}).get("BACKEND", "")
-    if "locmem" not in backend.lower():
+    if not _default_cache_is(LocMemCache):
         return []
     return [
         Warning(
@@ -88,6 +91,15 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
             id="oidc.W002",
         )
     ]
+
+
+def _default_cache_is(backend_class) -> bool:
+    caches = getattr(settings, "CACHES", {}) or {}
+    path = caches.get("default", {}).get("BACKEND", "")
+    try:
+        return issubclass(import_string(path), backend_class)
+    except (ImportError, TypeError):
+        return False
 
 
 def _is_positive_int(value) -> bool:
@@ -108,6 +120,7 @@ def _satisfied_by_problem(value):
 
 
 def _text_problem(block, key: str, optional: bool = False):
+    """Claim names are compared exactly, so padding makes them never match."""
     value = block.get(key)
     if optional and value is None:
         return None
@@ -115,6 +128,8 @@ def _text_problem(block, key: str, optional: bool = False):
         return f"STEP_UP[{key!r}] is unset"
     if not isinstance(value, str):
         return f"STEP_UP[{key!r}] must be a string"
+    if not value.strip() or value != value.strip():
+        return f"STEP_UP[{key!r}] must be text with no space at either end"
     return None
 
 
@@ -131,14 +146,29 @@ def _skew_problem(block):
     return None
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def _comparable_uri(uri: str) -> tuple:
-    parts = urlsplit(uri.strip())
-    return (
-        parts.scheme.lower(),
-        parts.netloc.lower(),
-        parts.path.rstrip("/"),
-        parts.query,
-    )
+    """``(scheme, host, port, path)``.
+
+    :raises ValueError: when ``uri`` cannot be parsed, for example for an
+        unclosed IPv6 bracket or a port out of range.
+    """
+    parts = urlsplit(uri)
+    scheme = parts.scheme.lower()
+    port = parts.port or _DEFAULT_PORTS.get(scheme)
+    return scheme, (parts.hostname or ""), port, parts.path.rstrip("/")
+
+
+def _routes_to_login_callback(path: str) -> bool:
+    """The login route has no end anchor, so it also serves the paths below
+    it, and a query does not change the route."""
+    try:
+        match = resolve(path or "/")
+    except Resolver404:
+        return False
+    return "oidc" in match.app_names and match.url_name == "openid_connect_callback"
 
 
 def _redirect_uri_problem(block, server):
@@ -150,26 +180,42 @@ def _redirect_uri_problem(block, server):
     uri = block.get("REDIRECT_URI")
     if not isinstance(uri, str) or not uri.strip():
         return "STEP_UP['REDIRECT_URI'] must be a URL"
-    scheme, netloc, _path, _query = _comparable_uri(uri)
-    if scheme not in ("http", "https") or not netloc:
+    if uri != uri.strip():
+        return "STEP_UP['REDIRECT_URI'] must have no space at either end"
+    try:
+        scheme, host, _port, path = target = _comparable_uri(uri)
+        login_uri = server.get("REDIRECT_URI")
+        is_login_uri = isinstance(login_uri, str) and (
+            _comparable_uri(login_uri.strip()) == target
+        )
+    except ValueError:
+        return "STEP_UP['REDIRECT_URI'] is not a valid URL"
+    if scheme not in _DEFAULT_PORTS or not host:
         return "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL"
-    login_uri = server.get("REDIRECT_URI")
-    if isinstance(login_uri, str) and _comparable_uri(login_uri) == _comparable_uri(
-        uri
-    ):
-        return "STEP_UP['REDIRECT_URI'] must not be the login REDIRECT_URI"
+    if is_login_uri or _routes_to_login_callback(path):
+        return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
     return None
+
+
+def _prompt_problem(block):
+    if block.get("PROMPT") is None:
+        return None
+    return _text_problem(block, "PROMPT")
 
 
 def _cache_problems() -> list:
     """With ``default_noreply``, pymemcache reports success for an ``add`` or a
     ``delete`` without waiting for the server. Two requests could then both
-    spend one grant or redeem one state."""
+    spend one grant or redeem one state. The dummy cache stores nothing, so
+    every step-up fails after the user proves a factor."""
     caches = getattr(settings, "CACHES", {}) or {}
     options = caches.get("default", {}).get("OPTIONS") or {}
+    problems = []
     if isinstance(options, Mapping) and options.get("default_noreply"):
-        return ["CACHES['default'] must not set OPTIONS['default_noreply']"]
-    return []
+        problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
+    if _default_cache_is(DummyCache):
+        problems.append("CACHES['default'] must store entries, not be a DummyCache")
+    return problems
 
 
 def _step_up_problems(block, server) -> list:
@@ -181,6 +227,7 @@ def _step_up_problems(block, server) -> list:
         _text_problem(block, "CLAIM"),
         _text_problem(block, "SUBJECT_CLAIM", optional=True),
         _text_problem(block, "SUBJECT_FIELD", optional=True),
+        _prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
         (
             "STEP_UP['MAX_AUTH_AGE_SECONDS'] must be a positive int"
@@ -211,10 +258,12 @@ def check_step_up_configuration(app_configs=None, **kwargs):
         for name, block in sorted(_step_up_blocks().items())
         for problem in _step_up_problems(block, _auth_servers()[name])
     ]
-    if hasattr(settings, "STEP_UP_GRANT_TTL") and not _is_positive_int(
-        settings.STEP_UP_GRANT_TTL
+    if hasattr(settings, "STEP_UP_GRANT_TTL") and (
+        parse_grant_ttl(settings.STEP_UP_GRANT_TTL) is None
     ):
-        problems.append("STEP_UP_GRANT_TTL must be a positive int")
+        problems.append(
+            f"STEP_UP_GRANT_TTL must be whole seconds from 1 to {MAX_GRANT_TTL}"
+        )
     if _step_up_blocks():
         problems.extend(_cache_problems())
     return [
