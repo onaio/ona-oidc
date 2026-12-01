@@ -7,6 +7,7 @@ from django.test import TestCase
 from django.test.utils import override_settings
 
 from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
+from oidc.utils import CacheWriteFailed
 
 
 class TestGrants(TestCase):
@@ -14,10 +15,18 @@ class TestGrants(TestCase):
         cache.clear()
 
     def test_a_grant_lasts_the_configured_window(self):
-        with patch("oidc.stepup_grants.cache.set") as cache_set:
+        with patch("oidc.stepup_grants.cache.add", return_value=True) as cache_add:
             issue_grant(1, "reveal-key")
 
-        self.assertEqual(cache_set.call_args.args[2], grant_ttl())
+        self.assertEqual(cache_add.call_args.args[2], grant_ttl())
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_grant_the_cache_did_not_store_is_not_returned(self):
+        """It would fail on its first use, after the user proved a factor."""
+        with self.assertRaises(CacheWriteFailed):
+            issue_grant(1, "reveal-key")
 
     def test_a_colon_cannot_move_the_subject_audience_boundary(self):
         """Unescaped, subject "1:x" with audience "y" and subject "1" with

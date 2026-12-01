@@ -24,6 +24,7 @@ from oidc.stepup import (
     verify_email_verified,
     verify_subject,
 )
+from oidc.utils import CacheWriteFailed
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,12 @@ class StepUpCallbackMixin:
         return "state_unbound"
 
     def on_step_up_verified(self, request, claims: dict, context: dict) -> Any:
-        """What a proven factor entitles the caller to. Application-defined."""
+        """What a proven factor entitles the caller to. Application-defined.
+
+        Raise :class:`oidc.utils.CacheWriteFailed` when the result cannot be
+        stored, as :func:`oidc.stepup_grants.issue_grant` does. The callback
+        then refuses with ``storage_failed``.
+        """
         raise NotImplementedError
 
     def expected_subject(self, request, claims: dict, config: dict) -> Any:
@@ -116,7 +122,11 @@ class StepUpCallbackMixin:
         if not satisfied:
             return None, reason
 
-        return self.on_step_up_verified(request, claims, context), None
+        try:
+            return self.on_step_up_verified(request, claims, context), None
+        except CacheWriteFailed:
+            logger.error("step-up: the cache did not store the result")
+            return None, "storage_failed"
 
     def step_up_popup_response(self, result, reason: Optional[str] = None):
         """A page handing the result back to the window that opened it.

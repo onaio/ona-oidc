@@ -14,6 +14,7 @@ from django.test.utils import override_settings
 
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
+    CacheWriteFailed,
     _step_up_state_key,
     build_step_up_url,
     find_step_up_auth_server,
@@ -191,6 +192,14 @@ class TestBuildStepUpUrl(TestCase):
         url, _ = build_step_up_url("callback-only")
 
         self.assertNotIn("acr_values", parse_qs(urlparse(url).query))
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_state_the_cache_did_not_store_is_not_returned(self):
+        """The user would prove a factor and then get state_unknown."""
+        with self.assertRaises(CacheWriteFailed):
+            build_step_up_url("kc")
 
     def test_a_missing_step_up_callback_fails_loudly(self):
         """Falling back to the login callback would strand every step-up

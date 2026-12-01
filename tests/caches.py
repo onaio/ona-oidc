@@ -14,6 +14,19 @@ class SilentSetFailureCache(LocMemCache):
         return None
 
 
+class RefusedWriteCache(LocMemCache):
+    """
+    Stores nothing. ``add`` reports the failure, as Redis and Memcached
+    backends do when the server refuses the write.
+    """
+
+    def add(self, *args, **kwargs):
+        return False
+
+    def set(self, *args, **kwargs):
+        return None
+
+
 class MemcachedKeyRulesCache(LocMemCache):
     """
     Raises for a key that Memcached refuses, as Django's Memcached backends

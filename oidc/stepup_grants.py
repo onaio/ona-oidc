@@ -19,7 +19,7 @@ from typing import Any, Optional
 from django.conf import settings
 from django.core.cache import cache
 
-from oidc.utils import is_token, new_token
+from oidc.utils import CacheWriteFailed, is_token, new_token
 
 #: Long enough to fill in the next form, short enough that a grant left behind
 #: on a shared machine is worthless. Set ``STEP_UP_GRANT_TTL`` to change it,
@@ -49,9 +49,13 @@ def issue_grant(subject: Any, audience: str) -> str:
     An unscoped grant is spendable on any guarded action, so a proof collected
     to view recovery codes could switch two-factor off instead. A grant not
     bound to whoever earned it is spendable by anyone who obtains the string.
+
+    :raises CacheWriteFailed: when the cache does not store the grant. A
+        grant that is not stored fails on its first use.
     """
     grant = new_token()
-    cache.set(_grant_key(subject, audience, grant), True, grant_ttl())
+    if not cache.add(_grant_key(subject, audience, grant), True, grant_ttl()):
+        raise CacheWriteFailed("the cache did not store the step-up grant")
     return grant
 
 

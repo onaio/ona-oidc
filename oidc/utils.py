@@ -129,6 +129,10 @@ def email_claim_is_unverified(claims: dict, require_claim: bool) -> bool:
     )
 
 
+class CacheWriteFailed(RuntimeError):
+    """The cache did not store a new entry, so a flow that needs it fails."""
+
+
 _TOKEN_BYTES = 32
 _TOKEN_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{math.ceil(_TOKEN_BYTES * 4 / 3)}}}")
 

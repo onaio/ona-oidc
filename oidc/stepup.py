@@ -33,6 +33,7 @@ from django.core.cache import cache
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.utils import (
+    CacheWriteFailed,
     email_claim_is_unverified,
     is_token,
     new_token,
@@ -112,6 +113,10 @@ def build_step_up_url(
     ``context`` is opaque to this module and handed back by
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
+
+    :raises CacheWriteFailed: when the cache does not store the state. The
+        provider would otherwise prompt the user for a flow that cannot
+        complete.
     """
     client = OpenIDClient(auth_server)
     if not client.authorization_endpoint:
@@ -126,7 +131,7 @@ def build_step_up_url(
     state = new_token()
     nonce = new_token()
 
-    cache.set(
+    stored = cache.add(
         _step_up_state_key(state),
         {
             "code_verifier": verifier,
@@ -137,6 +142,8 @@ def build_step_up_url(
         },
         STEP_UP_STATE_TTL,
     )
+    if not stored:
+        raise CacheWriteFailed("the cache did not store the step-up state")
 
     params = {
         "client_id": client.client_id,
@@ -566,6 +573,7 @@ def render_step_up_popup(
 
 
 __all__ = [
+    "CacheWriteFailed",
     "STEP_UP_STATE_TTL",
     "build_step_up_url",
     "find_step_up_auth_server",
