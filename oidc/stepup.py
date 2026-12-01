@@ -201,24 +201,24 @@ def redeem_step_up(
         return None, {}, "state_unknown"
     key = _step_up_state_key(state)
     stashed = cache.get(key)
-    if stashed is None:
+    if not isinstance(stashed, dict):
         logger.warning("step-up: unknown or expired state")
         return None, {}, "state_unknown"
-    # Delete-as-check, as in spend_grant: of two callbacks racing on one
-    # state, only one goes on to exchange.
-    if not cache.delete(key):
-        logger.warning("step-up: state already consumed")
-        return None, stashed.get("context", {}), "state_unknown"
 
     context = stashed.get("context", {})
     # Bind the exchange to the server the flow was started against. The callback
     # names the server, but with more than one step-up server a flow begun for B
-    # must not be redeemed with A's client ID, secret and endpoints.
-    bound_server = stashed.get(_STATE_SERVER)
-    if bound_server and bound_server != auth_server:
+    # must not be redeemed with A's client ID, secret and endpoints. The state
+    # stays, so the callback for the correct server can still complete it.
+    if stashed.get(_STATE_SERVER) != auth_server:
         logger.warning("step-up: callback auth server does not match the state")
         return None, context, "state_unknown"
-    auth_server = bound_server or auth_server
+    # Delete-as-check, as in spend_grant: of two callbacks racing on one
+    # state, only one goes on to exchange.
+    if not cache.delete(key):
+        logger.warning("step-up: state already consumed")
+        return None, context, "state_unknown"
+
     claims, reason = _exchange(auth_server, code, stashed)
     if claims is None:
         return None, context, reason

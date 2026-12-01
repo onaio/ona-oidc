@@ -278,6 +278,29 @@ class TestRedeemStepUp(TestCase):
         self.assertIsNone(claims)
         self.assertEqual(reason, "state_unknown")
 
+    def test_a_callback_for_the_wrong_server_leaves_the_flow_open(self):
+        """Otherwise a callback on the wrong provider route ends a flow that
+        the correct route could still complete."""
+        _, state = build_step_up_url("kc")
+        wrong = _redeem_with({"acr": "gold"}, "login-only", state)
+        self.assertEqual(wrong[2], "state_unknown")
+
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+
+        self.assertIsNone(reason)
+        self.assertEqual(claims["acr"], "gold")
+
+    def test_a_state_with_no_auth_server_is_refused(self):
+        _, state = build_step_up_url("kc")
+        key = _step_up_state_key(state)
+        entry = {k: v for k, v in cache.get(key).items() if k != "step_up_auth_server"}
+        cache.set(key, entry, 300)
+
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+
+        self.assertIsNone(claims)
+        self.assertEqual(reason, "state_unknown")
+
     def test_the_exchange_sends_the_verifier_for_the_url_s_challenge(self):
         """The exchange is mocked everywhere else, so a verifier from another
         flow would pass every test and fail against a real provider."""
