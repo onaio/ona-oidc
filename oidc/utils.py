@@ -1,3 +1,6 @@
+import math
+import re
+import secrets
 from typing import Iterable, Optional
 
 from django.conf import settings
@@ -124,6 +127,24 @@ def email_claim_is_unverified(claims: dict, require_claim: bool) -> bool:
         verified is True
         or (isinstance(verified, str) and verified.strip().lower() == "true")
     )
+
+
+_TOKEN_BYTES = 32
+_TOKEN_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{math.ceil(_TOKEN_BYTES * 4 / 3)}}}")
+
+
+def new_token() -> str:
+    """A random token that :func:`is_token` accepts."""
+    return secrets.token_urlsafe(_TOKEN_BYTES)
+
+
+def is_token(value: object) -> bool:
+    """Whether ``value`` has the shape of a :func:`new_token` result.
+
+    Use it before a value from a request goes into a cache key. Memcached
+    refuses long keys and keys with spaces or control characters.
+    """
+    return isinstance(value, str) and _TOKEN_PATTERN.fullmatch(value) is not None
 
 
 def email_usename_to_url_safe(email_username):

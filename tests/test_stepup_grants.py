@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup_grants import grant_ttl, issue_grant, spend_grant
+from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
 
 
 class TestGrants(TestCase):
@@ -79,11 +79,36 @@ class TestGrants(TestCase):
     def test_an_expired_grant_never_spends(self):
         """Database, file and local-memory caches delete an expired key and
         report success, so the delete alone would spend it."""
+        grant = issue_grant(1, "reveal-key")
         with (
             patch("oidc.stepup_grants.cache.get", return_value=None),
             patch("oidc.stepup_grants.cache.delete", return_value=True),
         ):
-            self.assertFalse(spend_grant(1, "reveal-key", "expired"))
+            self.assertFalse(spend_grant(1, "reveal-key", grant))
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}}
+    )
+    def test_a_long_subject_still_gets_a_grant(self):
+        """Memcached refuses keys over 250 characters, and an email address
+        can be longer than that."""
+        subject = f"{'a' * 300}@example.org"
+        grant = issue_grant(subject, "reveal-key")
+
+        self.assertLessEqual(len(_grant_key(subject, "reveal-key", grant)), 250)
+        self.assertTrue(spend_grant(subject, "reveal-key", grant))
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}}
+    )
+    def test_a_malformed_grant_is_refused_not_raised(self):
+        """The grant comes from the request. Memcached raises for a key with
+        spaces or control characters."""
+        good = issue_grant(1, "reveal-key")
+        for grant in ("a b", "x" * 300, "\n" * 43, 12345):
+            with self.subTest(grant=grant):
+                self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", good))
 
     def test_an_empty_grant_never_spends(self):
         self.assertFalse(spend_grant(1, "reveal-key", ""))

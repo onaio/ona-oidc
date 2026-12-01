@@ -12,12 +12,14 @@ Grants are optional. An application can instead act on the verified claims
 the callback mixin hands over, for example by setting a session flag.
 """
 
-import secrets
+import hashlib
+import json
 from typing import Any, Optional
-from urllib.parse import quote
 
 from django.conf import settings
 from django.core.cache import cache
+
+from oidc.utils import is_token, new_token
 
 #: Long enough to fill in the next form, short enough that a grant left behind
 #: on a shared machine is worthless. Set ``STEP_UP_GRANT_TTL`` to change it,
@@ -32,13 +34,13 @@ def grant_ttl() -> int:
 
 
 def _grant_key(subject: Any, audience: str, grant: str) -> str:
-    # Escape the delimited parts: a ':' in a subject would otherwise shift the
-    # audience boundary and let a grant resolve under a scope it was not minted
-    # for.
-    return (
-        f"{_GRANT_PREFIX}{quote(str(subject), safe='')}:"
-        f"{quote(audience, safe='')}:{grant}"
-    )
+    """A fixed-length key, because Memcached refuses keys over 250 characters.
+
+    The parts are JSON-encoded before the hash, so no subject can move the
+    boundary to the audience and resolve a grant under another scope.
+    """
+    parts = json.dumps([str(subject), str(audience), grant])
+    return f"{_GRANT_PREFIX}{hashlib.sha256(parts.encode()).hexdigest()}"
 
 
 def issue_grant(subject: Any, audience: str) -> str:
@@ -48,7 +50,7 @@ def issue_grant(subject: Any, audience: str) -> str:
     to view recovery codes could switch two-factor off instead. A grant not
     bound to whoever earned it is spendable by anyone who obtains the string.
     """
-    grant = secrets.token_urlsafe(32)
+    grant = new_token()
     cache.set(_grant_key(subject, audience, grant), True, grant_ttl())
     return grant
 
@@ -56,15 +58,15 @@ def issue_grant(subject: Any, audience: str) -> str:
 def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     """Redeem a grant, once.
 
-    False when the grant is absent, expired, already spent, or minted for
-    another subject or audience.
+    False when the grant is absent, malformed, expired, already spent, or
+    minted for another subject or audience.
 
     The read enforces expiry. Django's database, file and local-memory caches
     all delete an expired key and report success. The delete is what makes
     the grant single-use. ``cache.delete`` reports whether it removed
     anything, so of two requests racing on one grant exactly one gets True.
     """
-    if not grant:
+    if not is_token(grant):
         return False
     key = _grant_key(subject, audience, grant)
     if cache.get(key) is None:
