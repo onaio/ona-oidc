@@ -117,6 +117,19 @@ def _text_problem(block, key: str, optional: bool = False):
     return None
 
 
+def _bool_problem(block, key: str):
+    if key in block and not isinstance(block[key], bool):
+        return f"STEP_UP[{key!r}] must be True or False"
+    return None
+
+
+def _skew_problem(block):
+    skew = block.get("AUTH_TIME_SKEW_SECONDS", 0)
+    if isinstance(skew, bool) or not isinstance(skew, int) or skew < 0:
+        return "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be an int of 0 or more"
+    return None
+
+
 def _step_up_problems(block) -> list:
     if not isinstance(block, Mapping):
         return ["STEP_UP must be a dict"]
@@ -141,6 +154,8 @@ def _step_up_problems(block) -> list:
             if isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 0
             else None
         ),
+        _bool_problem(block, "REQUIRE_AUTH_TIME"),
+        _skew_problem(block),
     ]
     return [problem for problem in problems if problem]
 

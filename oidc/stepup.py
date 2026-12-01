@@ -22,7 +22,6 @@ result, and how to remember that a step-up happened.
 import json
 import logging
 import math
-import secrets
 import time
 from html import escape
 from typing import Any, Optional, Tuple
@@ -32,8 +31,13 @@ from django.conf import settings
 from django.core.cache import cache
 
 from oidc import settings as default_settings
-from oidc.client import OpenIDClient
-from oidc.utils import email_claim_is_unverified
+from oidc.client import NonceVerificationFailed, OpenIDClient
+from oidc.utils import (
+    email_claim_is_unverified,
+    is_token,
+    new_token,
+    without_blank_emails,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,12 @@ STEP_UP_STATE_TTL = 5 * 60
 #: Clock skew tolerated between this server and the provider when comparing
 #: ``auth_time`` with local time.
 AUTH_TIME_LEEWAY_SECONDS = 60
+
+#: How far ``auth_time`` may fall before the start of the flow. Set
+#: ``STEP_UP["AUTH_TIME_SKEW_SECONDS"]`` only when the provider clock runs
+#: behind this server. Each second lets a provider that ignores ``max_age=0``
+#: reuse a session that is that much older.
+DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
 
 DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 
@@ -77,7 +87,7 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
 
 def step_up_state_auth_server(state: str) -> Optional[str]:
     """The auth server an outstanding step-up was started against."""
-    stashed = cache.get(_step_up_state_key(state)) if state else None
+    stashed = cache.get(_step_up_state_key(state)) if is_token(state) else None
     return stashed.get("auth_server") if isinstance(stashed, dict) else None
 
 
@@ -109,8 +119,8 @@ def build_step_up_url(
 
     verifier = client.generate_pkce_code_verifier()
     challenge = client.generate_pkce_code_challenge(verifier)
-    state = _new_state()
-    nonce = _new_state()
+    state = new_token()
+    nonce = new_token()
 
     cache.set(
         _step_up_state_key(state),
@@ -123,16 +133,6 @@ def build_step_up_url(
         },
         STEP_UP_STATE_TTL,
     )
-
-    # Cached the way login() caches it, because verify_and_decode_id_token
-    # reads the nonce from the cache for both flows. An uncached nonce fails
-    # verification.
-    if client.cache_nonces:
-        cache.set(
-            nonce,
-            {"auth_server": auth_server, "redirect_after": None},
-            client.nonce_cache_timeout,
-        )
 
     params = {
         "client_id": client.client_id,
@@ -177,13 +177,17 @@ def redeem_step_up(
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``exchange_failed``, ``nonce_mismatch`` or ``auth_time_stale``. The state is burned before the
-    exchange, so a failure cannot be retried against the same authorization.
+    ``exchange_failed``, ``nonce_mismatch`` or ``auth_time_stale``. The state
+    is burned before the exchange, so a failure cannot be retried against the
+    same authorization.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
     :func:`verify_email_verified` and :func:`verify_assurance` on them, as
     :class:`oidc.stepup_viewsets.StepUpCallbackMixin` does.
     """
+    if not is_token(state):
+        logger.warning("step-up: malformed state")
+        return None, {}, "state_unknown"
     key = _step_up_state_key(state)
     stashed = cache.get(key)
     if stashed is None:
@@ -204,35 +208,12 @@ def redeem_step_up(
         logger.warning("step-up: callback auth server does not match the state")
         return None, context, "state_unknown"
     auth_server = bound_server or auth_server
+    claims, reason = _exchange(auth_server, code, stashed)
+    if claims is None:
+        return None, context, reason
 
-    try:
-        # Inside the try because OpenIDClient raises for an unknown auth
-        # server, and that is a refusal like any other exchange failure.
-        client = OpenIDClient(auth_server)
-        tokens = client.retrieve_tokens_using_auth_code(
-            code,
-            code_verifier=stashed["code_verifier"],
-            redirect_uri=step_up_redirect_uri(auth_server),
-        )
-        claims = client.verify_and_decode_id_token(tokens.get("id_token")) or {}
-    except Exception as error:  # pylint: disable=broad-exception-caught
-        # A provider that is down, a rejected code or a failed nonce check is
-        # a refusal. The log line carries no traceback or message, because
-        # this frame holds the provider's tokens and the PKCE verifier.
-        logger.error(
-            "step-up: could not redeem the authorization code from %r (%s)",
-            auth_server,
-            type(error).__name__,
-        )
-        return None, context, "exchange_failed"
-
-    # The client accepts any outstanding nonce for the server, so a token
-    # minted for another flow would otherwise pass.
-    if not _nonce_matches(claims.get("nonce"), stashed.get("nonce")):
-        logger.warning("step-up: the token's nonce is not the one this flow sent")
-        return None, context, "nonce_mismatch"
-
-    if _authenticated_before(claims, stashed.get("started_at")):
+    skew = _auth_time_skew(step_up_config(auth_server))
+    if _authenticated_before(claims, stashed.get("started_at"), skew):
         # A provider that ignores max_age=0 answers from the existing session
         # with its original auth_time. That time can be recent and still
         # predate this flow.
@@ -242,10 +223,40 @@ def redeem_step_up(
     return claims, context, None
 
 
-def _nonce_matches(presented: Any, sent: Optional[str]) -> bool:
-    if not sent or presented is None:
-        return False
-    return secrets.compare_digest(str(presented).encode(), sent.encode())
+def _exchange(
+    auth_server: str, code: str, stashed: dict
+) -> Tuple[Optional[dict], Optional[str]]:
+    """``(claims, reason)`` from the code exchange, checked against the nonce
+    that ``stashed`` holds."""
+    nonce = stashed.get("nonce")
+    if not nonce:
+        logger.warning("step-up: the state carries no nonce")
+        return None, "nonce_mismatch"
+    try:
+        # Inside the try because OpenIDClient raises for an unknown auth
+        # server, and that is a refusal like any other exchange failure.
+        client = OpenIDClient(auth_server)
+        tokens = client.retrieve_tokens_using_auth_code(
+            code,
+            code_verifier=stashed["code_verifier"],
+            redirect_uri=step_up_redirect_uri(auth_server),
+        )
+        id_token = tokens.get("id_token")
+        claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)
+    except NonceVerificationFailed:
+        logger.warning("step-up: the token's nonce is not the one this flow sent")
+        return None, "nonce_mismatch"
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        # A provider that is down or a rejected code is a refusal. The log line
+        # carries no traceback or message, because this frame holds the
+        # provider's tokens and the PKCE verifier.
+        logger.error(
+            "step-up: could not redeem the authorization code from %r (%s)",
+            auth_server,
+            type(error).__name__,
+        )
+        return None, "exchange_failed"
+    return claims or {}, None
 
 
 def _auth_time(claims: dict) -> Optional[float]:
@@ -256,11 +267,23 @@ def _auth_time(claims: dict) -> Optional[float]:
     return auth_time if math.isfinite(auth_time) else None
 
 
-def _authenticated_before(claims: dict, started_at: Optional[float]) -> bool:
+def _auth_time_skew(config: dict) -> int:
+    skew = config.get("AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS)
+    if isinstance(skew, bool) or not isinstance(skew, int) or skew < 0:
+        return DEFAULT_AUTH_TIME_SKEW_SECONDS
+    return skew
+
+
+def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) -> bool:
+    """Whether ``auth_time`` is before the flow started.
+
+    The start time is rounded down, because providers send ``auth_time`` in
+    whole seconds.
+    """
     auth_time = _auth_time(claims)
     if auth_time is None or started_at is None:
         return False
-    return auth_time < started_at - AUTH_TIME_LEEWAY_SECONDS
+    return auth_time < math.floor(started_at) - skew
 
 
 def _as_level(value: Any) -> Optional[str]:
@@ -327,7 +350,7 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     # authentication from hours ago, which defeats step-up for revealing a
     # credential. Deployments whose provider will not return auth_time may
     # keep the prompt and forfeit the proof.
-    if not config.get("REQUIRE_AUTH_TIME", True):
+    if config.get("REQUIRE_AUTH_TIME") is False:
         return True, ""
 
     auth_time = _auth_time(claims)
@@ -407,27 +430,53 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     Only the ID token is read. A provider that releases the claim only from
     its UserInfo endpoint must be configured to put it in the ID token.
     """
-    claim, _field = subject_binding(config)
-    presented = claims.get(claim)
-    if presented is None and claim == "email":
-        # As login does, for providers such as Azure AD B2C that send only
-        # the ``emails`` list.
-        presented = claims.get("emails")
-    # A list-valued claim, such as Azure AD B2C's ``emails``, names the user
-    # if any member does.
-    values = presented if isinstance(presented, (list, tuple)) else [presented]
-    candidates = {str(value).strip().lower() for value in values if value}
+    claim, field = subject_binding(config)
+    is_email = field == "email"
+    candidates = {
+        _comparable(value, is_email) for value in _presented(claims, claim)
+    } - {None}
+    wanted = _comparable(expected, is_email)
 
     # Fail closed when either side is absent. A provider that omits the claim,
     # or a record with no value, must not count as a match.
-    if not candidates or not expected:
+    if not candidates or wanted is None:
         logger.warning("step-up: cannot bind the token to a user (%r claim)", claim)
         return False, "subject_unverifiable"
 
-    if str(expected).strip().lower() not in candidates:
+    if wanted not in candidates:
         logger.warning("step-up: token subject is not the signed-in user")
         return False, "subject_mismatch"
     return True, ""
+
+
+def _presented(claims: dict, claim: str) -> list:
+    """The values of ``claim`` that can name the user.
+
+    Blank addresses are dropped as login drops them, and ``email`` falls back
+    to ``emails`` as login does, for providers such as Azure AD B2C that send
+    only the list. A list-valued claim names the user if any member does.
+    """
+    if claim in ("email", "emails"):
+        cleaned = without_blank_emails(claims)
+        if claim == "email" and "email" in cleaned:
+            return [cleaned["email"]]
+        return cleaned.get("emails", [])
+    value = claims.get(claim)
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _comparable(value: Any, is_email: bool) -> Optional[str]:
+    """``value`` as text to compare, or None when it cannot name a user.
+
+    Only email addresses are trimmed and lowercased. Other identifiers, such
+    as ``sub``, can be case-sensitive, so they must match exactly.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value)
+    if not text.strip():
+        return None
+    return text.strip().lower() if is_email else text
 
 
 def verify_email_verified(
@@ -491,10 +540,6 @@ def render_step_up_popup(
         "window.close();"
         "</script><p>You can close this window.</p>"
     )
-
-
-def _new_state() -> str:
-    return secrets.token_urlsafe(32)
 
 
 __all__ = [

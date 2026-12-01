@@ -114,6 +114,13 @@ class TestStepUpConfigurationCheck(TestCase):
             "a bool MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=True),
             "a text MAX_AGE": _with_step_up(MAX_AGE="0"),
             "a negative MAX_AGE": _with_step_up(MAX_AGE=-1),
+            "a null REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME=None),
+            "a text REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME="false"),
+            "a text AUTH_TIME_SKEW_SECONDS": _with_step_up(AUTH_TIME_SKEW_SECONDS="5"),
+            "a negative AUTH_TIME_SKEW_SECONDS": _with_step_up(
+                AUTH_TIME_SKEW_SECONDS=-1
+            ),
+            "a bool AUTH_TIME_SKEW_SECONDS": _with_step_up(AUTH_TIME_SKEW_SECONDS=True),
         }
         for case, servers in broken.items():
             with (
@@ -146,6 +153,13 @@ class TestStepUpConfigurationCheck(TestCase):
         ):
             self.assertEqual(check_step_up_configuration(), [])
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=_with_step_up(MAX_AGE=None)):
+            self.assertEqual(check_step_up_configuration(), [])
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+                REQUIRE_AUTH_TIME=False,
+                AUTH_TIME_SKEW_SECONDS=0,
+            )
+        ):
             self.assertEqual(check_step_up_configuration(), [])
         with override_settings(
             OPENID_CONNECT_AUTH_SERVERS=_with_step_up(

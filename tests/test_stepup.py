@@ -1,21 +1,25 @@
 """Tests for module oidc.stepup"""
 
 import json
+import math
 import time
+from contextlib import contextmanager
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
+from django.core.cache.backends.base import InvalidCacheKey
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.client import OpenIDClient
+from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
     _step_up_state_key,
     build_step_up_url,
     find_step_up_auth_server,
     redeem_step_up,
     render_step_up_popup,
+    step_up_state_auth_server,
     subject_binding,
     subject_binding_is_safe,
     verify_assurance,
@@ -160,15 +164,14 @@ class TestBuildStepUpUrl(TestCase):
         self.assertIsNone(reason)
         self.assertEqual(context["audience"], "reveal-key")
 
-    def test_the_nonce_is_cached_so_the_token_can_be_verified(self):
-        """verify_and_decode_id_token reads the nonce back from the cache for
-        both flows; an uncached one fails a token that is otherwise good."""
-        url, _ = build_step_up_url("kc")
+    def test_the_nonce_is_kept_in_the_step_up_state_only(self):
+        """In the login nonce cache, an open step-up nonce would satisfy the
+        login callback's nonce check."""
+        url, state = build_step_up_url("kc")
         nonce = parse_qs(urlparse(url).query)["nonce"][0]
 
-        self.assertEqual(
-            cache.get(nonce), {"auth_server": "kc", "redirect_after": None}
-        )
+        self.assertEqual(flow_nonce(state), nonce)
+        self.assertIsNone(cache.get(nonce))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -201,19 +204,42 @@ def flow_nonce(state):
     return (cache.get(_step_up_state_key(state)) or {}).get("nonce")
 
 
-def _redeem_with(claims, auth_server, state, echo_nonce=True):
-    if echo_nonce:
-        claims = {"nonce": flow_nonce(state), **claims}
+@contextmanager
+def provider_returns(claims):
+    """A provider whose ID token decodes to ``claims``.
+
+    Only the signature check is skipped, so the client's nonce check runs.
+    """
     with (
         patch(
             "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code",
-            return_value={"id_token": "t"},
+            return_value={"id_token": "h.p.s"},
         ),
-        patch(
-            "oidc.stepup.OpenIDClient.verify_and_decode_id_token", return_value=claims
+        patch("oidc.client.jwt.get_unverified_header", return_value={"kid": "k1"}),
+        patch.object(
+            OpenIDClient,
+            "_retrieve_jwks_related_to_kid",
+            return_value={"kty": "RSA"},
         ),
+        patch("oidc.client.RSAAlgorithm.from_jwk"),
+        patch("oidc.client.jwt.decode", return_value=claims),
     ):
+        yield
+
+
+def _redeem_with(claims, auth_server, state, echo_nonce=True):
+    if echo_nonce:
+        claims = {"nonce": flow_nonce(state), **claims}
+    with provider_returns(claims):
         return redeem_step_up(auth_server, "code", state)
+
+
+def _start_flow_at(started_at, auth_server="kc"):
+    """A step-up state whose flow started at ``started_at``."""
+    _, state = build_step_up_url(auth_server)
+    key = _step_up_state_key(state)
+    cache.set(key, {**cache.get(key), "started_at": started_at}, 300)
+    return state
 
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
@@ -300,6 +326,53 @@ class TestRedeemStepUp(TestCase):
         self.assertIsNone(claims)
         self.assertEqual(reason, "auth_time_stale")
 
+    def test_an_auth_time_in_the_second_the_flow_began_is_accepted(self):
+        """Providers send auth_time in whole seconds, so an authentication
+        later in that same second arrives as the start time rounded down."""
+        started_at = 1_000_000.75
+        state = _start_flow_at(started_at)
+
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "auth_time": math.floor(started_at)}, "kc", state
+        )
+
+        self.assertIsNone(reason)
+        self.assertEqual(claims["acr"], "gold")
+
+    def test_an_auth_time_one_second_before_the_flow_is_refused(self):
+        """A provider that ignores max_age=0 can return a session from a few
+        seconds earlier. Only rounding is allowed by default."""
+        started_at = 1_000_000.75
+        state = _start_flow_at(started_at)
+
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "auth_time": math.floor(started_at) - 1}, "kc", state
+        )
+
+        self.assertIsNone(claims)
+        self.assertEqual(reason, "auth_time_stale")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "AUTH_TIME_SKEW_SECONDS": 30},
+            }
+        }
+    )
+    def test_a_configured_skew_is_the_only_allowance(self):
+        started_at = 1_000_000.75
+        edge = math.floor(started_at) - 30
+        within = _redeem_with(
+            {"acr": "gold", "auth_time": edge}, "kc", _start_flow_at(started_at)
+        )
+        beyond = _redeem_with(
+            {"acr": "gold", "auth_time": edge - 1}, "kc", _start_flow_at(started_at)
+        )
+
+        self.assertIsNone(within[2])
+        self.assertEqual(beyond[2], "auth_time_stale")
+
     def test_an_authentication_during_the_flow_is_accepted(self):
         _, state = build_step_up_url("kc")
 
@@ -322,8 +395,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(claims["acr"], "gold")
 
     def test_a_nonce_from_another_flow_is_refused(self):
-        """The client accepts any outstanding nonce for the server, so a token
-        minted for another flow, such as a login, would otherwise pass."""
+        """A token minted for another flow must not pass as this one."""
         _, state = build_step_up_url("kc")
         other_url, _ = build_step_up_url("kc")
         other = parse_qs(urlparse(other_url).query)["nonce"][0]
@@ -359,14 +431,68 @@ class TestRedeemStepUp(TestCase):
         self.assertIsNone(claims)
         self.assertEqual(reason, "nonce_mismatch")
 
+    def test_a_login_cannot_spend_an_open_step_up_nonce(self):
+        """The login callback checks its nonce apart from its state, so a
+        step-up nonce in the login nonce cache would pass that check."""
+        client = OpenIDClient("kc")
+        self.assertTrue(client.cache_nonces)
+        _, state = build_step_up_url("kc")
+
+        with (
+            provider_returns({"sub": "1", "nonce": flow_nonce(state)}),
+            self.assertRaises(NonceVerificationFailed),
+        ):
+            client.verify_and_decode_id_token("h.p.s")
+
+        _, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+        self.assertIsNone(reason)
+
+    def test_a_step_up_leaves_an_open_login_nonce_alone(self):
+        """Otherwise a step-up callback could spend the nonce of a login in
+        progress, and that login would then fail."""
+        login_url = OpenIDClient("kc").login().url
+        login_nonce = parse_qs(urlparse(login_url).query)["nonce"][0]
+        login_entry = cache.get(login_nonce)
+        self.assertEqual(login_entry["auth_server"], "kc")
+        _, state = build_step_up_url("kc")
+
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "nonce": login_nonce}, "kc", state, echo_nonce=False
+        )
+
+        self.assertIsNone(claims)
+        self.assertEqual(reason, "nonce_mismatch")
+        self.assertEqual(cache.get(login_nonce), login_entry)
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}}
+    )
+    def test_a_malformed_state_is_unknown_not_a_server_error(self):
+        """Memcached raises for a key with spaces or control characters, or
+        one over 250 characters. The callback passes the state on as sent."""
+        with self.assertRaises(InvalidCacheKey):
+            cache.get(_step_up_state_key("a b"))
+        _, good = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(good), "kc")
+
+        for state in ("a b", "x" * 300, "\x00" * 43, "", None):
+            with self.subTest(state=state):
+                self.assertIsNone(step_up_state_auth_server(state))
+                self.assertEqual(
+                    redeem_step_up("kc", "code", state), (None, {}, "state_unknown")
+                )
+
+        self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", good)[2])
+
     def test_a_login_state_cannot_be_redeemed_as_a_step_up(self):
         """The two flows keep separate namespaces; sharing one would let a
         login authorisation be spent as proof of a second factor."""
         from oidc.client import state_cache_key
 
-        cache.set(state_cache_key("shared"), "verifier", 300)
+        shared = "s" * 43
+        cache.set(state_cache_key(shared), "verifier", 300)
 
-        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", "shared")
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", shared)
 
         self.assertIsNone(claims)
         self.assertEqual(reason, "state_unknown")
@@ -448,6 +574,16 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_absent")
 
+    def test_only_false_turns_off_the_auth_time_check(self):
+        """A null setting must not drop the freshness proof."""
+        unset = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": None}
+        off = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False}
+
+        self.assertEqual(
+            verify_assurance({"acr": "gold"}, unset), (False, "auth_time_absent")
+        )
+        self.assertEqual(verify_assurance({"acr": "gold"}, off), (True, ""))
+
     def test_a_missing_auth_time_does_not_satisfy(self):
         satisfied, reason = verify_assurance({"acr": "gold"}, KEYCLOAK["STEP_UP"])
 
@@ -508,6 +644,29 @@ class TestVerifySubject(TestCase):
         )
 
         self.assertTrue(satisfied)
+
+    def test_an_opaque_subject_must_match_exactly(self):
+        """Some providers treat ``sub`` as case-sensitive. Two subjects that
+        differ only by case can be two accounts."""
+        config = {"SUBJECT_CLAIM": "sub"}
+
+        self.assertEqual(
+            verify_subject({"sub": "AbC123"}, "abc123", config),
+            (False, "subject_mismatch"),
+        )
+        self.assertEqual(
+            verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
+        )
+
+    def test_a_blank_email_falls_back_to_the_emails_list(self):
+        """As login does. Otherwise a user who can sign in fails step-up."""
+        for email in ("", "  ", 5, None):
+            with self.subTest(email=email):
+                claims = {"email": email, "emails": ["ana@example.org"]}
+
+                self.assertEqual(
+                    verify_subject(claims, "ana@example.org", {}), (True, "")
+                )
 
     def test_an_absent_claim_fails_closed(self):
         """Nothing to disagree with is not agreement."""

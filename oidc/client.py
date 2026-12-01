@@ -307,6 +307,12 @@ class NonceVerificationFailed(Exception):
     pass
 
 
+def _nonce_matches(presented: Any, expected: str) -> bool:
+    if not expected or not isinstance(presented, str):
+        return False
+    return secrets.compare_digest(presented.encode(), expected.encode())
+
+
 class NoJSONWebKeyFound(Exception):
     pass
 
@@ -640,12 +646,18 @@ class OpenIDClient:
             )
             raise TokenVerificationFailed(f"Failed to validate access token: {reason}")
 
-    def verify_and_decode_id_token(self, id_token: str) -> Optional[dict]:
+    def verify_and_decode_id_token(
+        self, id_token: str, expected_nonce: Optional[str] = None
+    ) -> Optional[dict]:
         """
         Verifies that the received ID Token was signed and sent by the
         Authorization Server and that the client is one of the audiences
         of the key. If ID Token is valid returns a dict containing the tokens
         decoded information.
+
+        A flow that keeps its own nonce passes it as ``expected_nonce``. The
+        token must then carry that nonce, and the nonces that ``login()``
+        caches are not read or consumed.
         """
         unverified_header = jwt.get_unverified_header(id_token)
 
@@ -690,6 +702,10 @@ class OpenIDClient:
         )
         if self.verify_authorized_party:
             self._verify_authorized_party(decoded_token)
+        if expected_nonce is not None:
+            if not _nonce_matches(decoded_token.get("nonce"), expected_nonce):
+                raise NonceVerificationFailed("Failed to verify returned nonce value")
+            return decoded_token
         # ``login()`` caches ``{auth_server, redirect_after}`` under the
         # nonce whenever the caller passes ``next``, even when
         # ``USE_NONCES`` is False. Consume it in both modes so the
