@@ -13,6 +13,7 @@ from django.urls import Resolver404, resolve
 from django.utils.module_loading import import_string
 
 from oidc.stepup import (
+    DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
     parse_levels,
@@ -151,12 +152,14 @@ def _seconds_problems(block) -> list:
         )
     if seconds_setting(block, "MAX_AGE", 0, minimum=0) is None:
         problems.append(f"STEP_UP['MAX_AGE'] must be whole seconds from 0 to {limit}")
-    skew = seconds_setting(block, "AUTH_TIME_SKEW_SECONDS", 0, minimum=0)
+    skew = seconds_setting(
+        block, "AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS, minimum=0
+    )
     # Compared only with a valid age limit, so one bad setting is one error.
     if skew is None or (max_auth_age is not None and skew >= max_auth_age):
         problems.append(
-            "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds, less than "
-            "MAX_AUTH_AGE_SECONDS"
+            "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds from 0 to "
+            "less than MAX_AUTH_AGE_SECONDS"
         )
     return problems
 

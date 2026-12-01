@@ -274,7 +274,7 @@ class TestStepUpConfigurationCheck(TestCase):
             OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
                 SATISFIED_BY=frozenset({"gold"}),
                 MAX_AUTH_AGE_SECONDS="600",
-                MAX_AGE="0",
+                MAX_AGE="",
                 AUTH_TIME_SKEW_SECONDS="5",
                 PROMPT="",
             ),

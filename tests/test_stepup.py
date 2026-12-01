@@ -1091,6 +1091,8 @@ class TestPopupRendering(TestCase):
             "https://app.example:0",
             "https://[app",
             "https://[v1.x]",
+            "http://[fe80::1%25eth0]",
+            "https://1.2.3.256",
             "javascript://app.example",
             "null",
             None,
@@ -1108,6 +1110,7 @@ class TestPopupRendering(TestCase):
             (" https://app.example/path?x=1#y ", "https://app.example"),
             ("http://localhost:3000", "http://localhost:3000"),
             ("http://[::1]:8000/", "http://[::1]:8000"),
+            ("https://1.2.3.4:8443", "https://1.2.3.4:8443"),
         ):
             with self.subTest(origin=origin):
                 html = render_step_up_popup(origin, grant="g-1")

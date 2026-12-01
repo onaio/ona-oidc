@@ -237,7 +237,8 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
 from 1 to 86400 seconds. The default is 300. A time setting may be an int
-or text of digits, such as `"300"`. At run time, a bad time setting falls
+or text of digits, such as `"300"`. `None` or `""` means the default. At
+run time, a bad time setting falls
 back to its default, and the `oidc.E003` system check refuses a bad value
 in any of these settings. The cache must be shared by
 every process, and it must confirm each write and delete.

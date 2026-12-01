@@ -411,8 +411,21 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertIn("step_up_popup_origin is not", logs.output[0])
 
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_the_view_attribute_sets_the_target_origin(self):
+        """A view can post to an origin other than the setting's."""
+        view = self._view()
+        view.step_up_popup_origin = "https://other.example"
+
+        response = view.step_up_popup_response("g-1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('"https://other.example"', response.content.decode())
+        self.assertNotIn("https://app.example", response.content.decode())
+
     @override_settings(STEP_UP_POPUP_ORIGIN="*")
     def test_the_setting_is_named_when_it_holds_the_bad_origin(self):
+        """The log names the setting when no view attribute is set."""
         with self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs:
             self._view().step_up_popup_response("g-1")
 

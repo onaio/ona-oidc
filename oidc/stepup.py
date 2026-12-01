@@ -218,13 +218,13 @@ def seconds_setting(
     config: dict, key: str, default: int, minimum: int = 1
 ) -> Optional[int]:
     """``config[key]`` as whole seconds up to a day, ``default`` when it is
-    unset, or None when it is not valid.
+    unset, None or ``""``, or None when it is not valid.
 
     At run time a caller uses a safe default for None. The ``oidc.E003``
     system check reports it.
     """
     value = config.get(key)
-    if value is None:
+    if value is None or value == "":
         return default
     return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
 
@@ -660,16 +660,16 @@ _HOST_NAME = re.compile(r"[a-z0-9._-]+")
 
 
 def _host_is_usable(hostname: str, bracketed: bool) -> bool:
-    """Whether a browser accepts this host in a ``postMessage`` target."""
-    if bracketed:
-        try:
-            ipaddress.IPv6Address(hostname)
-        except ValueError:
-            return False
-        return True
+    """False for a host that is clearly not valid. It is not a full URL
+    parser, so a browser can still refuse a host that passes."""
     try:
+        if bracketed:
+            return ipaddress.IPv6Address(hostname).scope_id is None
+        if hostname.rsplit(".", 1)[-1].isdigit():
+            ipaddress.IPv4Address(hostname)
+            return True
         ascii_name = hostname.encode("idna").decode("ascii")
-    except UnicodeError:
+    except (ValueError, UnicodeError):
         return False
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
@@ -688,13 +688,13 @@ def _origin_of(value: Any) -> Optional[str]:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
-    if (
-        "@" in parts.netloc
-        or port == 0
-        or not _host_is_usable(parts.hostname, "[" in parts.netloc)
-    ):
+    bracketed = "[" in parts.netloc
+    if "@" in parts.netloc or port == 0:
         return None
-    return f"{parts.scheme}://{parts.netloc}"
+    if not _host_is_usable(parts.hostname, bracketed):
+        return None
+    host = f"[{parts.hostname}]" if bracketed else parts.hostname
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
 def render_step_up_popup(
@@ -707,9 +707,9 @@ def render_step_up_popup(
 
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
-    page listening. Returns empty unless ``target_origin`` is a usable http or
-    https origin, such as ``https://app.example``, with no credentials and a
-    host that a browser accepts. So a caller can refuse loudly
+    page listening. Returns empty unless ``target_origin`` is an http or
+    https URL, such as ``https://app.example``, with no credentials and no
+    host that is clearly invalid. So a caller can refuse loudly
     rather than ship a page whose ``postMessage`` throws inside a popup where
     nobody sees it, or posts to anyone. Only the origin of the URL is used.
 
