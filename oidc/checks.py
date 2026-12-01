@@ -155,6 +155,7 @@ def _step_up_problems(block) -> list:
             else None
         ),
         _bool_problem(block, "REQUIRE_AUTH_TIME"),
+        _bool_problem(block, "REQUIRE_VERIFIED_EMAIL"),
         _skew_problem(block),
     ]
     return [problem for problem in problems if problem]

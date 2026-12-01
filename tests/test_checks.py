@@ -116,6 +116,7 @@ class TestStepUpConfigurationCheck(TestCase):
             "a negative MAX_AGE": _with_step_up(MAX_AGE=-1),
             "a null REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME=None),
             "a text REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME="false"),
+            "a null REQUIRE_VERIFIED_EMAIL": _with_step_up(REQUIRE_VERIFIED_EMAIL=None),
             "a text AUTH_TIME_SKEW_SECONDS": _with_step_up(AUTH_TIME_SKEW_SECONDS="5"),
             "a negative AUTH_TIME_SKEW_SECONDS": _with_step_up(
                 AUTH_TIME_SKEW_SECONDS=-1
@@ -157,6 +158,7 @@ class TestStepUpConfigurationCheck(TestCase):
         with override_settings(
             OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
                 REQUIRE_AUTH_TIME=False,
+                REQUIRE_VERIFIED_EMAIL=False,
                 AUTH_TIME_SKEW_SECONDS=0,
             )
         ):

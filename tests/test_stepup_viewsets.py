@@ -57,7 +57,7 @@ class TestStepUpCallbackMixin(TestCase):
 
     @staticmethod
     def _fresh(**claims):
-        return {"auth_time": time.time(), **claims}
+        return {"auth_time": time.time(), "email_verified": True, **claims}
 
     def test_a_satisfying_token_reaches_the_application(self):
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
@@ -147,7 +147,39 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIsNone(reason)
         self.assertEqual(result, "granted:reveal")
 
-    def test_an_unverified_email_passes_where_login_does_not_check_it(self):
+    def test_an_unverified_email_is_refused_where_login_does_not_check_it(self):
+        """Step-up requires a verified address by default, whatever the login
+        settings are."""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        result, reason = self._complete(
+            self._view(),
+            self._fresh(acr="gold", email="ana@example.org", email_verified=False),
+            state,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(reason, "email_unverified")
+
+    def test_a_missing_email_verified_claim_is_refused_by_default(self):
+        claims = self._fresh(acr="gold", email="ana@example.org")
+        del claims["email_verified"]
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        result, reason = self._complete(self._view(), claims, state)
+
+        self.assertIsNone(result)
+        self.assertEqual(reason, "email_unverified")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_VERIFIED_EMAIL": False},
+            }
+        }
+    )
+    def test_the_opt_out_falls_back_to_the_login_settings(self):
+        """For a provider that proves address ownership in a different way.
+        Login does not check the address here, so step-up does not either."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(),
@@ -159,12 +191,20 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(result, "granted:reveal")
 
     @override_settings(
-        OPENID_CONNECT_AUTH_SERVERS={"kc": {**KEYCLOAK, "REQUIRE_VERIFIED_EMAIL": True}}
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "CHECK_EMAIL_VERIFIED": True,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_VERIFIED_EMAIL": False},
+            }
+        }
     )
-    def test_a_missing_email_verified_claim_is_refused_where_required(self):
+    def test_the_opt_out_keeps_the_login_check(self):
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
-            self._view(), self._fresh(acr="gold", email="ana@example.org"), state
+            self._view(),
+            self._fresh(acr="gold", email="ana@example.org", email_verified=False),
+            state,
         )
 
         self.assertIsNone(result)
@@ -205,6 +245,19 @@ class TestStepUpCallbackMixin(TestCase):
         result, reason = self._complete(
             self._view(),
             self._fresh(acr="gold", preferred_username="ana"),
+            state,
+            auth_server="by-username",
+        )
+
+        self.assertIsNone(reason)
+        self.assertEqual(result, "granted:reveal")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"by-username": BY_USERNAME})
+    def test_a_binding_on_another_claim_ignores_the_email_flag(self):
+        _, state = build_step_up_url("by-username", context={"audience": "reveal"})
+        result, reason = self._complete(
+            self._view(),
+            self._fresh(acr="gold", preferred_username="ana", email_verified=False),
             state,
             auth_server="by-username",
         )

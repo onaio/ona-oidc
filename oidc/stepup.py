@@ -484,21 +484,29 @@ def verify_email_verified(
 ) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether an email binding can be trusted.
 
-    Applies the server's ``CHECK_EMAIL_VERIFIED`` and ``REQUIRE_VERIFIED_EMAIL``
-    as login does. Otherwise an identity that holds the user's address
-    unverified would pass :func:`verify_subject` with its own factor.
+    By default the token must mark its address verified, with
+    ``email_verified`` set to true. Otherwise an identity that holds the
+    user's address unverified would pass :func:`verify_subject` with its own
+    factor. Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block
+    only for a provider that proves address ownership in a different way. The
+    server's ``CHECK_EMAIL_VERIFIED`` and ``REQUIRE_VERIFIED_EMAIL`` then
+    apply, as they do for login.
 
-    Unlike login, it applies only when the bound claim is ``email`` or
-    ``emails``. ``email_verified`` says nothing about another claim mapped
-    onto the email field.
+    It applies only when the bound claim is ``email`` or ``emails``.
+    ``email_verified`` says nothing about another claim mapped onto the email
+    field.
     """
     claim, _field = subject_binding(config)
     if claim not in ("email", "emails"):
         return True, ""
-    client = OpenIDClient(auth_server)
-    if client.check_email_verified and email_claim_is_unverified(
-        claims, client.require_verified_email
-    ):
+    if config.get("REQUIRE_VERIFIED_EMAIL") is False:
+        client = OpenIDClient(auth_server)
+        unverified = client.check_email_verified and email_claim_is_unverified(
+            claims, client.require_verified_email
+        )
+    else:
+        unverified = email_claim_is_unverified(claims, require_claim=True)
+    if unverified:
         logger.warning("step-up: the token's email is not verified")
         return False, "email_unverified"
     return True, ""
