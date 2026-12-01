@@ -25,7 +25,13 @@ import requests
 from jwt.algorithms import RSAAlgorithm
 
 import oidc.settings as default
-from oidc.utils import has_email_address, parse_requests_timeout, str_to_bool
+from oidc.utils import (
+    has_email_address,
+    is_token,
+    new_token,
+    parse_requests_timeout,
+    str_to_bool,
+)
 
 REDIRECT_AFTER_AUTH = "redirect_after_auth"
 REQUEST_MODES = ("form_post", "query")
@@ -760,8 +766,11 @@ class OpenIDClient:
         whose delete removes the entry gets it, so concurrent replays of
         one ID token cannot both pass. The nonce is echoed back by the
         IdP and can name any cache key, so entries ``login()`` did not
-        write for this provider are left alone.
+        write for this provider are left alone. A nonce that does not have
+        the shape ``login()`` gives it is not looked up.
         """
+        if not is_token(nonce):
+            return None
         cached_data = cache.get(nonce)
         if (
             not isinstance(cached_data, dict)
@@ -906,7 +915,7 @@ class OpenIDClient:
             params.append(("state", secrets.token_urlsafe(32)))
 
         if self.cache_nonces or redirect_after:
-            nonce = secrets.token_urlsafe(32)
+            nonce = new_token()
             cache.set(
                 nonce,
                 {"auth_server": self.auth_server, "redirect_after": redirect_after},

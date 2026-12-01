@@ -59,6 +59,10 @@ DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
+#: The state record's name for its auth server. It is not ``auth_server``,
+#: because the login nonce check accepts a cached dict by that key.
+_STATE_SERVER = "step_up_auth_server"
+
 
 def _step_up_state_key(state: str) -> str:
     """Namespaced away from the login flow's own state.
@@ -88,7 +92,7 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
 def step_up_state_auth_server(state: str) -> Optional[str]:
     """The auth server an outstanding step-up was started against."""
     stashed = cache.get(_step_up_state_key(state)) if is_token(state) else None
-    return stashed.get("auth_server") if isinstance(stashed, dict) else None
+    return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
 
 
 def find_step_up_auth_server() -> Optional[str]:
@@ -127,7 +131,7 @@ def build_step_up_url(
         {
             "code_verifier": verifier,
             "context": context or {},
-            "auth_server": auth_server,
+            _STATE_SERVER: auth_server,
             "started_at": time.time(),
             "nonce": nonce,
         },
@@ -203,7 +207,7 @@ def redeem_step_up(
     # Bind the exchange to the server the flow was started against. The callback
     # names the server, but with more than one step-up server a flow begun for B
     # must not be redeemed with A's client ID, secret and endpoints.
-    bound_server = stashed.get("auth_server")
+    bound_server = stashed.get(_STATE_SERVER)
     if bound_server and bound_server != auth_server:
         logger.warning("step-up: callback auth server does not match the state")
         return None, context, "state_unknown"

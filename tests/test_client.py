@@ -48,6 +48,9 @@ from oidc.client import (
 )
 from tests.error_reports import escaped_frames, reported_locals
 
+#: A nonce with the shape that ``login()`` generates.
+LOGIN_NONCE = "n" * 43
+
 OPENID_CONNECT_AUTH_SERVERS = {
     "default": {
         "AUTHORIZATION_ENDPOINT": "https://example.com/oauth2/v2.0/authorize",
@@ -1398,20 +1401,20 @@ class OpenIDClientTestCase(TestCase):
         ``cache_nonces=True`` branch, so the value was silently
         dropped when nonces were disabled.
         """
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         client.login(redirect_after="/dashboard")
 
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         decoded = client.verify_and_decode_id_token("h.p.s")
 
         self.assertEqual(decoded[REDIRECT_AFTER_AUTH], "/dashboard")
-        self.assertIsNone(cache.get("n1"))
+        self.assertIsNone(cache.get(LOGIN_NONCE))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -1471,18 +1474,18 @@ class OpenIDClientTestCase(TestCase):
         _mock_from_jwk,
     ):
         """Replaying an ID token after its nonce was verified fails (#143)."""
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         self.assertTrue(client.cache_nonces)
         client.login()
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         self.assertEqual(client.verify_and_decode_id_token("h.p.s")["sub"], "1")
-        self.assertIsNone(cache.get("n1"))
+        self.assertIsNone(cache.get(LOGIN_NONCE))
 
         with self.assertRaises(NonceVerificationFailed):
             client.verify_and_decode_id_token("h.p.s")
@@ -1503,19 +1506,19 @@ class OpenIDClientTestCase(TestCase):
     ):
         """Two requests can read the nonce before either deletes it; the
         one whose delete finds nothing left must fail."""
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         client.login()
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         with patch.object(cache, "delete", return_value=False) as mock_delete:
             with self.assertRaises(NonceVerificationFailed):
                 client.verify_and_decode_id_token("h.p.s")
-        mock_delete.assert_called_once_with("n1")
+        mock_delete.assert_called_once_with(LOGIN_NONCE)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch("oidc.client.RSAAlgorithm.from_jwk")
@@ -1538,6 +1541,7 @@ class OpenIDClientTestCase(TestCase):
             "throttle_login_1.2.3.4": [1, 2, 3],
             "lockout": {"attempts": 5},
             "pkce-nonce": {"auth_server": "pkce", "redirect_after": None},
+            "p" * 43: {"auth_server": "pkce", "redirect_after": None},
         }
         cache.set_many(unrelated)
         client = OpenIDClient("default")

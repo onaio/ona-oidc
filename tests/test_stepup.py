@@ -447,6 +447,56 @@ class TestRedeemStepUp(TestCase):
         _, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNone(reason)
 
+    def test_a_login_cannot_spend_an_open_step_up_state(self):
+        """The login callback looks its nonce up as a cache key. A nonce that
+        names a step-up state key must not pass that check, or it spends the
+        step-up."""
+        client = OpenIDClient("kc")
+        self.assertTrue(client.cache_nonces)
+        _, state = build_step_up_url("kc")
+        key = _step_up_state_key(state)
+        self.assertIsNotNone(cache.get(key))
+
+        with (
+            provider_returns({"sub": "1", "nonce": key}),
+            self.assertRaises(NonceVerificationFailed),
+        ):
+            client.verify_and_decode_id_token("h.p.s")
+
+        _, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+        self.assertIsNone(reason)
+
+    def test_a_step_up_state_record_does_not_pass_as_a_login_nonce(self):
+        """The record shape is a second guard, for a step-up record under a
+        key that has the login nonce shape."""
+        client = OpenIDClient("kc")
+        _, state = build_step_up_url("kc")
+        record = cache.get(_step_up_state_key(state))
+        nonce_shaped = "n" * 43
+        cache.set(nonce_shaped, record, 300)
+
+        with (
+            provider_returns({"sub": "1", "nonce": nonce_shaped}),
+            self.assertRaises(NonceVerificationFailed),
+        ):
+            client.verify_and_decode_id_token("h.p.s")
+
+        self.assertEqual(cache.get(nonce_shaped), record)
+
+    def test_a_login_nonce_cannot_be_redeemed_as_a_step_up_state(self):
+        login_url = OpenIDClient("kc").login().url
+        login_nonce = parse_qs(urlparse(login_url).query)["nonce"][0]
+        login_entry = cache.get(login_nonce)
+        self.assertEqual(login_entry["auth_server"], "kc")
+
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "nonce": login_nonce}, "kc", login_nonce, echo_nonce=False
+        )
+
+        self.assertIsNone(claims)
+        self.assertEqual(reason, "state_unknown")
+        self.assertEqual(cache.get(login_nonce), login_entry)
+
     def test_a_step_up_leaves_an_open_login_nonce_alone(self):
         """Otherwise a step-up callback could spend the nonce of a login in
         progress, and that login would then fail."""
