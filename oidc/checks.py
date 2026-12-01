@@ -3,17 +3,18 @@ System checks for the oidc app
 """
 
 from collections.abc import Mapping
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from django.conf import settings
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
-from django.urls import Resolver404, resolve
+from django.urls import Resolver404, get_script_prefix, resolve
 from django.utils.module_loading import import_string
 
-from oidc.stepup import parse_levels
-from oidc.stepup_grants import MAX_GRANT_TTL, parse_grant_ttl
+from oidc.stepup import MAX_AUTH_AGE_LIMIT_SECONDS, parse_levels
+from oidc.stepup_grants import MAX_GRANT_TTL
+from oidc.utils import parse_seconds
 
 
 def _auth_servers() -> Mapping:
@@ -102,15 +103,6 @@ def _default_cache_is(backend_class) -> bool:
         return False
 
 
-def _is_positive_int(value) -> bool:
-    if isinstance(value, bool):
-        return False
-    try:
-        return int(value) > 0
-    except (TypeError, ValueError, OverflowError):
-        return False
-
-
 def _satisfied_by_problem(value):
     try:
         parse_levels(value)
@@ -162,13 +154,21 @@ def _comparable_uri(uri: str) -> tuple:
 
 
 def _routes_to_login_callback(path: str) -> bool:
-    """The login route has no end anchor, so it also serves the paths below
-    it, and a query does not change the route."""
+    """Whether this project sends ``path`` to the login callback.
+
+    The login route has no end anchor, so it also serves longer paths, such
+    as ``callback/step-up`` or ``callbackfoo``. A query does not change the
+    route.
+    """
+    path = unquote(path) or "/"
+    prefix = get_script_prefix()
+    if prefix != "/" and path.startswith(prefix):
+        path = "/" + path[len(prefix) :]
     try:
-        match = resolve(path or "/")
+        match = resolve(path)
     except Resolver404:
         return False
-    return "oidc" in match.app_names and match.url_name == "openid_connect_callback"
+    return match.url_name == "openid_connect_callback"
 
 
 def _redirect_uri_problem(block, server):
@@ -184,21 +184,29 @@ def _redirect_uri_problem(block, server):
         return "STEP_UP['REDIRECT_URI'] must have no space at either end"
     try:
         scheme, host, _port, path = target = _comparable_uri(uri)
-        login_uri = server.get("REDIRECT_URI")
-        is_login_uri = isinstance(login_uri, str) and (
-            _comparable_uri(login_uri.strip()) == target
-        )
     except ValueError:
         return "STEP_UP['REDIRECT_URI'] is not a valid URL"
     if scheme not in _DEFAULT_PORTS or not host:
         return "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL"
-    if is_login_uri or _routes_to_login_callback(path):
+    if _is_uri(server.get("REDIRECT_URI"), target) or _routes_to_login_callback(path):
         return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
     return None
 
 
+def _is_uri(candidate, target: tuple) -> bool:
+    """Whether ``candidate`` is the URI ``target`` came from. A login URI that
+    cannot be parsed is not the step-up one, and its own check reports it."""
+    if not isinstance(candidate, str):
+        return False
+    try:
+        return _comparable_uri(candidate.strip()) == target
+    except ValueError:
+        return False
+
+
 def _prompt_problem(block):
-    if block.get("PROMPT") is None:
+    """``""`` means no prompt at run time, as ``None`` does."""
+    if block.get("PROMPT") in (None, ""):
         return None
     return _text_problem(block, "PROMPT")
 
@@ -230,12 +238,11 @@ def _step_up_problems(block, server) -> list:
         _prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
         (
-            "STEP_UP['MAX_AUTH_AGE_SECONDS'] must be a positive int"
+            "STEP_UP['MAX_AUTH_AGE_SECONDS'] must be whole seconds from 1 to "
+            f"{MAX_AUTH_AGE_LIMIT_SECONDS}"
             if "MAX_AUTH_AGE_SECONDS" in block
-            and not (
-                isinstance(block["MAX_AUTH_AGE_SECONDS"], int)
-                and _is_positive_int(block["MAX_AUTH_AGE_SECONDS"])
-            )
+            and parse_seconds(block["MAX_AUTH_AGE_SECONDS"], MAX_AUTH_AGE_LIMIT_SECONDS)
+            is None
             else None
         ),
         (
@@ -259,7 +266,7 @@ def check_step_up_configuration(app_configs=None, **kwargs):
         for problem in _step_up_problems(block, _auth_servers()[name])
     ]
     if hasattr(settings, "STEP_UP_GRANT_TTL") and (
-        parse_grant_ttl(settings.STEP_UP_GRANT_TTL) is None
+        parse_seconds(settings.STEP_UP_GRANT_TTL, MAX_GRANT_TTL) is None
     ):
         problems.append(
             f"STEP_UP_GRANT_TTL must be whole seconds from 1 to {MAX_GRANT_TTL}"

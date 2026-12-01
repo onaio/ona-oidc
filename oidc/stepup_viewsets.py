@@ -40,7 +40,8 @@ class StepUpCallbackMixin:
     """
 
     #: The setting that holds the origin the popup posts its result to. It has
-    #: no default, and "*" is refused, so a deployment cannot leave it open.
+    #: no default, and only an http or https URL is accepted, so a deployment
+    #: cannot leave it open with "*".
     step_up_popup_origin_setting = "STEP_UP_POPUP_ORIGIN"
 
     def verify_step_up_context(self, request, context: dict) -> Optional[str]:
@@ -156,7 +157,8 @@ class StepUpCallbackMixin:
         )
         if not html:
             logger.error(
-                "step-up: %s is unset; cannot return the result to the opener",
+                "step-up: %s is not an http or https URL; cannot return the "
+                "result to the opener",
                 self.step_up_popup_origin_setting,
             )
             response = HttpResponse(

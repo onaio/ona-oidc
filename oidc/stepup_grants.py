@@ -20,7 +20,7 @@ from typing import Any, Optional
 from django.conf import settings
 from django.core.cache import cache
 
-from oidc.utils import add_to_cache, is_token, new_token
+from oidc.utils import add_to_cache, is_token, new_token, parse_seconds
 
 #: Long enough to fill in the next form, short enough that a grant left behind
 #: on a shared machine is worthless. Set ``STEP_UP_GRANT_TTL`` to change it,
@@ -36,21 +36,6 @@ _GRANT_PREFIX = "oidc:step-up-grant:"
 logger = logging.getLogger(__name__)
 
 
-def parse_grant_ttl(value: Any) -> Optional[int]:
-    """``value`` as whole seconds from 1 to :data:`MAX_GRANT_TTL`, or None.
-
-    Text such as ``"300"`` is accepted, because settings often come from the
-    environment. A bool or a fraction is not a number of seconds.
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        return None
-    try:
-        seconds = int(value)
-    except ValueError:
-        return None
-    return seconds if 0 < seconds <= MAX_GRANT_TTL else None
-
-
 def grant_ttl() -> int:
     """``STEP_UP_GRANT_TTL``, or the default when it is not valid.
 
@@ -58,7 +43,7 @@ def grant_ttl() -> int:
     The ``oidc.E003`` system check reports the bad setting.
     """
     configured = getattr(settings, "STEP_UP_GRANT_TTL", DEFAULT_GRANT_TTL)
-    return parse_grant_ttl(configured) or DEFAULT_GRANT_TTL
+    return parse_seconds(configured, MAX_GRANT_TTL) or DEFAULT_GRANT_TTL
 
 
 def _scope_is_valid(subject: Any, audience: Any) -> bool:
@@ -86,6 +71,7 @@ def issue_grant(subject: Any, audience: str) -> str:
     to view recovery codes could switch two-factor off instead. A grant not
     bound to whoever earned it is spendable by anyone who obtains the string.
 
+    :raises ValueError: when ``subject`` or ``audience`` is absent or blank.
     :raises oidc.utils.CacheWriteFailed: when the cache does not store the
         grant, or cannot be reached. A grant that is not stored fails on its
         first use.

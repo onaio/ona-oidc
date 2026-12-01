@@ -149,12 +149,32 @@ class TestBuildStepUpUrl(TestCase):
             }
         }
     )
-    def test_a_list_with_an_invalid_level_asks_for_none(self):
-        """The callback refuses every token for this list, so asking the
-        provider for "gold" would only prompt the user for nothing."""
-        url, _ = build_step_up_url("kc")
+    def test_a_list_with_an_invalid_level_starts_no_flow(self):
+        """The callback refuses every token for this list, so the user would
+        prove a factor for nothing. No state is stored either."""
+        with (
+            patch("oidc.stepup.add_to_cache") as store,
+            self.assertRaises(ValueError),
+        ):
+            build_step_up_url("kc")
+        store.assert_not_called()
 
-        self.assertNotIn("acr_values", parse_qs(urlparse(url).query))
+    def test_a_max_age_that_is_not_valid_is_sent_as_zero(self):
+        """A bad value must not lose the forced prompt."""
+        for max_age in (True, -1, "0 ", float("nan")):
+            servers = {
+                "kc": {
+                    **KEYCLOAK,
+                    "STEP_UP": {**KEYCLOAK["STEP_UP"], "MAX_AGE": max_age},
+                }
+            }
+            with (
+                self.subTest(max_age=max_age),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                url, _ = build_step_up_url("kc")
+
+                self.assertEqual(parse_qs(urlparse(url).query)["max_age"], ["0"])
 
     def test_it_asks_for_the_servers_scope(self):
         """A bare ``openid`` drops the claim the subject check reads, and the
@@ -326,6 +346,28 @@ def _start_flow_at(started_at, auth_server="kc"):
 class TestRedeemStepUp(TestCase):
     def setUp(self):
         cache.clear()
+
+    def test_a_refused_context_keeps_the_state_and_skips_the_exchange(self):
+        """A callback from another session must not use up the flow of the
+        session that started it."""
+        _, state = build_step_up_url("kc", context={"user": 1})
+        with patch.object(OpenIDClient, "retrieve_tokens_using_auth_code") as exchange:
+            claims, context, reason = redeem_step_up(
+                "kc", "code", state, check_context=lambda context: "state_unbound"
+            )
+
+        self.assertEqual(
+            (claims, context, reason), (None, {"user": 1}, "state_unbound")
+        )
+        exchange.assert_not_called()
+        self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
+
+    def test_an_unreachable_cache_names_no_auth_server(self):
+        """The callback then falls back to the configured server, and the
+        redeem refuses the state."""
+        _, state = build_step_up_url("kc")
+        with patch("oidc.stepup.cache.get", side_effect=ConnectionError):
+            self.assertIsNone(step_up_state_auth_server(state))
 
     def test_an_unreachable_cache_is_an_unknown_state(self):
         """A refusal the callback reports, not a 500."""
@@ -696,10 +738,10 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "claim_unmatched")
 
-    def test_an_age_limit_that_is_not_a_positive_int_is_the_default(self):
-        """Text would raise after the state is burned, and infinity would
-        remove the limit."""
-        for limit in ("600", float("inf"), True, 0, -1):
+    def test_an_age_limit_that_is_not_valid_is_the_default(self):
+        """A bad value must not remove the limit, and text that is not a
+        number must not raise after the state is burned."""
+        for limit in ("6 00", float("inf"), 10**12, True, 0, -1):
             config = {**KEYCLOAK["STEP_UP"], "MAX_AUTH_AGE_SECONDS": limit}
             with self.subTest(limit=limit):
                 within = verify_assurance(
@@ -876,6 +918,7 @@ class TestVerifySubject(TestCase):
         self.assertEqual(reason, "subject_unverifiable")
 
     def test_the_default_falls_back_to_the_emails_list(self):
+        """For providers such as Azure AD B2C that send only the list."""
         claims = {"emails": ["ana@example.org"]}
 
         self.assertTrue(verify_subject(claims, "ana@example.org", {})[0])
@@ -953,6 +996,7 @@ class TestBindsToEmailField(TestCase):
     """Whether the binding reads into the email field, whatever the claim."""
 
     def test_the_default_binding_reads_into_the_email_field(self):
+        """Login resolves accounts by email, so step-up does too."""
         self.assertTrue(binds_to_email_field({}))
 
     @override_settings(
@@ -963,6 +1007,7 @@ class TestBindsToEmailField(TestCase):
         self.assertTrue(binds_to_email_field({"SUBJECT_CLAIM": "upn"}))
 
     def test_a_username_field_is_not_the_email_field(self):
+        """An application can warn about a binding it cannot protect."""
         self.assertFalse(binds_to_email_field({"SUBJECT_FIELD": "username"}))
 
 
@@ -995,17 +1040,14 @@ class TestPopupRendering(TestCase):
     def test_a_wildcard_origin_renders_nothing(self):
         self.assertEqual(render_step_up_popup("*", grant="g-1"), "")
 
-    def test_only_a_plain_origin_renders(self):
-        """postMessage throws for anything else, inside a popup where nobody
-        sees it."""
+    def test_only_an_http_url_renders(self):
+        """postMessage throws for a target that is not a URL, inside a popup
+        where nobody sees it."""
         for origin in (
             "app.example",
-            "https://app.example ",
-            "https://app.example/",
-            "https://app.example/path",
-            "https://app.example?x=1",
             "https://user@app.example",
             "https://app.example:0",
+            "https://[app",
             "javascript://app.example",
             "null",
             None,
@@ -1013,9 +1055,20 @@ class TestPopupRendering(TestCase):
         ):
             with self.subTest(origin=origin):
                 self.assertEqual(render_step_up_popup(origin, grant="g-1"), "")
-        for origin in ("https://app.example", "http://localhost:3000"):
+
+    def test_the_result_goes_to_the_origin_of_the_url(self):
+        """As a browser reads a postMessage target, so a deployment that set
+        a URL with a path or a trailing slash keeps working."""
+        for origin, expected in (
+            ("https://app.example", "https://app.example"),
+            ("https://app.example/", "https://app.example"),
+            (" https://app.example/path?x=1#y ", "https://app.example"),
+            ("http://localhost:3000", "http://localhost:3000"),
+        ):
             with self.subTest(origin=origin):
-                self.assertIn("g-1", render_step_up_popup(origin, grant="g-1"))
+                html = render_step_up_popup(origin, grant="g-1")
+
+                self.assertIn(f'"g-1"}}, "{expected}");', html)
 
     def test_an_unset_origin_renders_nothing(self):
         """postMessage(data, "") throws inside a popup, where nobody sees it.

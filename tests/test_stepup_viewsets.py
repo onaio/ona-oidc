@@ -401,7 +401,8 @@ class TestStepUpCallbackMixin(TestCase):
 
     def test_a_grant_the_cache_did_not_store_is_a_refusal(self):
         """The popup must report a failure, not hand over a grant that fails
-        on its first use."""
+        on its first use. A refused write and a lost connection both count,
+        because the state and the code are already used."""
         from oidc.stepup_grants import issue_grant
         from oidc.stepup_viewsets import StepUpCallbackMixin
 
@@ -412,34 +413,17 @@ class TestStepUpCallbackMixin(TestCase):
             def on_step_up_verified(self, request, claims, context):
                 return issue_grant("ana", context["audience"])
 
-        _, state = build_step_up_url("kc", context={"audience": "reveal"})
         claims = self._fresh(acr="gold", email="ana@example.org")
-        with patch("oidc.stepup_grants.cache.add", return_value=False):
-            result, reason = self._complete(View(), claims, state)
+        for failure in ({"return_value": False}, {"side_effect": ConnectionError}):
+            _, state = build_step_up_url("kc", context={"audience": "reveal"})
+            with (
+                self.subTest(failure=failure),
+                patch("oidc.utils.cache.add", **failure),
+            ):
+                result, reason = self._complete(View(), claims, state)
 
-        self.assertIsNone(result)
-        self.assertEqual(reason, "storage_failed")
-
-    def test_an_unreachable_cache_for_the_grant_is_a_refusal(self):
-        """The state and the code are already used, so a 500 here would leave
-        the user nothing to retry."""
-        from oidc.stepup_grants import issue_grant
-        from oidc.stepup_viewsets import StepUpCallbackMixin
-
-        class View(StepUpCallbackMixin):
-            def verify_step_up_context(self, request, context):
-                return None
-
-            def on_step_up_verified(self, request, claims, context):
-                return issue_grant("ana", context["audience"])
-
-        _, state = build_step_up_url("kc", context={"audience": "reveal"})
-        claims = self._fresh(acr="gold", email="ana@example.org")
-        with patch("oidc.stepup_grants.cache.add", side_effect=ConnectionError):
-            result, reason = self._complete(View(), claims, state)
-
-        self.assertIsNone(result)
-        self.assertEqual(reason, "storage_failed")
+                self.assertIsNone(result)
+                self.assertEqual(reason, "storage_failed")
 
     def test_an_error_report_leaves_out_the_code_state_and_claims(self):
         """An application error after verification would otherwise put the

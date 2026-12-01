@@ -188,9 +188,9 @@ Other claims, such as `sub` or a `upn` mapped onto `email`, must match
 exactly, and the check below does not apply to them.
 
 When the claim is `email` or `emails`, step-up accepts the token only when
-the address that matched is the
-`email` claim and `email_verified` is `true` or the string `"true"`,
-whatever the login settings are. Otherwise it refuses with
+the address that matched is the `email` claim, and `email_verified` is
+`true` or the string `"true"` in any case, whatever the login settings
+are. Otherwise it refuses with
 `email_unverified`. `email_verified` covers only the `email` claim, so a
 match in the `emails` list is refused. Without this check, an attacker
 with the user's password could pass step-up as a provider account that
@@ -232,8 +232,8 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be. Default `300`. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. See below. |
-| `REQUIRE_VERIFIED_EMAIL` | See below. Default `True`. |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. See [Verified email addresses](#verified-email-addresses). |
+| `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
 from 1 to 86400 seconds. The default is 300. The `oidc.E003` system check

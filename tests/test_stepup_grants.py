@@ -30,7 +30,7 @@ class TestGrants(TestCase):
     def test_a_window_that_is_not_valid_is_the_default(self):
         """A bad setting must not lengthen a grant. The system check reports
         it."""
-        for configured in (0, -5, True, 1.5, "five", 10**12, None):
+        for configured in (0, -5, True, 1.5, "five", " 300", "3_00", 10**12, None):
             with (
                 self.subTest(configured=configured),
                 override_settings(STEP_UP_GRANT_TTL=configured),
@@ -43,9 +43,10 @@ class TestGrants(TestCase):
             with self.subTest(subject=subject, audience=audience):
                 with self.assertRaises(ValueError):
                     issue_grant(subject, audience)
-        grant = issue_grant(1, "reveal-key")
+        # The key is built from str(subject), so None would be "None".
+        grant = issue_grant("None", "reveal-key")
         self.assertFalse(spend_grant(None, "reveal-key", grant))
-        self.assertTrue(spend_grant(1, "reveal-key", grant))
+        self.assertTrue(spend_grant("None", "reveal-key", grant))
 
     def test_an_unreachable_cache_spends_nothing(self):
         """The gated action refuses, rather than failing with a 500."""

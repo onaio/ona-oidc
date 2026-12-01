@@ -285,6 +285,8 @@ class TestAddToCache(TestCase):
         cache.clear()
 
     def test_a_new_entry_is_stored(self):
+        """The success case, so the failure cases below are not the only
+        outcome."""
         add_to_cache("new-key", "value", 60, "step-up grant")
 
         self.assertEqual(cache.get("new-key"), "value")
@@ -301,6 +303,7 @@ class TestAddToCache(TestCase):
         CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
     )
     def test_a_refused_write_is_a_failed_write(self):
+        """Redis and Memcached report a refused write as False."""
         with self.assertRaises(CacheWriteFailed):
             add_to_cache("new-key", "value", 60, "step-up grant")
 

@@ -130,6 +130,8 @@ class TestStepUpConfigurationCheck(TestCase):
         self.assertEqual([e.id for e in check_step_up_configuration()], ["oidc.E003"])
 
     def test_each_misconfiguration_is_an_error(self):
+        """One error for each, so a problem in one setting cannot hide
+        behind another."""
         broken = {
             "a STEP_UP that is not a dict": {"kc": {**KEYCLOAK, "STEP_UP": True}},
             "no REDIRECT_URI": _with_step_up(REDIRECT_URI=None),
@@ -196,7 +198,21 @@ class TestStepUpConfigurationCheck(TestCase):
             "a SATISFIED_BY with one invalid level": _with_step_up(
                 SATISFIED_BY=["gold", None]
             ),
-            "a text MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS="300"),
+            "a MAX_AUTH_AGE_SECONDS that is not a number": _with_step_up(
+                MAX_AUTH_AGE_SECONDS="5 min"
+            ),
+            "a MAX_AUTH_AGE_SECONDS over a day": _with_step_up(
+                MAX_AUTH_AGE_SECONDS=10**12
+            ),
+            "a SATISFIED_BY level too long to print": _with_step_up(
+                SATISFIED_BY=[10**5000]
+            ),
+            "a percent-encoded login callback": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/k%63/callback"
+            ),
+            "a path that the login route also matches": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/kc/callbackfoo"
+            ),
             "a zero MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=0),
             "a bool MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=True),
             "a text MAX_AGE": _with_step_up(MAX_AGE="0"),
@@ -219,8 +235,9 @@ class TestStepUpConfigurationCheck(TestCase):
                     [e.id for e in check_step_up_configuration()], ["oidc.E003"]
                 )
 
-    def test_a_grant_ttl_that_is_not_a_positive_int_is_an_error(self):
-        for ttl in (0, -5, "five", True, float("inf"), 1.5, 10**12):
+    def test_a_grant_ttl_outside_one_second_to_a_day_is_an_error(self):
+        """A longer grant defeats a step-up that asks for a fresh factor."""
+        for ttl in (0, -5, "five", " 300", True, float("inf"), 1.5, 10**12):
             with (
                 self.subTest(ttl=ttl),
                 override_settings(
@@ -232,11 +249,15 @@ class TestStepUpConfigurationCheck(TestCase):
                 )
 
     def test_shapes_that_work_at_runtime_are_accepted(self):
-        """A frozenset level list, a numeric-string grant TTL and an explicit
-        MAX_AGE of None (sent as 0) all work when a step-up runs, so refusing
-        them at startup would be wrong."""
+        """A frozenset level list, numeric-string time settings, an explicit
+        MAX_AGE of None (sent as 0) and a blank PROMPT (sent as none) all work
+        when a step-up runs, so refusing them at startup would be wrong."""
         with override_settings(
-            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(SATISFIED_BY=frozenset({"gold"})),
+            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+                SATISFIED_BY=frozenset({"gold"}),
+                MAX_AUTH_AGE_SECONDS="600",
+                PROMPT="",
+            ),
             STEP_UP_GRANT_TTL="300",
         ):
             self.assertEqual(check_step_up_configuration(), [])
@@ -256,6 +277,31 @@ class TestStepUpConfigurationCheck(TestCase):
             )
         ):
             self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_login_uri_that_cannot_be_parsed_does_not_blame_step_up(self):
+        """The login setting is not the step-up one, so it is not reported
+        as the step-up REDIRECT_URI."""
+        servers = _with_step_up()
+        servers["kc"] = {**servers["kc"], "REDIRECT_URI": "https://app:99999/cb"}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+            REDIRECT_URI="https://app.example/api/oidc/kc/callback"
+        )
+    )
+    def test_a_path_prefix_is_removed_before_the_route_is_found(self):
+        """A deployment under a prefix serves the login callback there."""
+        from django.urls import set_script_prefix
+
+        set_script_prefix("/api/")
+        try:
+            self.assertEqual(
+                [e.id for e in check_step_up_configuration()], ["oidc.E003"]
+            )
+        finally:
+            set_script_prefix("/")
 
     def test_a_cache_that_does_not_wait_for_replies_is_an_error(self):
         """A grant could be spent twice."""

@@ -38,6 +38,7 @@ from oidc.utils import (
     email_claim_is_unverified,
     is_token,
     new_token,
+    parse_seconds,
     without_blank_emails,
 )
 
@@ -58,6 +59,10 @@ AUTH_TIME_LEEWAY_SECONDS = 60
 DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
 
 DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
+
+#: The most ``MAX_AUTH_AGE_SECONDS`` may be. An older authentication is not a
+#: fresh factor.
+MAX_AUTH_AGE_LIMIT_SECONDS = 24 * 60 * 60
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
@@ -145,6 +150,11 @@ def build_step_up_url(
     redirect_uri = step_up_redirect_uri(auth_server)
     if not redirect_uri:
         raise ValueError(f"auth server {auth_server!r} has no step-up REDIRECT_URI")
+    # Without valid levels the callback refuses every token, so the user would
+    # prove a factor for nothing.
+    satisfied_by = _satisfied_by(config)
+    if not satisfied_by:
+        raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
 
     verifier = client.generate_pkce_code_verifier()
     challenge = client.generate_pkce_code_challenge(verifier)
@@ -177,7 +187,7 @@ def build_step_up_url(
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         # Not optional. See the module docstring.
-        "max_age": config.get("MAX_AGE") or 0,
+        "max_age": _max_age(config),
         # WSO2 Identity Server leaves auth_time out of the ID token for
         # max_age=0 unless it is requested as an essential claim.
         "claims": json.dumps(
@@ -188,8 +198,7 @@ def build_step_up_url(
     # acr_values (OIDC Core 3.1.2.1) only means something when acr is the
     # claim read back. Providers keyed on amr or tfp have no standard request
     # parameter, so they are configured to always emit the claim.
-    satisfied_by = _satisfied_by(config)
-    if satisfied_by and config.get("CLAIM") == "acr":
+    if config.get("CLAIM") == "acr":
         params["acr_values"] = " ".join(satisfied_by)
 
     # For providers that do not honour max_age. Azure AD B2C documents only
@@ -199,6 +208,16 @@ def build_step_up_url(
         params["prompt"] = prompt
 
     return _with_query(client.authorization_endpoint, params), state
+
+
+def _max_age(config: dict) -> int:
+    """``MAX_AGE``, or 0 when it is not an int of 0 or more. A bad value
+    must not lose the forced prompt. The ``oidc.E003`` system check reports
+    it."""
+    value = config.get("MAX_AGE") or 0
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
 
 
 def _with_query(endpoint: str, params: dict) -> str:
@@ -332,15 +351,14 @@ def _auth_time_skew(config: dict) -> int:
 
 
 def _max_auth_age(config: dict) -> int:
-    """The default, which is short, when the setting is not a positive int.
+    """The default, which is short, when the setting is not valid.
 
-    Text would raise after the state is burned, and infinity would remove the
-    limit. The ``oidc.E003`` system check reports the bad setting.
+    A bad value must not remove the limit. The ``oidc.E003`` system check
+    reports it.
     """
     value = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        return DEFAULT_MAX_AUTH_AGE_SECONDS
-    return value
+    seconds = parse_seconds(value, MAX_AUTH_AGE_LIMIT_SECONDS)
+    return seconds or DEFAULT_MAX_AUTH_AGE_SECONDS
 
 
 def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) -> bool:
@@ -365,7 +383,11 @@ def _as_level(value: Any) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = str(value)
+    try:
+        text = str(value)
+    except ValueError:
+        # An int too long for Python to print, which no provider sends.
+        return None
     if not text or any(char.isspace() for char in text):
         return None
     return text
@@ -621,23 +643,23 @@ def _is_the_email_claim(claims: dict, expected: Any) -> bool:
     return address is not None and address == _comparable(expected, True)
 
 
-def _is_origin(value: Any) -> bool:
-    """Whether ``value`` is ``scheme://host[:port]`` and nothing more."""
-    if not isinstance(value, str) or value != value.strip():
-        return False
+def _origin_of(value: Any) -> Optional[str]:
+    """The ``scheme://host[:port]`` of an http or https URL, or None.
+
+    A path is dropped, as browsers drop it from a ``postMessage`` target.
+    """
+    if not isinstance(value, str):
+        return None
     try:
-        parts = urlsplit(value)
+        parts = urlsplit(value.strip())
         port = parts.port
     except ValueError:
-        return False
-    return (
-        port != 0
-        and parts.scheme in ("http", "https")
-        and bool(parts.hostname)
-        and "@" not in parts.netloc
-        and not (parts.path or parts.query or parts.fragment)
-        and value.lower() == f"{parts.scheme}://{parts.netloc}".lower()
-    )
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if "@" in parts.netloc or port == 0:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def render_step_up_popup(
@@ -650,15 +672,16 @@ def render_step_up_popup(
 
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
-    page listening. Returns empty unless the origin is an http or https
-    origin, such as ``https://app.example``, so a caller can refuse loudly
+    page listening. Returns empty unless ``target_origin`` is an http or
+    https URL, such as ``https://app.example``, so a caller can refuse loudly
     rather than ship a page whose ``postMessage`` throws inside a popup where
-    nobody sees it, or posts to anyone.
+    nobody sees it, or posts to anyone. Only the origin of the URL is used.
 
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
     ``'unsafe-inline'`` blocks the script otherwise.
     """
-    if not _is_origin(target_origin):
+    origin = _origin_of(target_origin)
+    if not origin:
         return ""
     if reason:
         message = {"type": "oidc-step-up", "error": str(reason)}
@@ -669,11 +692,11 @@ def render_step_up_popup(
     # A JavaScript value, so json.dumps rather than HTML escaping. Escaping
     # "<" stops a "</script>" inside it from ending the block early.
     payload = json.dumps(message).replace("<", "\\u003c")
-    origin = json.dumps(str(target_origin)).replace("<", "\\u003c")
+    target = json.dumps(origin).replace("<", "\\u003c")
     nonce_attr = f' nonce="{escape(nonce)}"' if nonce else ""
     return (
         f"<!doctype html><title>Verification</title><script{nonce_attr}>"
-        f"window.opener && window.opener.postMessage({payload}, {origin});"
+        f"window.opener && window.opener.postMessage({payload}, {target});"
         "window.close();"
         "</script><p>You can close this window.</p>"
     )
