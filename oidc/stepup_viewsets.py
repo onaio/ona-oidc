@@ -99,17 +99,16 @@ class StepUpCallbackMixin:
             return None, reason
 
         config = step_up_config(auth_server)
+        expected = self.expected_subject(request, claims, config)
 
         # Check the subject before the assurance level. Only the token says who
         # finished the flow, and without this check a sign-in as somebody else
         # would count for the caller.
-        satisfied, reason = verify_subject(
-            claims, self.expected_subject(request, claims, config), config
-        )
+        satisfied, reason = verify_subject(claims, expected, config)
         if not satisfied:
             return None, reason
 
-        satisfied, reason = verify_email_verified(auth_server, claims, config)
+        satisfied, reason = verify_email_verified(auth_server, claims, expected, config)
         if not satisfied:
             return None, reason
 

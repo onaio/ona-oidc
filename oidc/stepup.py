@@ -484,17 +484,21 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
 
 
 def verify_email_verified(
-    auth_server: str, claims: dict, config: dict
+    auth_server: str, claims: dict, expected: Any, config: dict
 ) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether an email binding can be trusted.
 
-    By default the token must mark its address verified, with
-    ``email_verified`` set to true. Otherwise an identity that holds the
-    user's address unverified would pass :func:`verify_subject` with its own
-    factor. Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block
-    only for a provider that proves address ownership in a different way. The
-    server's ``CHECK_EMAIL_VERIFIED`` and ``REQUIRE_VERIFIED_EMAIL`` then
-    apply, as they do for login.
+    ``expected`` is the value given to :func:`verify_subject`. By default it
+    must be the token's ``email`` claim, and ``email_verified`` must be true.
+    ``email_verified`` covers only the ``email`` claim, so an address that
+    matched through the ``emails`` list is refused. Otherwise an identity
+    that holds the user's address unverified would pass
+    :func:`verify_subject` with its own factor.
+
+    Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
+    a provider that proves address ownership in a different way, or that
+    sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
+    ``REQUIRE_VERIFIED_EMAIL`` then apply, as they do for login.
 
     It applies only when the bound claim is ``email`` or ``emails``.
     ``email_verified`` says nothing about another claim mapped onto the email
@@ -509,11 +513,18 @@ def verify_email_verified(
             claims, client.require_verified_email
         )
     else:
-        unverified = email_claim_is_unverified(claims, require_claim=True)
+        matched_email = _is_the_email_claim(claims, expected)
+        unverified = not matched_email or email_claim_is_unverified(claims, True)
     if unverified:
-        logger.warning("step-up: the token's email is not verified")
+        logger.warning("step-up: the address that matched is not verified")
         return False, "email_unverified"
     return True, ""
+
+
+def _is_the_email_claim(claims: dict, expected: Any) -> bool:
+    """Whether ``expected`` is the address in the token's ``email`` claim."""
+    address = _comparable(without_blank_emails(claims).get("email"), True)
+    return address is not None and address == _comparable(expected, True)
 
 
 def render_step_up_popup(

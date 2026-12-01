@@ -182,12 +182,15 @@ addresses in `emails`, or if `MAP_CLAIM_TO_MODEL` maps another claim
 onto `email`.
 
 Step-up identifies the user by the `email` or `emails` claim by default.
-It then accepts the token only when `email_verified` is `true` or the
-string `"true"`, whatever the login settings are. Otherwise it refuses
-with `email_unverified`. Without this check, an attacker with the user's
-password could pass step-up as a provider account that holds the user's
-address, with their own factor. Providers that omit the claim, such as
-Microsoft Entra ID, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
+It then accepts the token only when the address that matched is the
+`email` claim and `email_verified` is `true` or the string `"true"`,
+whatever the login settings are. Otherwise it refuses with
+`email_unverified`. `email_verified` covers only the `email` claim, so a
+match in the `emails` list is refused. Without this check, an attacker
+with the user's password could pass step-up as a provider account that
+holds the user's address, with their own factor. Providers that omit the
+claim, such as Microsoft Entra ID, and providers that send only `emails`,
+such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
 `False` in the server's `STEP_UP` block only for a provider that proves
 address ownership in a different way. Step-up then applies the server's
 `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. An app

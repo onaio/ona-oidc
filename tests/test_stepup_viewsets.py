@@ -12,6 +12,11 @@ from oidc.stepup import build_step_up_url
 from tests.error_reports import escaped_frames, reported_locals
 from tests.test_stepup import BY_USERNAME, KEYCLOAK, SERVERS, flow_nonce
 
+BY_EMAILS = {
+    **KEYCLOAK,
+    "STEP_UP": {**KEYCLOAK["STEP_UP"], "SUBJECT_CLAIM": "emails"},
+}
+
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestStepUpCallbackMixin(TestCase):
@@ -209,6 +214,69 @@ class TestStepUpCallbackMixin(TestCase):
 
         self.assertIsNone(result)
         self.assertEqual(reason, "email_unverified")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": BY_EMAILS})
+    def test_a_match_in_the_emails_list_is_not_covered_by_email_verified(self):
+        """``email_verified`` describes the ``email`` claim only. An alias in
+        ``emails`` can be unverified at the provider."""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        result, reason = self._complete(
+            self._view(),
+            self._fresh(
+                acr="gold",
+                email="other@example.org",
+                emails=["other@example.org", "ana@example.org"],
+            ),
+            state,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(reason, "email_unverified")
+
+    def test_a_fallback_to_the_emails_list_is_not_covered_by_email_verified(self):
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        result, reason = self._complete(
+            self._view(),
+            self._fresh(acr="gold", email=" ", emails=["ana@example.org"]),
+            state,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(reason, "email_unverified")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": BY_EMAILS})
+    def test_a_verified_email_claim_that_matched_passes_an_emails_binding(self):
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        result, reason = self._complete(
+            self._view(),
+            self._fresh(
+                acr="gold",
+                email="Ana@Example.org",
+                emails=["old@example.org", "ana@example.org"],
+            ),
+            state,
+        )
+
+        self.assertIsNone(reason)
+        self.assertEqual(result, "granted:reveal")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **BY_EMAILS,
+                "STEP_UP": {**BY_EMAILS["STEP_UP"], "REQUIRE_VERIFIED_EMAIL": False},
+            }
+        }
+    )
+    def test_a_provider_that_sends_only_emails_needs_the_opt_out(self):
+        """Azure AD B2C sends only ``emails``, with no ``email_verified``."""
+        claims = self._fresh(acr="gold", emails=["ana@example.org"])
+        del claims["email_verified"]
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        result, reason = self._complete(self._view(), claims, state)
+
+        self.assertIsNone(reason)
+        self.assertEqual(result, "granted:reveal")
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
