@@ -31,9 +31,11 @@ logger = logging.getLogger(__name__)
 class StepUpCallbackMixin:
     """Redeem, verify, and hand the verified claims to the application.
 
-    Implement :meth:`on_step_up_verified`; optionally override
-    :meth:`expected_subject` when the value identifying the caller is not read
-    straight off ``request.user``.
+    Implement :meth:`verify_step_up_context` to bind the stored context to the
+    session that started the flow. Without it, every callback refuses with
+    ``state_unbound``. Implement :meth:`on_step_up_verified` to act on
+    success. Override :meth:`expected_subject` if the value that identifies
+    the caller is not on ``request.user``.
     """
 
     #: The setting that holds the origin the popup posts its result to. It has
