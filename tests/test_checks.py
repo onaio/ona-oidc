@@ -50,6 +50,8 @@ _REDIS = {"default": {"BACKEND": "django_redis.cache.RedisCache"}}
 
 
 class TestFreshAuthenticationCheck(TestCase):
+    """Tests for check check_step_up_demands_fresh_authentication"""
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
     def test_a_zero_max_age_is_silent(self):
         """max_age=0 asks the provider to authenticate the user again."""

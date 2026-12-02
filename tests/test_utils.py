@@ -257,6 +257,8 @@ class TestStrToBool(TestCase):
 
 
 class TestEmailClaimIsUnverified(TestCase):
+    """Tests for function email_claim_is_unverified"""
+
     def test_each_shape_of_email_verified(self):
         """Text and bool values, with and without the require setting."""
         cases = [

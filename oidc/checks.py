@@ -16,7 +16,7 @@ from oidc.stepup import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
-    _origin_of,
+    origin_of,
     parse_levels,
     seconds_setting,
 )
@@ -298,7 +298,7 @@ def check_step_up_configuration(app_configs=None, **kwargs):
         for problem in _step_up_problems(block, _auth_servers()[name])
     ]
     popup_origin = getattr(settings, "STEP_UP_POPUP_ORIGIN", None)
-    if _step_up_blocks() and popup_origin and _origin_of(popup_origin) is None:
+    if _step_up_blocks() and popup_origin and origin_of(popup_origin) is None:
         problems.append(
             "STEP_UP_POPUP_ORIGIN must be an http or https origin, such as "
             "https://app.example"

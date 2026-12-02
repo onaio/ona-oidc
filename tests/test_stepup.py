@@ -73,6 +73,8 @@ BY_USERNAME = {
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestBuildStepUpUrl(TestCase):
+    """Tests for function build_step_up_url"""
+
     def setUp(self):
         cache.clear()
 
@@ -416,6 +418,8 @@ def _start_flow_at(started_at, auth_server="kc"):
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestRedeemStepUp(TestCase):
+    """Tests for function redeem_step_up"""
+
     def setUp(self):
         cache.clear()
 
@@ -488,12 +492,10 @@ class TestRedeemStepUp(TestCase):
     def test_a_callback_without_a_code_spends_the_state_and_sends_nothing(self):
         """A provider that refuses, or a user who cancels, returns ``error``
         and no code. No token request goes out."""
-        _, state = build_step_up_url("kc")
-        self.assertIsNotNone(cache.get(_step_up_state_key(state)))
-
         for code in (None, ""):
             with self.subTest(code=code):
                 _, fresh = build_step_up_url("kc")
+                self.assertIsNotNone(cache.get(_step_up_state_key(fresh)))
                 with patch(
                     "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
                 ) as exchange:
@@ -522,8 +524,7 @@ class TestRedeemStepUp(TestCase):
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
 
     def test_an_unreachable_cache_names_no_auth_server(self):
-        """The callback then falls back to the configured server, and the
-        redeem refuses the state."""
+        """A cache error is read as an unknown state, not raised."""
         _, state = build_step_up_url("kc")
         with patch("oidc.stepup.cache.get", side_effect=ConnectionError):
             self.assertIsNone(step_up_state_auth_server(state))
@@ -581,15 +582,18 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(claims["acr"], "gold")
 
     def test_a_state_with_no_auth_server_is_refused(self):
-        """A state that names no server cannot be bound to one."""
-        _, state = build_step_up_url("kc")
+        """A state that names no server cannot be bound to one, and its
+        context is not given to the caller."""
+        _, state = build_step_up_url("kc", context={"user": 1})
         key = _step_up_state_key(state)
         entry = {k: v for k, v in cache.get(key).items() if k != "step_up_auth_server"}
+        self.assertEqual(entry["context"], {"user": 1})
         cache.set(key, entry, 300)
 
-        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+        claims, context, reason = _redeem_with({"acr": "gold"}, "kc", state)
 
         self.assertIsNone(claims)
+        self.assertEqual(context, {})
         self.assertEqual(reason, "state_unknown")
 
     def test_the_exchange_sends_the_verifier_for_the_url_s_challenge(self):
@@ -833,7 +837,8 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(cache.get(nonce_shaped), record)
 
     def test_a_login_nonce_cannot_be_redeemed_as_a_step_up_state(self):
-        """The login and step-up caches use separate keys."""
+        """A login's nonce entry is not a step-up state, and its login can
+        still use it."""
         login_url = OpenIDClient("kc").login().url
         login_nonce = parse_qs(urlparse(login_url).query)["nonce"][0]
         login_entry = cache.get(login_nonce)
@@ -890,16 +895,28 @@ class TestRedeemStepUp(TestCase):
         login authorisation be spent as proof of a second factor."""
         from oidc.client import state_cache_key
 
+        _, started = build_step_up_url("kc")
+        record = cache.get(_step_up_state_key(started))
+        self.assertEqual(record["step_up_auth_server"], "kc")
         shared = "s" * 43
-        cache.set(state_cache_key(shared), "verifier", 300)
+        # A complete step-up record under the login key and under the bare
+        # state. Only a step-up key that differs from both refuses it.
+        cache.set(state_cache_key(shared), record, 300)
+        cache.set(shared, record, 300)
 
-        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", shared)
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "nonce": record["nonce"]}, "kc", shared, echo_nonce=False
+        )
 
         self.assertIsNone(claims)
         self.assertEqual(reason, "state_unknown")
+        self.assertEqual(cache.get(state_cache_key(shared)), record)
+        self.assertEqual(cache.get(shared), record)
 
 
 class TestVerifyAssurance(TestCase):
+    """Tests for function verify_assurance"""
+
     def test_a_matching_level_with_a_fresh_auth_time_satisfies(self):
         """The level and the time both pass."""
         satisfied, _ = verify_assurance(
@@ -1049,6 +1066,8 @@ class TestVerifyAssurance(TestCase):
 
 
 class TestVerifySubject(TestCase):
+    """Tests for function verify_subject"""
+
     def test_somebody_else_does_not(self):
         """The state is bound to the session that started the flow, so without
         this, finishing it as a different account mints the proof for the
@@ -1129,6 +1148,8 @@ class TestVerifySubject(TestCase):
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestFindStepUpAuthServer(TestCase):
+    """Tests for function find_step_up_auth_server"""
+
     def test_it_picks_the_server_carrying_a_step_up_block(self):
         """A server with an empty STEP_UP block is skipped."""
         self.assertEqual(find_step_up_auth_server(), "kc")
@@ -1251,6 +1272,8 @@ class TestBindsToEmailField(TestCase):
 
 
 class TestPopupRendering(TestCase):
+    """Tests for function render_step_up_popup"""
+
     def test_it_posts_the_grant_to_the_configured_origin(self):
         """A string result is the grant."""
         html = render_step_up_popup("https://app.example", grant="g-1")
@@ -1494,6 +1517,8 @@ def _with_redirect_uri(uri):
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestStepUpConfig(TestCase):
+    """Tests for function step_up_config"""
+
     def test_it_returns_the_server_step_up_block(self):
         """The block is returned as configured."""
         self.assertEqual(step_up_config("kc"), KEYCLOAK["STEP_UP"])
@@ -1510,6 +1535,8 @@ class TestStepUpConfig(TestCase):
 
 
 class TestStepUpRedirectUri(TestCase):
+    """Tests for function step_up_redirect_uri"""
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
     def test_it_returns_the_step_up_callback_not_the_login_one(self):
         """The login callback cannot redeem a step-up state."""
@@ -1529,6 +1556,8 @@ class TestStepUpRedirectUri(TestCase):
 
 
 class TestParseLevels(TestCase):
+    """Tests for function parse_levels"""
+
     def test_a_list_keeps_its_order_and_ints_become_text(self):
         """Providers send levels back as text, so ``2`` must compare as "2"."""
         self.assertEqual(parse_levels(["gold", 2]), ("gold", "2"))
@@ -1545,6 +1574,8 @@ class TestParseLevels(TestCase):
 
 
 class TestSecondsSetting(TestCase):
+    """Tests for function seconds_setting"""
+
     def test_an_unset_value_gives_the_default(self):
         """Missing, None and ``""`` all mean the default."""
         for config in ({}, {"T": None}, {"T": ""}):

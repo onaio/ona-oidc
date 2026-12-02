@@ -330,7 +330,7 @@ def redeem_step_up(
     # stays, so the callback for the correct server can still complete it.
     if stashed.get(_STATE_SERVER) != auth_server:
         logger.warning("step-up: callback auth server does not match the state")
-        return None, context, "state_unknown"
+        return None, {}, "state_unknown"
     refusal = check_context(context)
     if refusal:
         return None, context, refusal
@@ -730,7 +730,7 @@ def _host_is_usable(hostname: str, bracketed: bool) -> bool:
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
-def _origin_of(value: Any) -> Optional[str]:
+def origin_of(value: Any) -> Optional[str]:
     """The ``scheme://host[:port]`` of an http or https URL, or None.
 
     A path is dropped, as browsers drop it from a ``postMessage`` target.
@@ -777,7 +777,7 @@ def render_step_up_popup(
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
     ``'unsafe-inline'`` blocks the script otherwise.
     """
-    origin = _origin_of(target_origin)
+    origin = origin_of(target_origin)
     if not origin:
         return ""
     if reason:
@@ -803,6 +803,7 @@ __all__ = [
     "CacheWriteFailed",
     "STEP_UP_STATE_TTL",
     "binds_to_email_field",
+    "origin_of",
     "build_step_up_url",
     "find_step_up_auth_server",
     "parse_levels",

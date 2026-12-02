@@ -11,6 +11,8 @@ from oidc.utils import CacheWriteFailed
 
 
 class TestGrants(TestCase):
+    """Tests for functions issue_grant and spend_grant"""
+
     def setUp(self):
         cache.clear()
 
