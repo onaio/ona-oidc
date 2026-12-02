@@ -81,6 +81,19 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
+    def test_a_request_inside_a_frame_container_is_redacted(self):
+        """DRF's exception handler keeps the request in a context dict."""
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        context = {"view": None, "request": Request(request)}
+        self.assertIn(self.code, repr(context))
+
+        report = _rendered_report(
+            request, CallbackExceptionReporter, hook_argument=context
+        )
+
+        self.assertNotIn(self.code, report)
+        self.assertNotIn(self.state, report)
+
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
         request = RequestFactory().post(
             "/stepup/callback", {"code": self.code, "state": self.state}

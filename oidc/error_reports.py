@@ -17,6 +17,8 @@ from rest_framework.request import Request
 CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
 
 _SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
+# How deep a filter looks into plain dicts, lists and tuples for a request.
+_CONTAINER_DEPTH = 3
 _QUERY_META_KEYS = frozenset({"QUERY_STRING"})
 # Servers that copy the raw request line into the environ.
 _URI_META_KEYS = frozenset({"REQUEST_URI", "RAW_URI"})
@@ -82,6 +84,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         return redact_parameters(parameters)
 
     def cleanse_special_types(self, request, value):
+        return self._cleanse(request, value, depth=0)
+
+    def _cleanse(self, request, value, depth):
         if isinstance(value, Request):
             # Its repr shows the full query, and it is not an HttpRequest.
             value = value._request
@@ -93,6 +98,17 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return f"<{type(value).__name__}: {value.method} {path!r}>"
         if isinstance(value, MultiValueDict):
             return redact_parameters(value)
+        if depth < _CONTAINER_DEPTH and type(value) in (dict, list, tuple):
+            # A local can hold the request in a container, as the context dict
+            # of DRF's exception handler does.
+            if isinstance(value, dict):
+                return {
+                    key: self._cleanse(request, item, depth + 1)
+                    for key, item in value.items()
+                }
+            return type(value)(
+                self._cleanse(request, item, depth + 1) for item in value
+            )
         return value
 
 
