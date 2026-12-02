@@ -11,6 +11,8 @@ from django.http import HttpRequest
 from django.utils.datastructures import MultiValueDict
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
+from rest_framework.request import Request
+
 #: Query parameters whose values a report replaces.
 CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
 
@@ -80,6 +82,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         return redact_parameters(parameters)
 
     def cleanse_special_types(self, request, value):
+        if isinstance(value, Request):
+            # Its repr shows the full query, and it is not an HttpRequest.
+            value = value._request
         value = super().cleanse_special_types(request, value)
         if not self.is_active(request):
             return value
