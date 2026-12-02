@@ -1136,6 +1136,16 @@ class TestSubjectBinding(TestCase):
                 )
 
     @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            "MAP_CLAIM_TO_MODEL": {"email": "email", "upn": "email"}
+        }
+    )
+    def test_email_does_not_replace_another_claim_mapped_later(self):
+        """Only ``emails`` gives way to ``email``. The last mapping still
+        wins over any other claim, such as Entra ID's ``upn``."""
+        self.assertEqual(subject_binding({}), ("upn", "email"))
+
+    @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"emails": "email"}}
     )
     def test_emails_alone_is_read_when_only_it_maps_to_the_field(self):

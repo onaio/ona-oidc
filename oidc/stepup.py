@@ -544,7 +544,9 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
         mapped = [c for c, f in mapping.items() if f == field]
         # ``email`` falls back to ``emails``, but not the other way round, so
         # it serves providers that send either one.
-        claim = "email" if "email" in mapped else (mapped[-1] if mapped else field)
+        if "email" in mapped:
+            mapped = [c for c in mapped if c != "emails"]
+        claim = mapped[-1] if mapped else field
     return claim, field
 
 
