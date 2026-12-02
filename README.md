@@ -270,7 +270,7 @@ every process, and it must confirm each write and delete.
    context)`. It returns the provider URL to open in a popup, and the
    state. Put what the callback needs to check in `context`, for example
    the user's id and the action. It raises `ValueError` for a server that
-   is not set up for step-up, and `CacheWriteFailed` when the cache does not
+   is not configured or not set up for step-up, and `CacheWriteFailed` when the cache does not
    store the state.
 2. Serve the step-up `REDIRECT_URI` with a view that uses
    `oidc.stepup_viewsets.StepUpCallbackMixin`. Override
@@ -580,7 +580,8 @@ OPENID_IMPORT_USER = {
 `login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
 check looks up only a nonce of that shape. A subclass that overrides
 `login()` and makes its own nonce fails every login while `USE_NONCES` is
-on. Make the nonce with `new_token()`.
+on. While it is off, the `next` redirect is lost. Make the nonce with
+`new_token()`.
 
 ### The PKCE helpers are public
 

@@ -139,6 +139,34 @@ class TestStepUpConfigurationCheck(TestCase):
             ):
                 self.assertEqual(check_step_up_configuration(), [])
 
+    def test_an_unusable_popup_origin_is_an_error(self):
+        """The popup could not return the result, after the user proved a
+        factor. An unset origin is not checked: a view can set its own."""
+        for origin, refused in (
+            ("https://app.example", False),
+            ("http://localhost:3000/path", False),
+            ("", False),
+            (None, False),
+            ("*", True),
+            ("app.example", True),
+            ("javascript:alert(1)", True),
+        ):
+            with (
+                self.subTest(origin=origin),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN=origin
+                ),
+            ):
+                ids = [e.id for e in check_step_up_configuration()]
+
+                self.assertEqual(ids, ["oidc.E003"] if refused else [])
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login": {"CLIENT_ID": "c"}})
+    def test_a_bad_popup_origin_without_step_up_is_ignored(self):
+        """Only a deployment that uses step-up needs the origin."""
+        with override_settings(STEP_UP_POPUP_ORIGIN="*"):
+            self.assertEqual(check_step_up_configuration(), [])
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=SERVERS,
         CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}},

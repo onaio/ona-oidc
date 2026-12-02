@@ -1553,6 +1553,54 @@ class OpenIDClientTestCase(TestCase):
             self.assertEqual(cache.get(key), value)
 
 
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+@patch("oidc.client.RSAAlgorithm.from_jwk")
+@patch("oidc.client.jwt.get_unverified_header", return_value={"kid": "k1"})
+@patch.object(OpenIDClient, "_retrieve_jwks_related_to_kid", return_value={"k": 1})
+class NonceLookupTestCase(TestCase):
+    """Which cached nonces an ID token can spend."""
+
+    def decode(self, nonce, expected_nonce=None):
+        """Decode a token that carries ``nonce`` for the default server."""
+        claims = {"sub": "1"} if nonce is None else {"sub": "1", "nonce": nonce}
+        with patch("oidc.client.jwt.decode", return_value=claims):
+            return OpenIDClient("default").verify_and_decode_id_token(
+                "h.p.s", expected_nonce=expected_nonce
+            )
+
+    def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
+        """The entry is this server's, so only the shape check refuses it."""
+        entry = {"auth_server": "default", "redirect_after": "/x"}
+        cache.set("123", entry)
+
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode("123")
+
+        self.assertEqual(cache.get("123"), entry)
+
+    def test_a_login_nonce_of_the_right_shape_is_spent(self, *_mocks):
+        """The positive half of the shape check."""
+        cache.set(LOGIN_NONCE, {"auth_server": "default", "redirect_after": "/x"})
+
+        self.assertEqual(self.decode(LOGIN_NONCE)["sub"], "1")
+        self.assertIsNone(cache.get(LOGIN_NONCE))
+
+    def test_an_expected_nonce_skips_the_login_cache(self, *_mocks):
+        """A match passes, a mismatch or a missing nonce fails, and the
+        login entry stays in each case."""
+        entry = {"auth_server": "default", "redirect_after": "/x"}
+        cache.set(LOGIN_NONCE, entry)
+
+        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        for nonce in ("m" * 43, None):
+            with (
+                self.subTest(nonce=nonce),
+                self.assertRaises(NonceVerificationFailed),
+            ):
+                self.decode(nonce, LOGIN_NONCE)
+        self.assertEqual(cache.get(LOGIN_NONCE), entry)
+
+
 ID_TOKEN_VALIDATION_AUTH_SERVERS = {
     "default": {
         **OPENID_CONNECT_AUTH_SERVERS["default"],

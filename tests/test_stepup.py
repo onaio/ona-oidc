@@ -355,6 +355,15 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(query["client_id"], ["app"])
         self.assertEqual(query["max_age"], ["0"])
 
+    def test_a_server_without_step_up_is_a_value_error(self):
+        """Not a KeyError: callers catch ValueError for setup problems."""
+        for auth_server in (None, "unknown", "login-only"):
+            with (
+                self.subTest(auth_server=auth_server),
+                self.assertRaisesMessage(ValueError, "no STEP_UP block"),
+            ):
+                build_step_up_url(auth_server)
+
     def test_a_missing_step_up_callback_fails_loudly(self):
         """Falling back to the login callback would strand every step-up
         there: it looks the state up in the login namespace and refuses."""
