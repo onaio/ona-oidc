@@ -23,7 +23,7 @@ _URI_META_KEYS = frozenset({"REQUEST_URI", "RAW_URI"})
 def redact_query(query: str) -> str:
     """``query`` with the values of :data:`CALLBACK_PARAMETERS` replaced."""
     pairs = parse_qsl(query, keep_blank_values=True)
-    if not any(name in CALLBACK_PARAMETERS for name, _value in pairs):
+    if not any(name in CALLBACK_PARAMETERS for name, _ in pairs):
         return query
     return urlencode(
         [
