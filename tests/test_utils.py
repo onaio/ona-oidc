@@ -18,6 +18,8 @@ from oidc.utils import (
     email_claim_is_unverified,
     get_login_query_param_allowlist,
     is_safe_login_redirect,
+    is_token,
+    new_token,
     parse_seconds,
     str_to_bool,
 )
@@ -256,6 +258,7 @@ class TestStrToBool(TestCase):
 
 class TestEmailClaimIsUnverified(TestCase):
     def test_each_shape_of_email_verified(self):
+        """Text and bool values, with and without the require setting."""
         cases = [
             ({"email_verified": True}, False, False),
             ({"email_verified": "true"}, False, False),
@@ -357,3 +360,33 @@ class TestAddToCache(TestCase):
         )
         self.assertNotIn("secret-key", str(raised.exception))
         self.assertIsNone(raised.exception.__cause__)
+
+
+class TestTokens(TestCase):
+    """``is_token`` decides whether a value from a request reaches a cache key."""
+
+    def test_each_new_token_is_accepted_and_unique(self):
+        """A collision would let one flow read another's state."""
+        tokens = {new_token() for _ in range(20)}
+
+        self.assertEqual(len(tokens), 20)
+        self.assertTrue(all(is_token(token) for token in tokens))
+
+    def test_values_of_another_shape_are_refused(self):
+        """Memcached refuses long keys, spaces and control characters."""
+        token = new_token()
+        self.assertTrue(is_token(token))
+        refused = {
+            "too long": token + "a",
+            "too short": token[:-1],
+            "another alphabet": "+" * len(token),
+            "a space": token[:-1] + " ",
+            "a newline": token[:-1] + "\n",
+            "empty": "",
+            "None": None,
+            "an int": 123,
+            "bytes": token.encode(),
+        }
+        for case, value in refused.items():
+            with self.subTest(case):
+                self.assertFalse(is_token(value))

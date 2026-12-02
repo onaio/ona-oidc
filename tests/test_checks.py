@@ -2,6 +2,7 @@
 
 from django.core.checks import Tags, run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import resolve
 
 from oidc.checks import (
     check_step_up_configuration,
@@ -51,6 +52,7 @@ _REDIS = {"default": {"BACKEND": "django_redis.cache.RedisCache"}}
 class TestFreshAuthenticationCheck(TestCase):
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
     def test_a_zero_max_age_is_silent(self):
+        """max_age=0 asks the provider to authenticate the user again."""
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
 
     @override_settings(
@@ -82,6 +84,7 @@ class TestGrantCacheCheck(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_LOCMEM)
     def test_local_memory_with_step_up_is_reported(self):
+        """Each process would see only its own grants."""
         warnings = check_step_up_grants_use_a_shared_cache()
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
@@ -98,12 +101,14 @@ class TestGrantCacheCheck(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_REDIS)
     def test_a_shared_cache_is_silent(self):
+        """Every process sees the same grants."""
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}}, CACHES=_LOCMEM
     )
     def test_no_step_up_server_means_the_cache_is_irrelevant(self):
+        """Without step-up there are no grants to share."""
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
 
 
@@ -175,6 +180,12 @@ class TestStepUpConfigurationCheck(TestCase):
                 REDIRECT_URI="https://app.example/oidc/azure/callback"
             ),
             "a blank REDIRECT_URI": _with_step_up(REDIRECT_URI="  "),
+            "a REDIRECT_URI with a fragment": _with_step_up(
+                REDIRECT_URI="https://app.example/stepup/callback#done"
+            ),
+            "a REDIRECT_URI with an empty fragment": _with_step_up(
+                REDIRECT_URI="https://app.example/stepup/callback#"
+            ),
             "a relative REDIRECT_URI": _with_step_up(REDIRECT_URI="/stepup/callback"),
             "a REDIRECT_URI with another scheme": _with_step_up(
                 REDIRECT_URI="javascript://app.example/stepup/callback"
@@ -251,6 +262,31 @@ class TestStepUpConfigurationCheck(TestCase):
                 self.assertEqual(
                     [e.id for e in check_step_up_configuration()], ["oidc.E003"]
                 )
+
+    @override_settings(
+        ROOT_URLCONF="tests.step_up_route_urls",
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+            REDIRECT_URI="https://app.example/oidc/kc/callback/step-up/"
+        ),
+    )
+    def test_a_route_is_resolved_with_its_trailing_slash(self):
+        """Django routes the path with the slash to the step-up view, and
+        the path without it to the login callback."""
+        without_slash = resolve("/oidc/kc/callback/step-up")
+        self.assertEqual(without_slash.url_name, "openid_connect_callback")
+
+        self.assertEqual(check_step_up_configuration(), [])
+
+    def test_an_unset_grant_ttl_is_accepted(self):
+        """None and "" select the default lifetime, as the README says."""
+        for ttl in (None, ""):
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_GRANT_TTL=ttl
+                ),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
 
     def test_a_grant_ttl_outside_one_second_to_a_day_is_an_error(self):
         """A longer grant defeats a step-up that asks for a fresh factor."""

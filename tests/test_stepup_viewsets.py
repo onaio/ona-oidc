@@ -65,6 +65,7 @@ class TestStepUpCallbackMixin(TestCase):
         return {"auth_time": time.time(), "email_verified": True, **claims}
 
     def test_a_satisfying_token_reaches_the_application(self):
+        """A token that passes every check calls on_step_up_verified."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(), self._fresh(acr="gold", email="ana@example.org"), state
@@ -125,6 +126,7 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(reason, "state_user_mismatch")
 
     def test_a_token_for_somebody_else_never_reaches_the_application(self):
+        """The subject check refuses another user's token."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(), self._fresh(acr="gold", email="bo@example.org"), state
@@ -134,6 +136,7 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(reason, "subject_mismatch")
 
     def test_a_weak_token_never_reaches_the_application(self):
+        """The assurance check refuses a lower level."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(), self._fresh(acr="silver", email="ana@example.org"), state
@@ -162,6 +165,7 @@ class TestStepUpCallbackMixin(TestCase):
         OPENID_CONNECT_AUTH_SERVERS={"kc": {**KEYCLOAK, "CHECK_EMAIL_VERIFIED": True}}
     )
     def test_a_verified_email_passes_where_login_checks_it(self):
+        """email_verified as padded text in any case counts as true."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(),
@@ -186,6 +190,7 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(reason, "email_unverified")
 
     def test_a_missing_email_verified_claim_is_refused_by_default(self):
+        """The token does not show that the user holds the address."""
         claims = self._fresh(acr="gold", email="ana@example.org")
         del claims["email_verified"]
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
@@ -225,6 +230,7 @@ class TestStepUpCallbackMixin(TestCase):
         }
     )
     def test_the_opt_out_keeps_the_login_check(self):
+        """With the step-up check off, the login settings still apply."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(),
@@ -254,6 +260,7 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(reason, "email_unverified")
 
     def test_a_fallback_to_the_emails_list_is_not_covered_by_email_verified(self):
+        """email_verified covers only the email claim."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(),
@@ -266,6 +273,7 @@ class TestStepUpCallbackMixin(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": BY_EMAILS})
     def test_a_verified_email_claim_that_matched_passes_an_emails_binding(self):
+        """The email claim matched, so email_verified covers it."""
         _, state = build_step_up_url("kc", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(),
@@ -342,6 +350,7 @@ class TestStepUpCallbackMixin(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"by-username": BY_USERNAME})
     def test_a_binding_on_another_claim_ignores_the_email_flag(self):
+        """email_verified says nothing about a username."""
         _, state = build_step_up_url("by-username", context={"audience": "reveal"})
         result, reason = self._complete(
             self._view(),
@@ -384,6 +393,7 @@ class TestStepUpCallbackMixin(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}})
     def test_no_step_up_server_is_reported_as_unavailable(self):
+        """No server to redeem against is its own reason."""
         result, reason = self._complete(
             self._view(), self._fresh(), "unknown-state", auth_server=None
         )
@@ -391,8 +401,29 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIsNone(result)
         self.assertEqual(reason, "step_up_unavailable")
 
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_the_request_can_be_passed_in(self):
+        """A view that is not class-based has no ``self.request``."""
+        view = self._view()
+        self.assertFalse(hasattr(view, "request"))
+
+        response = view.step_up_popup_response(
+            "g-1", request=SimpleNamespace(csp_nonce="n-3")
+        )
+
+        self.assertIn('nonce="n-3"', response.content.decode())
+
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_a_flag_result_is_sent_as_verified_only(self):
+        """An app that sets a session flag and returns True."""
+        content = self._view().step_up_popup_response(True).content.decode()
+
+        self.assertIn('"verified": true', content)
+        self.assertNotIn('"grant"', content)
+
     @override_settings(STEP_UP_POPUP_ORIGIN="")
     def test_an_unset_popup_origin_is_a_server_error(self):
+        """The page cannot post the result anywhere safe."""
         response = self._view().step_up_popup_response("g-1")
 
         self.assertEqual(response.status_code, 500)

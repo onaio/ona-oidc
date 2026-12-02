@@ -67,6 +67,9 @@ class StepUpCallbackMixin:
     def on_step_up_verified(self, request, claims: dict, context: dict) -> Any:
         """What a proven factor entitles the caller to. Application-defined.
 
+        :meth:`step_up_popup_response` sends a string result to the opener as
+        ``grant``. It sends any other result as ``verified`` alone.
+
         Raise :class:`oidc.utils.CacheWriteFailed` when the result cannot be
         stored, as :func:`oidc.stepup_grants.issue_grant` does. The callback
         then refuses with ``storage_failed``.
@@ -133,8 +136,13 @@ class StepUpCallbackMixin:
             logger.error("step-up: the cache did not store the result")
             return None, "storage_failed"
 
-    def step_up_popup_response(self, result, reason: Optional[str] = None):
+    def step_up_popup_response(
+        self, result, reason: Optional[str] = None, request=None
+    ):
         """A page handing the result back to the window that opened it.
+
+        ``request`` supplies the Content-Security-Policy nonce. It defaults
+        to ``self.request``, for a class-based view.
 
         Sent with ``Cross-Origin-Opener-Policy: unsafe-none``. Django's default
         ``same-origin`` cuts the popup off from an opener that does not send
@@ -152,7 +160,7 @@ class StepUpCallbackMixin:
         if not origin:
             origin = getattr(settings, self.step_up_popup_origin_setting, "")
             source = self.step_up_popup_origin_setting
-        request = getattr(self, "request", None)
+        request = request or getattr(self, "request", None)
         html = render_step_up_popup(
             origin,
             grant=result,

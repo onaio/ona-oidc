@@ -2349,3 +2349,20 @@ class CheckLoginBindingCacheTestCase(TestCase):
             OPENID_CONNECT_AUTH_SERVERS=NON_ENFORCING_SERVERS,
         ):
             check_login_binding_cache()
+
+
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+class DeprecatedPkceNamesTestCase(TestCase):
+    """The PKCE helpers were renamed. The old names stay for one release."""
+
+    def test_the_old_names_warn_and_give_the_new_results(self):
+        """A caller of the old names keeps working and is told to move."""
+        client = OpenIDClient("pkce")
+
+        with self.assertWarns(DeprecationWarning):
+            verifier = client._generate_pkce_code_verifier()
+        with self.assertWarns(DeprecationWarning):
+            challenge = client._generate_pkce_code_challenge(verifier)
+
+        self.assertEqual(len(verifier), client.pkce_code_verifier_length)
+        self.assertEqual(challenge, client.generate_pkce_code_challenge(verifier))

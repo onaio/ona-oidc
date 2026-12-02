@@ -167,6 +167,7 @@ class TestGrants(TestCase):
         self.assertTrue(spend_grant(1, "reveal-key", good))
 
     def test_an_empty_grant_never_spends(self):
+        """An empty or missing grant matches nothing."""
         self.assertFalse(spend_grant(1, "reveal-key", ""))
         self.assertFalse(spend_grant(1, "reveal-key", None))
 

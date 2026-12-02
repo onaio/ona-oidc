@@ -26,6 +26,7 @@ from oidc.stepup import (
     verify_assurance,
     verify_subject,
 )
+from tests.error_reports import escaped_frames, reported_locals
 
 
 def _any_session(context):
@@ -101,11 +102,13 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(parse_qs(urlparse(url).query)["prompt"], ["login"])
 
     def test_it_sends_no_prompt_unless_configured(self):
+        """Only providers that ignore max_age need a prompt."""
         url, _ = build_step_up_url("kc")
 
         self.assertNotIn("prompt", parse_qs(urlparse(url).query))
 
     def test_it_asks_for_the_configured_level(self):
+        """acr_values names the levels SATISFIED_BY accepts."""
         url, _ = build_step_up_url("kc")
 
         self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["gold"])
@@ -116,6 +119,7 @@ class TestBuildStepUpUrl(TestCase):
         }
     )
     def test_a_numeric_level_is_asked_for_as_text(self):
+        """A level configured as an int is sent as text."""
         url, _ = build_step_up_url("kc")
 
         self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["2"])
@@ -213,6 +217,7 @@ class TestBuildStepUpUrl(TestCase):
         )
 
     def test_it_sends_pkce(self):
+        """The step-up request uses PKCE with S256."""
         url, _ = build_step_up_url("kc")
         query = parse_qs(urlparse(url).query)
 
@@ -364,6 +369,72 @@ class TestRedeemStepUp(TestCase):
     def setUp(self):
         cache.clear()
 
+    def _exchange_sends(self, state):
+        """The ``redirect_uri`` the code exchange for ``state`` sends."""
+        with (
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code",
+                return_value={"id_token": "t"},
+            ) as exchange,
+            patch(
+                "oidc.stepup.OpenIDClient.verify_and_decode_id_token",
+                return_value={"nonce": flow_nonce(state)},
+            ),
+        ):
+            redeem_step_up("kc", "code", state, check_context=_any_session)
+        return exchange.call_args.kwargs["redirect_uri"]
+
+    def test_the_exchange_sends_the_uri_the_flow_started_with(self):
+        """RFC 6749 4.1.3: a URI changed by a rollout while the user is at
+        the provider would make the provider refuse the exchange."""
+        started_with = KEYCLOAK["STEP_UP"]["REDIRECT_URI"]
+        _, state = build_step_up_url("kc")
+        moved = {
+            **SERVERS,
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {
+                    **KEYCLOAK["STEP_UP"],
+                    "REDIRECT_URI": "https://app.example/new/callback",
+                },
+            },
+        }
+
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=moved):
+            self.assertEqual(self._exchange_sends(state), started_with)
+
+    def test_a_state_without_a_stored_uri_sends_the_setting(self):
+        """A state stored before the URI was kept still completes."""
+        _, state = build_step_up_url("kc")
+        key = _step_up_state_key(state)
+        stored = {k: v for k, v in cache.get(key).items() if k != "redirect_uri"}
+        cache.set(key, stored, 300)
+
+        self.assertEqual(
+            self._exchange_sends(state), KEYCLOAK["STEP_UP"]["REDIRECT_URI"]
+        )
+
+    def test_an_error_report_from_a_direct_caller_hides_the_flow_secrets(self):
+        """An app's own callback calls this without the mixin. A context
+        check that raises would otherwise show the code, the state and the
+        PKCE verifier in the report."""
+        _, state = build_step_up_url("kc")
+        verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+
+        def failing_check(context):
+            raise RuntimeError("application failure")
+
+        frames = escaped_frames(
+            lambda: redeem_step_up("kc", "code-1", state, check_context=failing_check),
+            RuntimeError,
+            "redeem_step_up",
+        )
+
+        self.assertEqual(frames[0].f_locals.get("state"), state)
+        reported = str(reported_locals(frames[0]))
+        for value in (state, "code-1", verifier):
+            self.assertNotIn(value, reported)
+
     def test_a_refused_context_keeps_the_state_and_skips_the_exchange(self):
         """A callback from another session must not use up the flow of the
         session that started it."""
@@ -439,6 +510,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(claims["acr"], "gold")
 
     def test_a_state_with_no_auth_server_is_refused(self):
+        """A state that names no server cannot be bound to one."""
         _, state = build_step_up_url("kc")
         key = _step_up_state_key(state)
         entry = {k: v for k, v in cache.get(key).items() if k != "step_up_auth_server"}
@@ -541,6 +613,7 @@ class TestRedeemStepUp(TestCase):
         }
     )
     def test_a_configured_skew_is_the_only_allowance(self):
+        """auth_time may fall before the start by the skew and no more."""
         started_at = 1_000_000.75
         edge = math.floor(started_at) - 30
         within = _redeem_with(
@@ -576,6 +649,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(reason, "auth_time_stale")
 
     def test_an_authentication_during_the_flow_is_accepted(self):
+        """An auth_time after the flow started is fresh."""
         _, state = build_step_up_url("kc")
 
         claims, _, reason = _redeem_with(
@@ -586,6 +660,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(claims["acr"], "gold")
 
     def test_the_nonce_this_flow_sent_is_accepted(self):
+        """A token that echoes this flow's nonce is accepted."""
         url, state = build_step_up_url("kc")
         sent = parse_qs(urlparse(url).query)["nonce"][0]
 
@@ -610,6 +685,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(reason, "nonce_mismatch")
 
     def test_a_token_without_a_nonce_is_refused(self):
+        """A token with no nonce cannot be tied to this flow."""
         _, state = build_step_up_url("kc")
         self.assertTrue(flow_nonce(state))
 
@@ -686,6 +762,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(cache.get(nonce_shaped), record)
 
     def test_a_login_nonce_cannot_be_redeemed_as_a_step_up_state(self):
+        """The login and step-up caches use separate keys."""
         login_url = OpenIDClient("kc").login().url
         login_nonce = parse_qs(urlparse(login_url).query)["nonce"][0]
         login_entry = cache.get(login_nonce)
@@ -753,6 +830,7 @@ class TestRedeemStepUp(TestCase):
 
 class TestVerifyAssurance(TestCase):
     def test_a_matching_level_with_a_fresh_auth_time_satisfies(self):
+        """The level and the time both pass."""
         satisfied, _ = verify_assurance(
             {"acr": "gold", "auth_time": time.time()}, KEYCLOAK["STEP_UP"]
         )
@@ -770,6 +848,7 @@ class TestVerifyAssurance(TestCase):
         self.assertEqual(reason, "claim_absent")
 
     def test_a_lower_level_does_not_satisfy(self):
+        """A level SATISFIED_BY does not list is refused."""
         satisfied, reason = verify_assurance(
             {"acr": "silver", "auth_time": time.time()}, KEYCLOAK["STEP_UP"]
         )
@@ -820,6 +899,7 @@ class TestVerifyAssurance(TestCase):
         self.assertEqual(reason, "auth_time_absent")
 
     def test_a_stale_authentication_does_not_satisfy(self):
+        """An auth_time older than MAX_AUTH_AGE_SECONDS is refused."""
         satisfied, reason = verify_assurance(
             {"acr": "gold", "auth_time": time.time() - 4000}, KEYCLOAK["STEP_UP"]
         )
@@ -828,6 +908,7 @@ class TestVerifyAssurance(TestCase):
         self.assertEqual(reason, "auth_time_stale")
 
     def test_an_auth_time_in_the_future_does_not_satisfy(self):
+        """A time past the clock leeway cannot be a real sign-in."""
         satisfied, reason = verify_assurance(
             {"acr": "gold", "auth_time": time.time() + 600}, KEYCLOAK["STEP_UP"]
         )
@@ -855,6 +936,7 @@ class TestVerifyAssurance(TestCase):
         self.assertEqual(verify_assurance({"acr": "gold"}, off), (True, ""))
 
     def test_a_missing_auth_time_does_not_satisfy(self):
+        """Without auth_time the factor cannot be shown to be fresh."""
         satisfied, reason = verify_assurance({"acr": "gold"}, KEYCLOAK["STEP_UP"])
 
         self.assertFalse(satisfied)
@@ -876,6 +958,7 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(verify_assurance(password_only, config)[0])
 
     def test_azure_b2c_answers_with_tfp_as_a_user_flow_name(self):
+        """Only the user flow that asks for MFA satisfies."""
         config = {
             "CLAIM": "tfp",
             "SATISFIED_BY": ["B2C_1_MFA"],
@@ -950,6 +1033,7 @@ class TestVerifySubject(TestCase):
         self.assertEqual(reason, "subject_unverifiable")
 
     def test_an_absent_expected_value_fails_closed(self):
+        """A user record with no value matches no token."""
         satisfied, reason = verify_subject(
             {"email": "ana@example.org"}, "", KEYCLOAK["STEP_UP"]
         )
@@ -975,10 +1059,12 @@ class TestVerifySubject(TestCase):
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestFindStepUpAuthServer(TestCase):
     def test_it_picks_the_server_carrying_a_step_up_block(self):
+        """A server with an empty STEP_UP block is skipped."""
         self.assertEqual(find_step_up_auth_server(), "kc")
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"a": {"CLIENT_ID": "x"}})
     def test_it_reports_none_when_no_server_is_configured_for_step_up(self):
+        """No STEP_UP block anywhere means no step-up server."""
         self.assertIsNone(find_step_up_auth_server())
 
 
@@ -999,21 +1085,25 @@ class TestSubjectBinding(TestCase):
         self.assertEqual(subject_binding({}), ("upn", "email"))
 
     def test_an_email_claim_alone_binds_the_email_field(self):
+        """The email claim reads into the email field."""
         self.assertEqual(
             subject_binding({"SUBJECT_CLAIM": "email"}), ("email", "email")
         )
 
     def test_an_emails_claim_alone_binds_the_email_field(self):
+        """Login reads the emails list into the email field."""
         binding = subject_binding({"SUBJECT_CLAIM": "emails"})
 
         self.assertEqual(binding, ("emails", "email"))
 
     def test_a_claim_alone_is_paired_with_its_mapped_field(self):
+        """MAP_CLAIM_TO_MODEL gives the field for the claim."""
         binding = subject_binding({"SUBJECT_CLAIM": "preferred_username"})
 
         self.assertEqual(binding, ("preferred_username", "username"))
 
     def test_a_field_alone_is_paired_with_its_mapped_claim(self):
+        """MAP_CLAIM_TO_MODEL gives the claim for the field."""
         binding = subject_binding({"SUBJECT_FIELD": "username"})
 
         self.assertEqual(binding, ("preferred_username", "username"))
@@ -1025,7 +1115,35 @@ class TestSubjectBinding(TestCase):
 
         self.assertEqual(binding, ("sub", "id"))
 
+    def test_email_is_read_when_email_and_emails_both_map_to_the_field(self):
+        """``email`` falls back to ``emails``, but ``emails`` does not fall
+        back to ``email``. So a provider that sends only ``email`` would
+        always be refused."""
+        for mapping in (
+            {"email": "email", "emails": "email"},
+            {"emails": "email", "email": "email"},
+        ):
+            with (
+                self.subTest(mapping=mapping),
+                override_settings(
+                    OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": mapping}
+                ),
+            ):
+                self.assertEqual(subject_binding({}), ("email", "email"))
+                self.assertTrue(verify_subject({"email": "a@x.org"}, "a@x.org", {})[0])
+                self.assertTrue(
+                    verify_subject({"emails": ["a@x.org"]}, "a@x.org", {})[0]
+                )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"emails": "email"}}
+    )
+    def test_emails_alone_is_read_when_only_it_maps_to_the_field(self):
+        """Login reads the list for providers such as Azure AD B2C."""
+        self.assertEqual(subject_binding({}), ("emails", "email"))
+
     def test_verify_subject_reads_the_defaulted_claim(self):
+        """With no settings, the email claim names the user."""
         claims = {"email": "ana@example.org", "preferred_username": "bo"}
 
         self.assertTrue(verify_subject(claims, "ana@example.org", {})[0])
@@ -1053,12 +1171,23 @@ class TestBindsToEmailField(TestCase):
 
 class TestPopupRendering(TestCase):
     def test_it_posts_the_grant_to_the_configured_origin(self):
+        """A string result is the grant."""
         html = render_step_up_popup("https://app.example", grant="g-1")
 
         self.assertIn('"https://app.example"', html)
-        self.assertIn("g-1", html)
+        self.assertIn('"grant": "g-1"', html)
+
+    def test_a_result_that_is_not_a_string_is_not_sent_as_a_grant(self):
+        """``"True"`` or a dict as text could pass for a grant."""
+        for result in (True, {"g": 1}, 7):
+            with self.subTest(result=result):
+                html = render_step_up_popup("https://app.example", grant=result)
+
+                self.assertIn('"verified": true', html)
+                self.assertNotIn('"grant"', html)
 
     def test_it_reports_a_failure_without_a_grant(self):
+        """A refusal sends its reason to the opener."""
         html = render_step_up_popup("https://app.example", reason="claim_absent")
 
         self.assertIn("claim_absent", html)
@@ -1073,11 +1202,13 @@ class TestPopupRendering(TestCase):
         self.assertNotIn("error", html)
 
     def test_the_script_carries_the_csp_nonce(self):
+        """A strict Content-Security-Policy would block the script otherwise."""
         html = render_step_up_popup("https://app.example", grant="g", nonce="n-1")
 
         self.assertIn('<script nonce="n-1">', html)
 
     def test_a_wildcard_origin_renders_nothing(self):
+        """A ``*`` target would send the grant to any page."""
         self.assertEqual(render_step_up_popup("*", grant="g-1"), "")
 
     def test_a_target_that_is_not_a_credential_free_http_url_renders_nothing(self):
@@ -1189,6 +1320,7 @@ class TestProviderMisbehaviour(TestCase):
         self.assertTrue(verify_assurance({"acr": "2"}, config)[0])
 
     def test_a_textual_level_matches_a_numeric_claim(self):
+        """A level configured as text matches a claim sent as an int."""
         config = {"CLAIM": "loa", "SATISFIED_BY": ["2"], "REQUIRE_AUTH_TIME": False}
 
         self.assertTrue(verify_assurance({"loa": 2}, config)[0])
@@ -1258,6 +1390,7 @@ class TestProviderMisbehaviour(TestCase):
         self.assertEqual(list(config["SATISFIED_BY"]), ["gold"])
 
     def test_each_reusable_satisfied_by_is_accepted(self):
+        """Each collection type works when read more than once."""
         for levels in (["gold"], ("gold",), {"gold"}, frozenset({"gold"})):
             with self.subTest(levels=levels):
                 config = {

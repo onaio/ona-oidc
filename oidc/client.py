@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import secrets
+import warnings
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote, urlencode
 
@@ -863,6 +864,28 @@ class OpenIDClient:
         """
         digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
         return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    def _generate_pkce_code_verifier(self) -> str:
+        """Deprecated: use :meth:`generate_pkce_code_verifier`. An override of
+        this old name is not called."""
+        warnings.warn(
+            "_generate_pkce_code_verifier is deprecated; use "
+            "generate_pkce_code_verifier",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.generate_pkce_code_verifier()
+
+    def _generate_pkce_code_challenge(self, code_verifier: str) -> str:
+        """Deprecated: use :meth:`generate_pkce_code_challenge`. An override
+        of this old name is not called."""
+        warnings.warn(
+            "_generate_pkce_code_challenge is deprecated; use "
+            "generate_pkce_code_challenge",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.generate_pkce_code_challenge(code_verifier)
 
     def login(
         self,

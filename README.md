@@ -185,7 +185,15 @@ By default, step-up identifies the user by the claim that
 `MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
 `emails`. Only `email` and `emails` are compared without regard to case.
 Other claims, such as `sub` or a `upn` mapped onto `email`, must match
-exactly, and the check below does not apply to them.
+exactly, and the check below does not apply to them. When both `email` and
+`emails` map onto the field, step-up reads `email`, which falls back to
+`emails`.
+
+A binding by email is only as safe as the app's control over email changes.
+A stolen session that can change the account's email to an address the
+attacker holds at the provider then passes every step-up with the
+attacker's own factor. So changing a user's email must itself require a
+step-up.
 
 When the claim is `email` or `emails`, step-up accepts the token only when
 the address that matched is the `email` claim, and `email_verified` is
@@ -205,8 +213,14 @@ itself.
 
 ### Step-up authentication
 
-Step-up asks the provider for a new second factor before one action. Add a
-`STEP_UP` block to the auth server:
+Step-up asks the provider for a new second factor before one action. Step-up
+sends `max_age`, then checks the assurance claim and `auth_time` in the
+token. No request parameter proves which factor the user used. A provider
+can refresh `auth_time` and keep the assurance level of the earlier
+session, so configure the provider to require the factor that the level
+names on every step-up.
+
+Add a `STEP_UP` block to the auth server:
 
 ```python
 OPENID_CONNECT_AUTH_SERVERS = {
@@ -224,14 +238,14 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL. It must not go to the login callback. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with no fragment. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
-| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which forces a new factor. |
+| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
-| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then does not check the age of the authentication, and accepts a token with no `auth_time`. |
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
@@ -250,6 +264,14 @@ that posts the result to the window that opened it. Set
 `STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
 The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
+
+The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
+or `{"type": "oidc-step-up", "error": "<reason>"}`. `grant` is present only
+when `on_step_up_verified` returns a string. Any window can post a message
+of that shape, so the opening page must check that `event.origin` is the
+callback's origin and that `event.source` is the popup it opened. A forged
+grant fails on the server, but a page that only shows "verified" could
+show it when it is not true.
 
 The page that opens the popup also needs a compatible
 `Cross-Origin-Opener-Policy`. Django sends `same-origin` by default (see

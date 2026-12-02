@@ -60,7 +60,7 @@ def check_request_mode(app_configs, **kwargs):
 def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     """A non-zero ``STEP_UP["MAX_AGE"]`` lets the provider skip the prompt.
 
-    :mod:`oidc.stepup` explains why only ``max_age=0`` forces a fresh factor.
+    :mod:`oidc.stepup` explains why only ``max_age=0`` asks for a new sign-in.
     ``redeem_step_up`` catches a replayed session only when the provider
     returns ``auth_time``.
     """
@@ -212,8 +212,14 @@ def _redirect_uri_problem(block, server):
         return "STEP_UP['REDIRECT_URI'] must be a URL"
     if uri != uri.strip():
         return "STEP_UP['REDIRECT_URI'] must have no space at either end"
+    # RFC 6749 section 3.1.2 forbids a fragment, even an empty one.
+    if "#" in uri:
+        return "STEP_UP['REDIRECT_URI'] must have no fragment"
     try:
-        scheme, host, _port, path = target = _comparable_uri(uri)
+        scheme, host, _port, _path = target = _comparable_uri(uri)
+        # The route check needs the path as Django sees it, trailing slash
+        # included. A route can differ from the same path without it.
+        path = urlsplit(uri).path
     except ValueError:
         return "STEP_UP['REDIRECT_URI'] is not a valid URL"
     if scheme not in _DEFAULT_PORTS or not host:
@@ -281,8 +287,10 @@ def check_step_up_configuration(app_configs=None, **kwargs):
         for name, block in sorted(_step_up_blocks().items())
         for problem in _step_up_problems(block, _auth_servers()[name])
     ]
-    if hasattr(settings, "STEP_UP_GRANT_TTL") and (
-        parse_seconds(settings.STEP_UP_GRANT_TTL, MAX_GRANT_TTL) is None
+    # None and "" select the default, as grant_ttl() reads them.
+    configured_ttl = getattr(settings, "STEP_UP_GRANT_TTL", None)
+    if configured_ttl not in (None, "") and (
+        parse_seconds(configured_ttl, MAX_GRANT_TTL) is None
     ):
         problems.append(
             f"STEP_UP_GRANT_TTL must be whole seconds from 1 to {MAX_GRANT_TTL}"

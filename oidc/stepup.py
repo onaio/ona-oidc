@@ -12,8 +12,12 @@ identity-provider knowledge, not application policy:
 * ``acr`` on its own is session state. Measured on Keycloak 26: once a session
   has reached a level, every later authorization request for that level
   returns the claim with the ORIGINAL ``auth_time`` and prompts the user for
-  nothing. Only ``max_age=0`` forces a fresh factor, which is why MAX_AGE is
-  sent unconditionally and defaults to 0.
+  nothing. ``max_age=0`` asks the provider to authenticate the user again,
+  which is why MAX_AGE is sent unconditionally and defaults to 0.
+* No request parameter proves which factor the user used. A provider can
+  refresh ``auth_time`` and keep the assurance level of the earlier session.
+  The provider must enforce the factor that the level names on every
+  step-up. This module checks only the claim and the time it gets back.
 
 Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
@@ -31,6 +35,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
 from django.core.cache import cache
+from django.views.decorators.debug import sensitive_variables
 
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
@@ -173,6 +178,8 @@ def build_step_up_url(
             _STATE_SERVER: auth_server,
             "started_at": time.time(),
             "nonce": nonce,
+            # The token request must send the URI that this request sent.
+            "redirect_uri": redirect_uri,
         },
         STEP_UP_STATE_TTL,
         "step-up state",
@@ -249,6 +256,9 @@ def _with_query(endpoint: str, params: dict) -> str:
     return urlunsplit(parts._replace(query=urlencode([*kept, *params.items()])))
 
 
+# Hides the code, the state and the PKCE verifier from error reports, also
+# for a caller that does not use StepUpCallbackMixin.
+@sensitive_variables()
 def redeem_step_up(
     auth_server: str,
     code: str,
@@ -313,6 +323,7 @@ def redeem_step_up(
     return claims, context, None
 
 
+@sensitive_variables()
 def _exchange(
     auth_server: str, code: str, stashed: dict
 ) -> Tuple[Optional[dict], Optional[str]]:
@@ -329,7 +340,9 @@ def _exchange(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            redirect_uri=step_up_redirect_uri(auth_server),
+            # A state from before the URI was stored falls back to the setting.
+            redirect_uri=stashed.get("redirect_uri")
+            or step_up_redirect_uri(auth_server),
         )
         id_token = tokens.get("id_token")
         claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)
@@ -528,7 +541,10 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
         field = "email" if claim == "emails" else mapping.get(claim, claim)
     if not claim:
         field = field or "email"
-        claim = {f: c for c, f in mapping.items()}.get(field, field)
+        mapped = [c for c, f in mapping.items() if f == field]
+        # ``email`` falls back to ``emails``, but not the other way round, so
+        # it serves providers that send either one.
+        claim = "email" if "email" in mapped else (mapped[-1] if mapped else field)
     return claim, field
 
 
@@ -705,6 +721,10 @@ def render_step_up_popup(
 ) -> str:
     """HTML that hands a step-up result to the window that opened it.
 
+    ``grant`` is sent only when it is a string. Any other result, such as
+    ``True`` from an application that sets a flag in the session, sends
+    ``verified`` alone, so the opener cannot take it for a grant.
+
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
     page listening. Returns empty unless ``target_origin`` is an http or
@@ -723,8 +743,8 @@ def render_step_up_popup(
         message = {"type": "oidc-step-up", "error": str(reason)}
     else:
         message = {"type": "oidc-step-up", "verified": True}
-        if grant:
-            message["grant"] = str(grant)
+        if isinstance(grant, str) and grant:
+            message["grant"] = grant
     # A JavaScript value, so json.dumps rather than HTML escaping. Escaping
     # "<" stops a "</script>" inside it from ending the block early.
     payload = json.dumps(message).replace("<", "\\u003c")
