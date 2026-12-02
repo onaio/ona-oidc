@@ -268,8 +268,10 @@ every process, and it must confirm each write and delete.
 
 1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
    context)`. It returns the provider URL to open in a popup, and the
-   state. Put what the callback needs to check in `context`, for example
-   the user's id and the action. It raises `ValueError` for a server that
+   state. Put what the callback needs to check in `context`: the user's
+   id, the action and a random binding that you also store in the session
+   that starts the flow. The id and the action alone also match another
+   session of the same user. It raises `ValueError` for a server that
    is not configured or not set up for step-up, and `CacheWriteFailed` when the cache does not
    store the state.
 2. Serve the step-up `REDIRECT_URI` with a view that uses
@@ -287,6 +289,39 @@ every process, and it must confirm each write and delete.
 4. When the gated request arrives with the grant, call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
    spent once.
+
+```python
+import secrets
+
+from django.utils.crypto import constant_time_compare
+from django.views import View
+
+from oidc.stepup import build_step_up_url
+from oidc.stepup_viewsets import StepUpCallbackMixin
+
+
+def start_step_up(request, action):
+    binding = secrets.token_urlsafe(32)
+    request.session["step_up_binding"] = binding
+    context = {"user": request.user.pk, "action": action, "binding": binding}
+    return build_step_up_url("keycloak", context)
+
+
+class StepUpCallback(StepUpCallbackMixin, View):
+    def verify_step_up_context(self, request, context):
+        expected = request.session.get("step_up_binding")
+        presented = context.get("binding")
+        if not isinstance(expected, str) or not isinstance(presented, str):
+            return "state_unbound"
+        if not constant_time_compare(expected, presented):
+            return "state_unbound"
+        if context.get("user") != request.user.pk:
+            return "state_unbound"
+        return None
+```
+
+A new flow replaces the binding, so only the latest flow in a session can
+complete.
 
 ### Step-up popup
 
