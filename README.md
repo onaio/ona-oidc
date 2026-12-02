@@ -282,7 +282,8 @@ every process, and it must confirm each write and delete.
    `complete_step_up(request, code, state)`. Then return
    `step_up_popup_response(result, reason)`. When the provider sends
    `error` and no code, the result is `None` and the reason is
-   `code_absent`.
+   `code_absent`. The code and the state arrive in the query, so set the
+   reporter in [Credentials in error reports](#credentials-in-error-reports).
 4. When the gated request arrives with the grant, call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
    spent once.
@@ -451,6 +452,23 @@ form after the view returns, and a plain `TemplateHTMLRenderer` lets an error
 report show the sign-in data the form carries. Sentry reads frame locals
 itself and ignores these markers, so hosts that use Sentry need their own
 scrubbing.
+
+A provider that returns to a callback with GET puts the authorization code
+and the state in the query. When an error escapes the callback, for example
+from a step-up hook, Django's report shows them in the request URL, the GET
+parameters, `QUERY_STRING` and every request in the traceback. Set both of
+these to hide them:
+
+```python
+DEFAULT_EXCEPTION_REPORTER = "oidc.error_reports.CallbackExceptionReporter"
+DEFAULT_EXCEPTION_REPORTER_FILTER = (
+    "oidc.error_reports.CallbackExceptionReporterFilter"
+)
+```
+
+They replace the values of `code`, `state`, `id_token` and `access_token`
+in those fields, in `REQUEST_URI`, `RAW_URI` and the POST parameters, and
+only when `DEBUG` is off, as Django's filter does.
 
 ### Forwarding query parameters to the authorization endpoint
 
