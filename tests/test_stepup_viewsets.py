@@ -22,9 +22,9 @@ BY_EMAILS = {
 class TestStepUpCallbackMixin(TestCase):
     """Each case proves one wire is connected, and short-circuits on failure.
 
-    The verifiers themselves are covered above; what is asserted here is that
-    the mixin calls them, in the right order, and does not reach the
-    application when one refuses.
+    The verifiers themselves are covered in tests/test_stepup.py. What is
+    asserted here is that the mixin calls them, in the right order, and does
+    not reach the application when one refuses.
     """
 
     def setUp(self):

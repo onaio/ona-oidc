@@ -149,7 +149,8 @@ def build_step_up_url(
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
 
-    :raises ValueError: when the server has no authorization endpoint, no
+    :raises ValueError: when the server has no authorization endpoint, an
+        authorization endpoint that cannot be parsed, no token endpoint, no
         step-up ``REDIRECT_URI`` or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
@@ -158,6 +159,9 @@ def build_step_up_url(
     client = OpenIDClient(auth_server)
     if not client.authorization_endpoint:
         raise ValueError(f"auth server {auth_server!r} has no AUTHORIZATION_ENDPOINT")
+    # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
+    if not client.token_endpoint:
+        raise ValueError(f"auth server {auth_server!r} has no TOKEN_ENDPOINT")
     config = step_up_config(auth_server)
     redirect_uri = step_up_redirect_uri(auth_server)
     if not redirect_uri:
@@ -293,7 +297,8 @@ def redeem_step_up(
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_stale`` or the
+    ``code_absent``, ``exchange_failed``, ``nonce_mismatch``,
+    ``auth_time_stale`` or the
     reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
 
@@ -331,6 +336,12 @@ def redeem_step_up(
     if not _delete_state(key):
         logger.warning("step-up: state already consumed")
         return None, context, "state_unknown"
+    # A provider that refuses or a user who cancels returns ``error`` and no
+    # code. The flow is over, so the state is spent, but no token request is
+    # sent.
+    if not isinstance(code, str) or not code:
+        logger.warning("step-up: the callback carries no authorization code")
+        return None, context, "code_absent"
 
     claims, reason = _exchange(auth_server, code, stashed)
     if claims is None:

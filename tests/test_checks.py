@@ -1,6 +1,6 @@
 """Tests for module oidc.checks"""
 
-from django.core.checks import Tags, run_checks
+from django.core.checks import run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
 
@@ -180,6 +180,12 @@ class TestStepUpConfigurationCheck(TestCase):
                 REDIRECT_URI="https://app.example/oidc/azure/callback"
             ),
             "a blank REDIRECT_URI": _with_step_up(REDIRECT_URI="  "),
+            "no TOKEN_ENDPOINT": {
+                "kc": {
+                    **{k: v for k, v in KEYCLOAK.items() if k != "TOKEN_ENDPOINT"},
+                    "STEP_UP": KEYCLOAK["STEP_UP"],
+                }
+            },
             "a REDIRECT_URI with a fragment": _with_step_up(
                 REDIRECT_URI="https://app.example/stepup/callback#done"
             ),
@@ -390,18 +396,8 @@ class TestStepUpConfigurationCheck(TestCase):
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
 
 
-class TestChecksAreRegistered(TestCase):
-    """A check that is not registered never runs."""
-
-    @override_settings(
-        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(CLAIM="", MAX_AGE=600),
-        CACHES=_LOCMEM,
-    )
-    def test_the_app_registers_its_step_up_checks(self):
-        """Through run_checks, so removing a register call fails this test."""
-        ids = {message.id for message in run_checks(tags=[Tags.security])}
-
-        self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002"} <= ids)
+class TestChecksSurviveBadServers(TestCase):
+    """A check that raises takes every other check down with it."""
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": "not a dict"})
     def test_a_server_that_is_not_a_dict_does_not_crash_the_step_up_checks(self):

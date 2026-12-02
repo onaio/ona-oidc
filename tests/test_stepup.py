@@ -81,6 +81,20 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": "https://[kc.example/auth"}
         }
     )
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {k: v for k, v in KEYCLOAK.items() if k != "TOKEN_ENDPOINT"}
+        }
+    )
+    def test_a_server_without_a_token_endpoint_is_refused(self):
+        """Step-up always redeems a code, so the user would prove a factor
+        for a flow that cannot complete."""
+        with patch("oidc.stepup.add_to_cache") as store:
+            with self.assertRaisesMessage(ValueError, "TOKEN_ENDPOINT"):
+                build_step_up_url("kc")
+
+        store.assert_not_called()
+
     def test_an_endpoint_that_cannot_be_parsed_stores_no_state(self):
         """The flow fails before the state is stored, and the error report
         does not show the PKCE verifier, the state or the nonce."""
@@ -461,6 +475,27 @@ class TestRedeemStepUp(TestCase):
         reported = str(reported_locals(frames[0]))
         for value in (state, "code-1", verifier):
             self.assertNotIn(value, reported)
+
+    def test_a_callback_without_a_code_spends_the_state_and_sends_nothing(self):
+        """A provider that refuses, or a user who cancels, returns ``error``
+        and no code. No token request goes out."""
+        _, state = build_step_up_url("kc")
+        self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+        for code in (None, ""):
+            with self.subTest(code=code):
+                _, fresh = build_step_up_url("kc")
+                with patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange:
+                    claims, _, reason = redeem_step_up(
+                        "kc", code, fresh, check_context=_any_session
+                    )
+
+                exchange.assert_not_called()
+                self.assertIsNone(claims)
+                self.assertEqual(reason, "code_absent")
+                self.assertIsNone(cache.get(_step_up_state_key(fresh)))
 
     def test_a_refused_context_keeps_the_state_and_skips_the_exchange(self):
         """A callback from another session must not use up the flow of the

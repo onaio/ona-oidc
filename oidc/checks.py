@@ -229,6 +229,14 @@ def _redirect_uri_problem(block, server):
     return None
 
 
+def _token_endpoint_problem(server):
+    """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is."""
+    endpoint = server.get("TOKEN_ENDPOINT")
+    if isinstance(endpoint, str) and endpoint.strip():
+        return None
+    return "TOKEN_ENDPOINT must be set, because step-up uses the code flow"
+
+
 def _is_uri(candidate, target: tuple) -> bool:
     """Whether ``candidate`` is the URI ``target`` came from. A login URI that
     cannot be parsed is not the step-up one, and its own check reports it."""
@@ -267,6 +275,7 @@ def _step_up_problems(block, server) -> list:
         return ["STEP_UP must be a dict"]
     problems = [
         _redirect_uri_problem(block, server),
+        _token_endpoint_problem(server),
         _text_problem(block, "CLAIM"),
         _text_problem(block, "SUBJECT_CLAIM", optional=True),
         _text_problem(block, "SUBJECT_FIELD", optional=True),

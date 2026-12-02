@@ -222,6 +222,11 @@ can refresh `auth_time` and keep the assurance level of the earlier
 session, so configure the provider to require the factor that the level
 names on every step-up.
 
+Step-up always uses the authorization code flow with S256 PKCE, whatever
+the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
+are. The server needs a `TOKEN_ENDPOINT`, and the provider client must allow
+the code flow.
+
 Add a `STEP_UP` block to the auth server:
 
 ```python
@@ -264,15 +269,20 @@ every process, and it must confirm each write and delete.
 1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
    context)`. It returns the provider URL to open in a popup, and the
    state. Put what the callback needs to check in `context`, for example
-   the user's id and the action.
+   the user's id and the action. It raises `ValueError` for a server that
+   is not set up for step-up, and `CacheWriteFailed` when the cache does not
+   store the state.
 2. Serve the step-up `REDIRECT_URI` with a view that uses
    `oidc.stepup_viewsets.StepUpCallbackMixin`. Override
    `verify_step_up_context` to compare the stored `context` with the
    request. The default refuses every callback with `state_unbound`.
    Override `on_step_up_verified` to return what the proven factor gives,
    for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
-3. In the view, call `complete_step_up(request, code, state)`, then return
-   `step_up_popup_response(result, reason)`.
+3. In the view, read `code` and `state` from the callback, and call
+   `complete_step_up(request, code, state)`. Then return
+   `step_up_popup_response(result, reason)`. When the provider sends
+   `error` and no code, the result is `None` and the reason is
+   `code_absent`.
 4. When the gated request arrives with the grant, call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
    spent once.
@@ -564,6 +574,13 @@ OPENID_IMPORT_USER = {
 4. **Complete Import**: Fill in any additional required fields and save the user
 
 ## Upgrading
+
+### Login nonces have one shape
+
+`login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
+check looks up only a nonce of that shape. A subclass that overrides
+`login()` and makes its own nonce fails every login while `USE_NONCES` is
+on. Make the nonce with `new_token()`.
 
 ### The PKCE helpers are public
 
