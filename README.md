@@ -224,8 +224,8 @@ names on every step-up.
 
 Step-up always uses the authorization code flow with S256 PKCE, whatever
 the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
-are. The server needs a `TOKEN_ENDPOINT`, and the provider client must allow
-the code flow.
+are. The server needs a `TOKEN_ENDPOINT` that is an absolute http or https
+URL, and the provider client must allow the code flow.
 
 Add a `STEP_UP` block to the auth server:
 

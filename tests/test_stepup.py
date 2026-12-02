@@ -93,6 +93,20 @@ class TestBuildStepUpUrl(TestCase):
 
         store.assert_not_called()
 
+    def test_a_token_endpoint_that_is_not_an_http_url_is_refused(self):
+        """The code exchange would fail after the provider prompt."""
+        for endpoint in ("kc.example/token", "/token", "ftp://kc.example/token"):
+            servers = {"kc": {**KEYCLOAK, "TOKEN_ENDPOINT": endpoint}}
+            with (
+                self.subTest(endpoint=endpoint),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "TOKEN_ENDPOINT"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": "https://[kc.example/auth"}

@@ -216,6 +216,12 @@ class TestStepUpConfigurationCheck(TestCase):
                     "STEP_UP": KEYCLOAK["STEP_UP"],
                 }
             },
+            "a TOKEN_ENDPOINT with no scheme": {
+                "kc": {**_with_step_up()["kc"], "TOKEN_ENDPOINT": "kc.example/token"}
+            },
+            "a relative TOKEN_ENDPOINT": {
+                "kc": {**_with_step_up()["kc"], "TOKEN_ENDPOINT": "/token"}
+            },
             "a REDIRECT_URI with a fragment": _with_step_up(
                 REDIRECT_URI="https://app.example/stepup/callback#done"
             ),

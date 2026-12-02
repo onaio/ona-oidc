@@ -152,8 +152,9 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` block, has no authorization endpoint, an
-        authorization endpoint that cannot be parsed, no token endpoint, no
-        step-up ``REDIRECT_URI`` or no valid ``SATISFIED_BY``.
+        authorization endpoint that cannot be parsed, no absolute http or
+        https token endpoint, no step-up ``REDIRECT_URI`` or no valid
+        ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -165,8 +166,10 @@ def build_step_up_url(
     if not client.authorization_endpoint:
         raise ValueError(f"auth server {auth_server!r} has no AUTHORIZATION_ENDPOINT")
     # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
-    if not client.token_endpoint:
-        raise ValueError(f"auth server {auth_server!r} has no TOKEN_ENDPOINT")
+    if not is_http_url(client.token_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
+        )
     redirect_uri = step_up_redirect_uri(auth_server)
     if not redirect_uri:
         raise ValueError(f"auth server {auth_server!r} has no step-up REDIRECT_URI")
@@ -734,6 +737,20 @@ def _host_is_usable(hostname: str, bracketed: bool) -> bool:
     except (ValueError, UnicodeError):
         return False
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
+
+
+def is_http_url(value: Any) -> bool:
+    """Whether ``value`` is an absolute http or https URL."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() in ("http", "https") and bool(parts.hostname) and port != 0
+    )
 
 
 def origin_of(value: Any) -> Optional[str]:

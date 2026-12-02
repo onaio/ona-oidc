@@ -16,6 +16,7 @@ from oidc.stepup import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
+    is_http_url,
     origin_of,
     parse_levels,
     seconds_setting,
@@ -229,10 +230,12 @@ def _redirect_uri_problem(block, server):
 
 def _token_endpoint_problem(server):
     """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is."""
-    endpoint = server.get("TOKEN_ENDPOINT")
-    if isinstance(endpoint, str) and endpoint.strip():
+    if is_http_url(server.get("TOKEN_ENDPOINT")):
         return None
-    return "TOKEN_ENDPOINT must be set, because step-up uses the code flow"
+    return (
+        "TOKEN_ENDPOINT must be an absolute http or https URL, because step-up "
+        "uses the code flow"
+    )
 
 
 def _is_uri(candidate, target: tuple) -> bool:
