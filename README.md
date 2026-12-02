@@ -187,7 +187,9 @@ By default, step-up identifies the user by the claim that
 Other claims, such as `sub` or a `upn` mapped onto `email`, must match
 exactly, and the check below does not apply to them. When both `email` and
 `emails` map onto the field, step-up reads `email`, which falls back to
-`emails`.
+`emails`. When another claim maps onto the field too, the last such entry
+in `MAP_CLAIM_TO_MODEL` wins. Set `SUBJECT_CLAIM` to choose the claim
+yourself.
 
 A binding by email is only as safe as the app's control over email changes.
 A stolen session that can change the account's email to an address the
@@ -245,8 +247,8 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
-| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with no `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. An `auth_time` that is present must still not be before the flow started. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. See [Verified email addresses](#verified-email-addresses). |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token without a numeric `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. A numeric `auth_time` must still not be before the flow started. |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
@@ -256,6 +258,24 @@ run time, a bad time setting falls
 back to its default, and the `oidc.E003` system check refuses a bad value
 in any of these settings. The cache must be shared by
 every process, and it must confirm each write and delete.
+
+### Wiring a step-up callback
+
+1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
+   context)`. It returns the provider URL to open in a popup, and the
+   state. Put what the callback needs to check in `context`, for example
+   the user's id and the action.
+2. Serve the step-up `REDIRECT_URI` with a view that uses
+   `oidc.stepup_viewsets.StepUpCallbackMixin`. Override
+   `verify_step_up_context` to compare the stored `context` with the
+   request. The default refuses every callback with `state_unbound`.
+   Override `on_step_up_verified` to return what the proven factor gives,
+   for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
+3. In the view, call `complete_step_up(request, code, state)`, then return
+   `step_up_popup_response(result, reason)`.
+4. When the gated request arrives with the grant, call
+   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
+   spent once.
 
 ### Step-up popup
 
@@ -267,7 +287,7 @@ The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 
 The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
 or `{"type": "oidc-step-up", "error": "<reason>"}`. `grant` is present only
-when `on_step_up_verified` returns a string. Any window can post a message
+when `on_step_up_verified` returns a string that is not empty. Any window can post a message
 of that shape, so the opening page must check that `event.origin` is the
 callback's origin and that `event.source` is the popup it opened. A forged
 grant fails on the server, but a page that only shows "verified" could
@@ -544,6 +564,14 @@ OPENID_IMPORT_USER = {
 4. **Complete Import**: Fill in any additional required fields and save the user
 
 ## Upgrading
+
+### The PKCE helpers are public
+
+`OpenIDClient._generate_pkce_code_verifier` and
+`_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
+`generate_pkce_code_challenge`. The old names still work for one release
+and raise a `DeprecationWarning`. ona-oidc calls only the new names, so an
+override of an old name is no longer called. Rename such overrides.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 

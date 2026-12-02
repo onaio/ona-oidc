@@ -17,7 +17,8 @@ identity-provider knowledge, not application policy:
 * No request parameter proves which factor the user used. A provider can
   refresh ``auth_time`` and keep the assurance level of the earlier session.
   The provider must enforce the factor that the level names on every
-  step-up. This module checks only the claim and the time it gets back.
+  step-up. For the factor itself, this module checks only the claim and
+  the time it gets back.
 
 Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
@@ -137,6 +138,8 @@ def find_step_up_auth_server() -> Optional[str]:
     return None
 
 
+# Hides the PKCE verifier, the state and the nonce from error reports.
+@sensitive_variables()
 def build_step_up_url(
     auth_server: str, context: Optional[dict] = None
 ) -> Tuple[str, str]:
@@ -169,6 +172,11 @@ def build_step_up_url(
     challenge = client.generate_pkce_code_challenge(verifier)
     state = new_token()
     nonce = new_token()
+    # Built before the state is stored, so that an endpoint that cannot be
+    # parsed leaves no state behind.
+    url = _authorization_url(
+        client, config, satisfied_by, redirect_uri, state, nonce, challenge
+    )
 
     add_to_cache(
         _step_up_state_key(state),
@@ -185,6 +193,22 @@ def build_step_up_url(
         "step-up state",
     )
 
+    return url, state
+
+
+def _authorization_url(
+    client: OpenIDClient,
+    config: dict,
+    satisfied_by: Tuple[str, ...],
+    redirect_uri: str,
+    state: str,
+    nonce: str,
+    challenge: str,
+) -> str:
+    """The provider's authorization URL for one step-up flow.
+
+    :raises ValueError: when the authorization endpoint cannot be parsed.
+    """
     params = {
         "client_id": client.client_id,
         "response_type": "code",
@@ -218,7 +242,7 @@ def build_step_up_url(
     if prompt:
         params["prompt"] = prompt
 
-    return _with_query(client.authorization_endpoint, params), state
+    return _with_query(client.authorization_endpoint, params)
 
 
 def seconds_setting(
@@ -340,7 +364,7 @@ def _exchange(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            # A state from before the URI was stored falls back to the setting.
+            # A state without a stored URI uses the setting.
             redirect_uri=stashed.get("redirect_uri")
             or step_up_redirect_uri(auth_server),
         )
@@ -723,9 +747,10 @@ def render_step_up_popup(
 ) -> str:
     """HTML that hands a step-up result to the window that opened it.
 
-    ``grant`` is sent only when it is a string. Any other result, such as
-    ``True`` from an application that sets a flag in the session, sends
-    ``verified`` alone, so the opener cannot take it for a grant.
+    ``grant`` is sent only when it is a string that is not empty. Any other
+    result, such as ``True`` from an application that sets a flag in the
+    session, sends ``verified`` alone, so the opener cannot take it for a
+    grant.
 
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
@@ -766,8 +791,10 @@ __all__ = [
     "binds_to_email_field",
     "build_step_up_url",
     "find_step_up_auth_server",
+    "parse_levels",
     "redeem_step_up",
     "render_step_up_popup",
+    "seconds_setting",
     "step_up_config",
     "step_up_redirect_uri",
     "step_up_state_auth_server",
