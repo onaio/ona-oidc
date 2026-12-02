@@ -306,8 +306,9 @@ def redeem_step_up(
     exchange, so a failure cannot be retried against the same authorization.
 
     ``check_context`` gets the stored context before the state is burned, and
-    returns a refusal reason or None. It binds the flow to the session that
-    started it, so it is required. A refused callback leaves the state, so a
+    returns None to accept or a refusal reason. Any other value, such as
+    ``False`` or ``""``, refuses with ``state_unbound``. It binds the flow to
+    the session that started it, so it is required. A refused callback leaves the state, so a
     callback from another session cannot cancel the flow.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
@@ -332,8 +333,9 @@ def redeem_step_up(
         logger.warning("step-up: callback auth server does not match the state")
         return None, {}, "state_unknown"
     refusal = check_context(context)
-    if refusal:
-        return None, context, refusal
+    if refusal is not None:
+        reason = refusal if isinstance(refusal, str) and refusal else "state_unbound"
+        return None, context, reason
     # Delete-as-check, as in spend_grant: of two callbacks racing on one
     # state, only one goes on to exchange.
     if not _delete_state(key):

@@ -49,7 +49,8 @@ class StepUpCallbackMixin:
     def verify_step_up_context(self, request, context: dict) -> Optional[str]:
         """Check what the application put in the state.
 
-        Returns a refusal reason, or None to accept.
+        Returns None to accept, or a refusal reason. Any other value, such
+        as ``False``, refuses with ``state_unbound``.
 
         Runs before the state is used up and before the code exchange. A
         refusal leaves the flow open for the session that started it, and a

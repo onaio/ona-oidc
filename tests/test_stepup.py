@@ -523,6 +523,23 @@ class TestRedeemStepUp(TestCase):
         exchange.assert_not_called()
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
 
+    def test_only_none_accepts_the_context(self):
+        """A hook that returns a failed comparison, such as ``False``, must
+        not let the callback go on to the exchange."""
+        for refusal in (False, "", 0, [], {}):
+            with self.subTest(refusal=refusal):
+                _, state = build_step_up_url("kc", context={"user": 1})
+                with patch.object(
+                    OpenIDClient, "retrieve_tokens_using_auth_code"
+                ) as exchange:
+                    claims, _context, reason = redeem_step_up(
+                        "kc", "code", state, check_context=lambda c, r=refusal: r
+                    )
+
+                self.assertEqual((claims, reason), (None, "state_unbound"))
+                exchange.assert_not_called()
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
     def test_an_unreachable_cache_names_no_auth_server(self):
         """A cache error is read as an unknown state, not raised."""
         _, state = build_step_up_url("kc")
