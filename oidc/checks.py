@@ -177,7 +177,7 @@ def _comparable_uri(uri: str) -> tuple:
     parts = urlsplit(uri)
     scheme = parts.scheme.lower()
     port = parts.port or _DEFAULT_PORTS.get(scheme)
-    return scheme, (parts.hostname or ""), port, parts.path.rstrip("/")
+    return scheme, (parts.hostname or ""), port, parts.path or "/"
 
 
 def _routes_to_login_callback(path: str) -> bool:
@@ -217,10 +217,7 @@ def _redirect_uri_problem(block, server):
     if "#" in uri:
         return "STEP_UP['REDIRECT_URI'] must have no fragment"
     try:
-        scheme, host, _port, _path = target = _comparable_uri(uri)
-        # The route check needs the path as Django sees it, trailing slash
-        # included. A route can differ from the same path without it.
-        path = urlsplit(uri).path
+        scheme, host, _port, path = target = _comparable_uri(uri)
     except ValueError:
         return "STEP_UP['REDIRECT_URI'] is not a valid URL"
     if scheme not in _DEFAULT_PORTS or not host:

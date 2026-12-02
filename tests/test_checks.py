@@ -230,7 +230,7 @@ class TestStepUpConfigurationCheck(TestCase):
                 REDIRECT_URI=KEYCLOAK["REDIRECT_URI"]
             ),
             "the login REDIRECT_URI spelled differently": _with_step_up(
-                REDIRECT_URI="HTTPS://App.Example/oidc/kc/callback/"
+                REDIRECT_URI="HTTPS://App.Example/oidc/kc/callback"
             ),
             "no CLAIM": _with_step_up(CLAIM=""),
             "a list CLAIM": _with_step_up(CLAIM=["acr"]),
@@ -312,6 +312,24 @@ class TestStepUpConfigurationCheck(TestCase):
         self.assertEqual(without_slash.url_name, "openid_connect_callback")
 
         self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(ROOT_URLCONF="tests.step_up_route_urls")
+    def test_a_trailing_slash_can_make_another_callback(self):
+        """Without the slash this path reaches the login callback, and with
+        it the step-up view. The URIs are compared as written, and the route
+        decides."""
+        login = "https://app.example/oidc/kc/callback/step-up"
+        cases = ((login, f"{login}/", []), (f"{login}/", login, ["oidc.E003"]))
+        for login_uri, step_up_uri, expected in cases:
+            servers = _with_step_up(REDIRECT_URI=step_up_uri)
+            servers["kc"] = {**servers["kc"], "REDIRECT_URI": login_uri}
+            with (
+                self.subTest(step_up_uri=step_up_uri),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(
+                    [e.id for e in check_step_up_configuration()], expected
+                )
 
     def test_an_unset_grant_ttl_is_accepted(self):
         """None and "" select the default lifetime, as the README says."""
