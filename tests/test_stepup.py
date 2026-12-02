@@ -3,6 +3,7 @@
 import json
 import math
 import time
+import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -1121,6 +1122,20 @@ class TestVerifySubject(TestCase):
                 self.assertEqual(
                     verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
                 )
+
+    def test_a_uuid_field_matches_its_text_form(self):
+        """A UUIDField user attribute is a UUID object. Only its text form
+        is compared, so the case of the claim still counts."""
+        user_id = uuid.UUID("0f8fad5b-d9cb-469f-a165-70867728950e")
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "id"}
+
+        self.assertEqual(
+            verify_subject({"sub": str(user_id)}, user_id, config), (True, "")
+        )
+        self.assertEqual(
+            verify_subject({"sub": str(user_id).upper()}, user_id, config),
+            (False, "subject_mismatch"),
+        )
 
     def test_a_blank_email_falls_back_to_the_emails_list(self):
         """As login does. Otherwise a user who can sign in fails step-up."""

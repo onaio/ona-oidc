@@ -30,6 +30,7 @@ import logging
 import math
 import re
 import time
+import uuid
 from html import escape
 from typing import Any, Callable, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -625,7 +626,10 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     candidates = {
         _comparable(value, is_email) for value in _presented(claims, claim)
     } - {None}
-    wanted = _comparable(expected, is_email)
+    # A UUIDField gives a UUID object, which a token claim never is.
+    wanted = _comparable(
+        str(expected) if isinstance(expected, uuid.UUID) else expected, is_email
+    )
 
     # Fail closed when either side is absent. A provider that omits the claim,
     # or a record with no value, must not count as a match.
