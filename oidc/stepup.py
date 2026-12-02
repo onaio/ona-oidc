@@ -578,8 +578,8 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     claim = config.get("SUBJECT_CLAIM")
     field = config.get("SUBJECT_FIELD")
     if claim and not field:
-        # Login reads the ``emails`` list into the email field.
-        field = "email" if claim == "emails" else mapping.get(claim, claim)
+        # Login reads an unmapped ``emails`` list into the email field.
+        field = mapping.get(claim, "email" if claim == "emails" else claim)
     if not claim:
         field = field or "email"
         mapped = [c for c, f in mapping.items() if f == field]

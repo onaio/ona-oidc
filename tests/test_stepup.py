@@ -1220,6 +1220,15 @@ class TestSubjectBinding(TestCase):
 
         self.assertEqual(binding, ("emails", "email"))
 
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"emails": "work_email"}}
+    )
+    def test_a_mapped_emails_claim_binds_its_mapped_field(self):
+        """Login reads the list into ``work_email`` here, not into email."""
+        binding = subject_binding({"SUBJECT_CLAIM": "emails"})
+
+        self.assertEqual(binding, ("emails", "work_email"))
+
     def test_a_claim_alone_is_paired_with_its_mapped_field(self):
         """MAP_CLAIM_TO_MODEL gives the field for the claim."""
         binding = subject_binding({"SUBJECT_CLAIM": "preferred_username"})
