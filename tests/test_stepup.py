@@ -78,11 +78,6 @@ class TestBuildStepUpUrl(TestCase):
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
-            "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": "https://[kc.example/auth"}
-        }
-    )
-    @override_settings(
-        OPENID_CONNECT_AUTH_SERVERS={
             "kc": {k: v for k, v in KEYCLOAK.items() if k != "TOKEN_ENDPOINT"}
         }
     )
@@ -95,6 +90,11 @@ class TestBuildStepUpUrl(TestCase):
 
         store.assert_not_called()
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": "https://[kc.example/auth"}
+        }
+    )
     def test_an_endpoint_that_cannot_be_parsed_stores_no_state(self):
         """The flow fails before the state is stored, and the error report
         does not show the PKCE verifier, the state or the nonce."""
