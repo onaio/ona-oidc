@@ -16,6 +16,8 @@ A step-up is an authorization code request with S256 PKCE, `state` and
 `nonce`. It uses the auth server's `SCOPE` and the step-up `REDIRECT_URI`. It
 also sends these parameters:
 
+- `response_mode=query`. It replaces a `response_mode` in the configured
+  `AUTHORIZATION_ENDPOINT`, because the callback takes a GET request.
 - `max_age`, from `STEP_UP["MAX_AGE"]`. The default `0` asks the provider to
   authenticate the user again.
 - `claims`, which asks for `auth_time` as an essential ID token claim. Some
