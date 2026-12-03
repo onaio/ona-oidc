@@ -228,6 +228,13 @@ def _redirect_uri_problem(block, server):
     return None
 
 
+def _authorization_endpoint_problem(server):
+    """The popup would resolve a relative URL against the application."""
+    if is_http_url(server.get("AUTHORIZATION_ENDPOINT")):
+        return None
+    return "AUTHORIZATION_ENDPOINT must be an absolute http or https URL"
+
+
 def _token_endpoint_problem(server):
     """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is."""
     if is_http_url(server.get("TOKEN_ENDPOINT")):
@@ -276,6 +283,7 @@ def _step_up_problems(block, server) -> list:
         return ["STEP_UP must be a dict"]
     problems = [
         _redirect_uri_problem(block, server),
+        _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
         _text_problem(block, "CLAIM"),
         _text_problem(block, "SUBJECT_CLAIM", optional=True),

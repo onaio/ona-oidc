@@ -151,9 +151,8 @@ def build_step_up_url(
     because the provider returns to a URL, not to the control the user clicked.
 
     :raises ValueError: when the server is not configured or has no
-        ``STEP_UP`` block, has no authorization endpoint, an
-        authorization endpoint that cannot be parsed, no absolute http or
-        https token endpoint, no step-up ``REDIRECT_URI`` or no valid
+        ``STEP_UP`` block, has no absolute http or https authorization or
+        token endpoint, no step-up ``REDIRECT_URI`` or no valid
         ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
@@ -163,8 +162,11 @@ def build_step_up_url(
     if not config:
         raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
     client = OpenIDClient(auth_server)
-    if not client.authorization_endpoint:
-        raise ValueError(f"auth server {auth_server!r} has no AUTHORIZATION_ENDPOINT")
+    # The popup would resolve a relative URL against the application.
+    if not is_http_url(client.authorization_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https AUTHORIZATION_ENDPOINT"
+        )
     # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
     if not is_http_url(client.token_endpoint):
         raise ValueError(
@@ -183,8 +185,6 @@ def build_step_up_url(
     challenge = client.generate_pkce_code_challenge(verifier)
     state = new_token()
     nonce = new_token()
-    # Built before the state is stored, so that an endpoint that cannot be
-    # parsed leaves no state behind.
     url = _authorization_url(
         client, config, satisfied_by, redirect_uri, state, nonce, challenge
     )
@@ -216,10 +216,7 @@ def _authorization_url(
     nonce: str,
     challenge: str,
 ) -> str:
-    """The provider's authorization URL for one step-up flow.
-
-    :raises ValueError: when the authorization endpoint cannot be parsed.
-    """
+    """The provider's authorization URL for one step-up flow."""
     params = {
         "client_id": client.client_id,
         "response_type": "code",
