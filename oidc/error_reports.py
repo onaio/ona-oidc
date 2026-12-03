@@ -1,0 +1,130 @@
+"""Error reports that hide the credentials a callback receives.
+
+A provider that returns with GET puts the authorization code and the state in
+the query. Django's report shows that query in the request URL, the GET
+parameters, ``QUERY_STRING`` and every request object in the traceback.
+"""
+
+from urllib.parse import parse_qsl, urlencode
+
+from django.http import HttpRequest
+from django.utils.datastructures import MultiValueDict
+from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
+
+from rest_framework.request import Request
+
+#: Query parameters whose values a report replaces.
+CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
+
+_SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
+# How deep a filter looks into plain dicts, lists and tuples for a request.
+_CONTAINER_DEPTH = 3
+_QUERY_META_KEYS = frozenset({"QUERY_STRING"})
+# Servers that copy the raw request line into the environ.
+_URI_META_KEYS = frozenset({"REQUEST_URI", "RAW_URI"})
+
+
+def redact_query(query: str) -> str:
+    """``query`` with the values of :data:`CALLBACK_PARAMETERS` replaced."""
+    pairs = parse_qsl(query, keep_blank_values=True)
+    if not any(name in CALLBACK_PARAMETERS for name, _ in pairs):
+        return query
+    return urlencode(
+        [
+            (name, _SUBSTITUTE if name in CALLBACK_PARAMETERS else value)
+            for name, value in pairs
+        ],
+        safe="*",
+    )
+
+
+def redact_uri(uri: str) -> str:
+    """``uri`` with its query passed through :func:`redact_query`."""
+    path, separator, query = uri.partition("?")
+    return f"{path}{separator}{redact_query(query)}" if separator else uri
+
+
+def redact_parameters(parameters: MultiValueDict) -> MultiValueDict:
+    """A copy of ``parameters`` with :data:`CALLBACK_PARAMETERS` replaced."""
+    if not any(name in parameters for name in CALLBACK_PARAMETERS):
+        return parameters
+    redacted = parameters.copy()
+    for name in CALLBACK_PARAMETERS & set(parameters):
+        redacted.setlist(name, [_SUBSTITUTE])
+    return redacted
+
+
+def _redact_meta_value(key, value):
+    if not isinstance(value, str):
+        return value
+    if key in _QUERY_META_KEYS:
+        return redact_query(value)
+    if key in _URI_META_KEYS:
+        return redact_uri(value)
+    return value
+
+
+class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
+    """Hides callback credentials in ``META`` and in traceback variables.
+
+    Set it as ``DEFAULT_EXCEPTION_REPORTER_FILTER``, together with
+    :class:`CallbackExceptionReporter`.
+    """
+
+    def get_safe_request_meta(self, request):
+        meta = super().get_safe_request_meta(request)
+        if not self.is_active(request):
+            return meta
+        return {key: _redact_meta_value(key, value) for key, value in meta.items()}
+
+    def get_post_parameters(self, request):
+        parameters = super().get_post_parameters(request)
+        if not self.is_active(request) or not isinstance(parameters, MultiValueDict):
+            return parameters
+        return redact_parameters(parameters)
+
+    def cleanse_special_types(self, request, value):
+        return self._cleanse(request, value, depth=0)
+
+    def _cleanse(self, request, value, depth):
+        if isinstance(value, Request):
+            # Its repr shows the full query, and it is not an HttpRequest.
+            value = value._request
+        value = super().cleanse_special_types(request, value)
+        if not self.is_active(request):
+            return value
+        if isinstance(value, HttpRequest):
+            path = redact_uri(value.get_full_path())
+            return f"<{type(value).__name__}: {value.method} {path!r}>"
+        if isinstance(value, MultiValueDict):
+            return redact_parameters(value)
+        if depth < _CONTAINER_DEPTH and type(value) in (dict, list, tuple):
+            # A local can hold the request in a container, as the context dict
+            # of DRF's exception handler does.
+            if isinstance(value, dict):
+                return {
+                    key: self._cleanse(request, item, depth + 1)
+                    for key, item in value.items()
+                }
+            return type(value)(
+                self._cleanse(request, item, depth + 1) for item in value
+            )
+        return value
+
+
+class CallbackExceptionReporter(ExceptionReporter):
+    """Hides callback credentials in the request URL and GET parameters.
+
+    Set it as ``DEFAULT_EXCEPTION_REPORTER``, together with
+    :class:`CallbackExceptionReporterFilter`.
+    """
+
+    def get_traceback_data(self):
+        data = super().get_traceback_data()
+        if self.request is None or not self.filter.is_active(self.request):
+            return data
+        return {
+            **data,
+            "request_GET_items": redact_parameters(self.request.GET).items(),
+            "request_insecure_uri": redact_uri(data["request_insecure_uri"]),
+        }

@@ -1,14 +1,9 @@
 """Where an identity provider returns after a step-up.
 
-Separate from the login callback on purpose: that one establishes identity and
-cycles the session key. A step-up is performed by someone already signed in,
-so reusing it would disturb a live session as a side effect of proving a
-factor.
-
-A mixin rather than a ready-made viewset, because the protocol is shared but
-the outcome is not: one application mints a scoped grant, another sets a flag
-or writes an audit record. The library takes the flow as far as "this token
-is fresh, strong enough, and describes this user" and hands over there.
+A mixin rather than a ready-made viewset, because applications act on a proven
+factor differently. One mints a scoped grant, another sets a flag or writes an
+audit record. The mixin checks that the token is fresh, strong enough and
+describes the signed-in user, then hands the claims to the application.
 """
 
 import logging
@@ -16,16 +11,20 @@ from typing import Any, Optional, Tuple
 
 from django.conf import settings
 from django.http import HttpResponse
+from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import (
     find_step_up_auth_server,
     redeem_step_up,
     render_step_up_popup,
     step_up_config,
+    step_up_state_auth_server,
     subject_binding,
     verify_assurance,
+    verify_email_verified,
     verify_subject,
 )
+from oidc.utils import CacheWriteFailed
 
 logger = logging.getLogger(__name__)
 
@@ -33,21 +32,30 @@ logger = logging.getLogger(__name__)
 class StepUpCallbackMixin:
     """Redeem, verify, and hand the verified claims to the application.
 
-    Implement :meth:`on_step_up_verified`; optionally override
-    :meth:`expected_subject` when the value identifying the caller is not read
-    straight off ``request.user``.
+    Implement :meth:`verify_step_up_context` to bind the stored context to the
+    session that started the flow. Without it, every callback refuses with
+    ``state_unbound``. Implement :meth:`on_step_up_verified` to act on
+    success. Override :meth:`expected_subject` if the value that identifies
+    the caller is not on ``request.user``.
     """
 
-    #: Origin the popup posts its result to. Read from settings so a
-    #: deployment cannot accidentally leave it open; never defaults to "*".
+    #: The origin the popup posts its result to. When it is unset, the setting
+    #: that ``step_up_popup_origin_setting`` names is read. Neither has a
+    #: default, and only an http or https origin is accepted, so a deployment
+    #: cannot leave it open with "*".
+    step_up_popup_origin = None
     step_up_popup_origin_setting = "STEP_UP_POPUP_ORIGIN"
 
     def verify_step_up_context(self, request, context: dict) -> Optional[str]:
-        """Check whatever the application put in the state. Reason, or None.
+        """Check what the application put in the state.
 
-        Runs after the code exchange but before the token's claims are
-        checked, so a state belonging to someone else is reported as such
-        rather than as a subject mismatch.
+        Returns None to accept, or a refusal reason. Any other value, such
+        as ``False``, refuses with ``state_unbound``.
+
+        Runs before the state is used up and before the code exchange. A
+        refusal leaves the flow open for the session that started it, and a
+        state belonging to someone else is reported as such rather than as a
+        subject mismatch.
 
         The default refuses. An unbound state lets one user finish a flow,
         and act on its context, that another user started. Override this to
@@ -58,7 +66,15 @@ class StepUpCallbackMixin:
         return "state_unbound"
 
     def on_step_up_verified(self, request, claims: dict, context: dict) -> Any:
-        """What a proven factor entitles the caller to. Application-defined."""
+        """What a proven factor entitles the caller to. Application-defined.
+
+        :meth:`step_up_popup_response` sends a string result to the opener as
+        ``grant``. It sends any other result as ``verified`` alone.
+
+        Raise :class:`oidc.utils.CacheWriteFailed` when the result cannot be
+        stored, as :func:`oidc.stepup_grants.issue_grant` does. The callback
+        then refuses with ``storage_failed``.
+        """
         raise NotImplementedError
 
     def expected_subject(self, request, claims: dict, config: dict) -> Any:
@@ -73,32 +89,41 @@ class StepUpCallbackMixin:
     def step_up_auth_server(self) -> str:
         return find_step_up_auth_server() or ""
 
+    @sensitive_variables()
     def complete_step_up(
         self, request, code: str, state: str, auth_server: Optional[str] = None
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
         returns."""
-        auth_server = auth_server or self.step_up_auth_server()
+        auth_server = (
+            auth_server
+            or step_up_state_auth_server(state)
+            or self.step_up_auth_server()
+        )
         if not auth_server:
             logger.warning("step-up: no auth server carries a STEP_UP block")
             return None, "step_up_unavailable"
 
-        claims, context, reason = redeem_step_up(auth_server, code, state)
+        claims, context, reason = redeem_step_up(
+            auth_server,
+            code,
+            state,
+            check_context=lambda stored: self.verify_step_up_context(request, stored),
+        )
         if claims is None:
             return None, reason
 
-        reason = self.verify_step_up_context(request, context)
-        if reason:
+        config = step_up_config(auth_server)
+        expected = self.expected_subject(request, claims, config)
+
+        # Check the subject before the assurance level. Only the token says who
+        # finished the flow, and without this check a sign-in as somebody else
+        # would count for the caller.
+        satisfied, reason = verify_subject(claims, expected, config)
+        if not satisfied:
             return None, reason
 
-        config = step_up_config(auth_server)
-
-        # Who, before how strongly. Only the token says who finished the flow,
-        # and signing in as somebody else would otherwise be credited to the
-        # caller.
-        satisfied, reason = verify_subject(
-            claims, self.expected_subject(request, claims, config), config
-        )
+        satisfied, reason = verify_email_verified(auth_server, claims, expected, config)
         if not satisfied:
             return None, reason
 
@@ -106,19 +131,37 @@ class StepUpCallbackMixin:
         if not satisfied:
             return None, reason
 
-        return self.on_step_up_verified(request, claims, context), None
+        try:
+            return self.on_step_up_verified(request, claims, context), None
+        except CacheWriteFailed:
+            logger.error("step-up: the cache did not store the result")
+            return None, "storage_failed"
 
-    def step_up_popup_response(self, result, reason: Optional[str] = None):
+    def step_up_popup_response(
+        self, result, reason: Optional[str] = None, request=None
+    ):
         """A page handing the result back to the window that opened it.
+
+        ``request`` supplies the Content-Security-Policy nonce. It defaults
+        to ``self.request``, for a class-based view.
 
         Sent with ``Cross-Origin-Opener-Policy: unsafe-none``. Django's default
         ``same-origin`` cuts the popup off from an opener that does not send
         the same policy, and ``window.opener`` is then null.
+
+        This header cannot restore a connection that the opening page cut.
+        The page that opens the popup must also send a compatible policy, for
+        example ``same-origin-allow-popups`` when the provider sends
+        ``unsafe-none``. With Django's default ``same-origin`` on that page,
+        the popup can lose its opener when it goes to the provider, and the
+        result does not arrive.
         """
-        origin = getattr(self, "step_up_popup_origin", None) or getattr(
-            settings, self.step_up_popup_origin_setting, ""
-        )
-        request = getattr(self, "request", None)
+        origin = self.step_up_popup_origin
+        source = "step_up_popup_origin"
+        if not origin:
+            origin = getattr(settings, self.step_up_popup_origin_setting, "")
+            source = self.step_up_popup_origin_setting
+        request = request or getattr(self, "request", None)
         html = render_step_up_popup(
             origin,
             grant=result,
@@ -127,15 +170,18 @@ class StepUpCallbackMixin:
         )
         if not html:
             logger.error(
-                "step-up: %s is unset; cannot return the result to the opener",
-                self.step_up_popup_origin_setting,
+                "step-up: %s is not a usable http or https origin; cannot return the "
+                "result to the opener",
+                source,
             )
-            return HttpResponse(
+            response = HttpResponse(
                 "<!doctype html><title>Verification</title>"
                 "<p>This server is not configured to complete verification.</p>",
                 content_type="text/html",
                 status=500,
             )
+            response["Cache-Control"] = "no-store"
+            return response
         response = HttpResponse(html, content_type="text/html")
         response["Cross-Origin-Opener-Policy"] = "unsafe-none"
         response["Cache-Control"] = "no-store"

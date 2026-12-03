@@ -2,30 +2,70 @@
 Tests for the OpenID Client
 """
 
+import copy
 import json
+import os
+import threading
+import time
+from contextlib import ExitStack
+from datetime import timedelta
+from itertools import permutations
+from urllib.parse import parse_qs, urlparse
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.template import TemplateDoesNotExist
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.utils import timezone
+from django.views.debug import SafeExceptionReporterFilter
 
 import jwt
+import requests
 from mock import MagicMock, patch
 from rest_framework.test import APIRequestFactory
 
-from oidc.client import OpenIDClient, TokenVerificationFailed, state_cache_key
+from oidc.client import (
+    ID_TOKEN_LEEWAY_SECONDS,
+    REDIRECT_AFTER_AUTH,
+    NoJSONWebKeyFound,
+    NonceVerificationFailed,
+    OpenIDClient,
+    TokenVerificationFailed,
+    state_cache_key,
+)
 from oidc.viewsets import (
     DEFAULT_USERNAME_HELP_TEXT,
     DEFAULT_USERNAME_PATTERN,
+    LOGIN_CONTINUATION_FIELD,
     USERNAME_FORM_MARKER_FIELD,
     USERNAME_FORM_MARKER_VALUE,
     BaseOpenIDConnectViewset,
     UserModelOpenIDConnectViewset,
 )
+from tests.error_reports import escaped_frames, reported_locals
 
 User = get_user_model()
+
+ID_TOKEN = "sadsdaio3209lkasdlkas0d.sdojdsiad.iosdadia"
+
+
+def stash_login_continuation(
+    decoded_id_token: dict, auth_server="default", state=None
+) -> str:
+    """Stash a verified ID token the way a username-form render does."""
+    viewset = UserModelOpenIDConnectViewset()
+    return viewset._stash_login_continuation(
+        APIRequestFactory().post("/"),
+        OpenIDClient(auth_server),
+        ID_TOKEN,
+        decoded_id_token,
+        viewset.map_claims_to_model_field(decoded_id_token),
+        state,
+    )
+
 
 OPENID_CONNECT_AUTH_SERVERS = {
     "default": {
@@ -39,6 +79,9 @@ OPENID_CONNECT_AUTH_SERVERS = {
         "RESPONSE_TYPE": "code",
         "RESPONSE_MODE": "form_post",
         "USE_NONCES": False,
+        # These tests predate browser binding and drive the callback
+        # directly; binding has its own test class below.
+        "ENFORCE_BROWSER_BINDING": False,
     },
     "pkce": {
         "AUTHORIZATION_ENDPOINT": "https://example.com/oauth2/v2.0/authorize",
@@ -55,6 +98,18 @@ OPENID_CONNECT_AUTH_SERVERS = {
         "PKCE_CODE_CHALLENGE_METHOD": "S256",
         "PKCE_CODE_CHALLENGE_TIMEOUT": 600,
         "PKCE_CODE_VERIFIER_LENGTH": 128,
+        "ENFORCE_BROWSER_BINDING": False,
+    },
+}
+TENANT_AUTH_SERVERS = {
+    **OPENID_CONNECT_AUTH_SERVERS,
+    "tenant": {
+        **OPENID_CONNECT_AUTH_SERVERS["default"],
+        "SSO_COOKIE_DOMAIN": ".tenant.example.org",
+    },
+    "hostonly": {
+        **OPENID_CONNECT_AUTH_SERVERS["default"],
+        "SSO_COOKIE_DOMAIN": None,
     },
 }
 OPENID_CONNECT_VIEWSET_CONFIG = {
@@ -120,83 +175,155 @@ class TestUserModelOpenIDConnectViewset(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
-    def test_username_form_resubmit_clears_state_cache(self):
-        """
-        On a successful re-submit of the username-entry form, the cache
-        entry that client.login() wrote against the OIDC `state` value
-        must be deleted by _clear_login_states. The form carries the
-        original `state` back as a hidden input, the short-circuit
-        threads it into server_response, and cleanup runs as on the
-        non-form-render path. Without this, the entry leaks until cache
-        TTL on every missing-username flow.
-        """
-        # Prime the cache the way client.login() actually writes it
-        # (namespaced via state_cache_key).
-        state = "known-state-value"
-        cache.set(state_cache_key(state), "known-code-verifier")
+    def test_username_form_logs_the_missing_field(self):
+        """Rendering the username form logs which claim was missing"""
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
-        with patch(
-            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
-        ) as mock_decode:
-            mock_decode.return_value = {
-                "name": "Cache User",
-                "preferred_username": "cacheuser@example.com",
-                "given_name": "cache",
-                "family_name": "User",
-                "email": "cacheuser@example.com",
-            }
-            request = self.factory.post(
-                "/",
-                data={
-                    "id_token": "sadsdaio3209lkasdlkas0d.sdojdsiad.iosdadia",
-                    "username": "cache_chosen",
-                    "state": state,
-                    USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
-                },
+        with (
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                return_value={"given_name": "bob", "email": "bob@example.com"},
+            ),
+            self.assertLogs("oidc.viewsets", level="INFO") as logs,
+        ):
+            response = view(
+                self.factory.post("/", data={"id_token": ID_TOKEN}),
+                auth_server="default",
             )
-            response = view(request, auth_server="default")
-            self.assertEqual(response.status_code, 302)
-            self.assertIsNone(cache.get(state_cache_key(state)))
+
+        self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+        self.assertIn("Rendering the username form: missing username", logs.output[-1])
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_username_form_json_resubmit_uses_the_chosen_username(self):
+        """A JSON re-submit of the username form creates the user with the
+        posted username. It used to render the form again."""
+        claims = {"given_name": "ivan", "family_name": "User", "email": "i@example.com"}
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+
+        def resubmit(username):
+            data = {
+                LOGIN_CONTINUATION_FIELD: stash_login_continuation(claims),
+                "username": username,
+                USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+            }
+            request = self.factory.post("/", data=data, format="json")
+            return view(request, auth_server="default")
+
+        # A username that is not a string is ignored, so the form comes back.
+        response = resubmit(["ivan_list"])
+        self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+
+        response = resubmit("ivan_chosen")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(User.objects.filter(username="ivan_chosen").exists())
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_userinfo_timeout_returns_retry_error(self):
+        """A userinfo request that times out gets the 401 retry page, not a
+        500, and the log names the reason"""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with (
+            patch(
+                "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code",
+                return_value={"id_token": ID_TOKEN, "access_token": "at"},
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                return_value={"given_name": "erin", "family_name": "User"},
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.validate_access_token",
+                return_value=True,
+            ),
+            patch(
+                "oidc.client.requests.get", side_effect=requests.Timeout("timed out")
+            ) as mock_get,
+            self.assertLogs("oidc.viewsets", level="WARNING") as logs,
+        ):
+            response = view(
+                self.factory.post("/", data={"code": "SplxlOBeZQQYbYS6WxSbIA"}),
+                auth_server="default",
+            )
+
+        mock_get.assert_called_once()
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.template_name, "oidc/oidc_unrecoverable_error.html")
+        self.assertIn("Userinfo request failed: Timeout", logs.output[0])
 
     @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
-    def test_form_resubmit_attacker_state_does_not_touch_unrelated_cache_entries(self):
+    def test_username_form_resubmit_uses_the_stashed_state(self):
         """
-        Security boundary: an attacker holding a valid id_token can drive
-        the form re-submit short-circuit with an arbitrary `state` value
-        in the body. _clear_login_states must only delete entries inside
-        the OIDC `oidc:state:` keyspace, never raw keys that other apps
-        (Django sessions, rate-limit counters, feature flags, etc.) own.
-        Pins the state-cache-key namespace as the security boundary.
+        The re-submit takes ``state`` from the continuation, not the form
+        body, so it stays bound to the login that rendered the form.
+        """
+        stashed_state, posted_state = "stashed-state", "posted-state"
+        cache.set(state_cache_key(stashed_state), "stashed-code-verifier")
+        cache.set(state_cache_key(posted_state), "posted-code-verifier")
+        continuation = stash_login_continuation(
+            {
+                "given_name": "ivan",
+                "family_name": "User",
+                "email": "ivan@example.com",
+            },
+            state=stashed_state,
+        )
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        response = view(
+            self.factory.post(
+                "/",
+                data={
+                    LOGIN_CONTINUATION_FIELD: continuation,
+                    "username": "ivan_chosen",
+                    "state": posted_state,
+                    USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                },
+            ),
+            auth_server="default",
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(cache.get(state_cache_key(stashed_state)))
+        self.assertEqual(
+            cache.get(state_cache_key(posted_state)), "posted-code-verifier"
+        )
+
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    def test_attacker_state_does_not_touch_unrelated_cache_entries(self):
+        """
+        A form_post response carries a caller-chosen ``state``.
+        _clear_login_states must only delete keys in the ``oidc:state:``
+        namespace, never raw keys that other apps own.
         """
         cache.set("unrelated-app-key", "important-data")
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         with patch(
-            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
-        ) as mock_decode:
-            mock_decode.return_value = {
-                "name": "Attacker User",
-                "preferred_username": "attacker@example.com",
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+            return_value={
                 "given_name": "att",
                 "family_name": "Acker",
                 "email": "attacker@example.com",
-            }
-            request = self.factory.post(
-                "/",
-                data={
-                    "id_token": "sadsdaio3209lkasdlkas0d.sdojdsiad.iosdadia",
-                    "username": "att_chosen",
-                    # Attacker chooses the cache key they want deleted.
-                    "state": "unrelated-app-key",
-                    USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
-                },
+                "preferred_username": "att_chosen",
+            },
+        ):
+            response = view(
+                self.factory.post(
+                    "/", data={"id_token": ID_TOKEN, "state": "unrelated-app-key"}
+                ),
+                auth_server="default",
             )
-            response = view(request, auth_server="default")
-            self.assertEqual(response.status_code, 302)
-            # The unrelated entry is untouched. Only the namespaced
-            # equivalent (oidc:state:unrelated-app-key) — which doesn't
-            # exist — would have been deleted.
-            self.assertEqual(cache.get("unrelated-app-key"), "important-data")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(cache.get("unrelated-app-key"), "important-data")
 
     @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
     def test_form_post_mode_post_with_id_token_no_marker_uses_request_data(self):
@@ -244,24 +371,15 @@ class TestUserModelOpenIDConnectViewset(TestCase):
     @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
     def test_username_form_resubmit_does_not_re_exchange_code(self):
         """
-        When the user-data-entry form re-POSTs to the callback URL, the
-        original OIDC `?code=...` is still on the URL because the form's
-        action="" preserves the query string. The viewset must NOT try to
-        re-exchange that one-shot code (which would 400 from the IdP as
-        invalid_code) — it should use the id_token already in the form
-        body. The form sends a `from_username_form=1` marker that gates
-        this short-circuit.
+        The username form re-POSTs with the original ``?code=`` still on
+        the URL, because its ``action=""`` keeps the query string. The
+        re-submit must not exchange that spent code again, which the IdP
+        rejects as invalid_code. It continues from the ID token stashed
+        when the form was rendered. The ``from_username_form=1`` marker
+        gates this path.
         """
-        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
-        with (
-            patch(
-                "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code"
-            ) as mock_exchange,
-            patch(
-                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
-            ) as mock_decode,
-        ):
-            mock_decode.return_value = {
+        continuation = stash_login_continuation(
+            {
                 "email_verified": False,
                 "name": "Bob User",
                 "preferred_username": "bob@example.com",
@@ -269,10 +387,15 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 "family_name": "User",
                 "email": "bob@example.com",
             }
+        )
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code"
+        ) as mock_exchange:
             request = self.factory.post(
                 "/?code=stale-already-consumed-code&state=stale-state",
                 data={
-                    "id_token": "sadsdaio3209lkasdlkas0d.sdojdsiad.iosdadia",
+                    LOGIN_CONTINUATION_FIELD: continuation,
                     "username": "bob_chosen",
                     USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
                 },
@@ -281,6 +404,414 @@ class TestUserModelOpenIDConnectViewset(TestCase):
             self.assertEqual(response.status_code, 302)
             mock_exchange.assert_not_called()
             self.assertTrue(User.objects.filter(username="bob_chosen").exists())
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_username_form_continuation_is_single_use(self):
+        """
+        The username form carries a single-use continuation, never the
+        raw ID token. The re-submit continues from the stashed claims
+        without verifying the token again (its nonce is already spent),
+        and replaying the same form body is refused.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_decode:
+            mock_decode.return_value = {
+                "family_name": "User",
+                "given_name": "carol",
+                "email": "carol@example.com",
+            }
+            response = view(
+                self.factory.post("/", data={"id_token": ID_TOKEN}),
+                auth_server="default",
+            )
+            self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+            self.assertNotIn("id_token", response.data)
+            continuation = response.data[LOGIN_CONTINUATION_FIELD]
+            self.assertTrue(continuation)
+
+            resubmit = {
+                LOGIN_CONTINUATION_FIELD: continuation,
+                "username": "carol_chosen",
+                USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+            }
+            response = view(
+                self.factory.post("/", data=resubmit), auth_server="default"
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertTrue(User.objects.filter(username="carol_chosen").exists())
+            mock_decode.assert_called_once_with(ID_TOKEN)
+
+            User.objects.filter(username="carol_chosen").delete()
+            response = view(
+                self.factory.post("/", data=resubmit), auth_server="default"
+            )
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(
+                response.template_name, "oidc/oidc_unrecoverable_error.html"
+            )
+            self.assertFalse(User.objects.filter(username="carol_chosen").exists())
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_username_form_resubmit_reuses_userinfo_claims(self):
+        """
+        An IdP that gives the email only through userinfo can finish the
+        username form. The re-submit has no access token, so it reuses the
+        claims fetched with the first request's access token.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with (
+            patch(
+                "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code",
+                return_value={"id_token": ID_TOKEN, "access_token": "at"},
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                return_value={"given_name": "dave", "family_name": "User"},
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.validate_access_token",
+                side_effect=lambda _decoded, _id_token, access_token: (
+                    access_token == "at"
+                ),
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.retrieve_user_info",
+                return_value={
+                    "email": "dave@example.com",
+                    "given_name": "dave",
+                    "family_name": "User",
+                },
+            ) as mock_userinfo,
+        ):
+            response = view(
+                self.factory.post("/", data={"code": "SplxlOBeZQQYbYS6WxSbIA"}),
+                auth_server="default",
+            )
+            self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+            mock_userinfo.assert_called_once_with("at")
+
+            response = view(
+                self.factory.post(
+                    "/",
+                    data={
+                        LOGIN_CONTINUATION_FIELD: response.data[
+                            LOGIN_CONTINUATION_FIELD
+                        ],
+                        "username": "dave_chosen",
+                        USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                    },
+                ),
+                auth_server="default",
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            User.objects.get(username="dave_chosen").email, "dave@example.com"
+        )
+        mock_userinfo.assert_called_once_with("at")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+    )
+    def test_username_form_continuation_is_bound_to_its_provider(self):
+        """A continuation stashed for one provider is refused by another"""
+        continuation = stash_login_continuation(
+            {
+                "given_name": "erin",
+                "family_name": "User",
+                "email": "erin@example.com",
+            },
+            auth_server="pkce",
+        )
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        request = self.factory.post(
+            "/",
+            data={
+                LOGIN_CONTINUATION_FIELD: continuation,
+                "username": "erin_chosen",
+                USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+            },
+        )
+        response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 401)
+        self.assertFalse(User.objects.filter(username="erin_chosen").exists())
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_username_form_resubmit_keeps_next(self):
+        """The post-auth redirect from ``next`` survives the username form."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+            return_value={
+                "given_name": "heidi",
+                "family_name": "User",
+                "email": "heidi@example.com",
+                REDIRECT_AFTER_AUTH: "https://app.example.com/next",
+            },
+        ):
+            response = view(
+                self.factory.post("/", data={"id_token": ID_TOKEN}),
+                auth_server="default",
+            )
+            self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+
+            response = view(
+                self.factory.post(
+                    "/",
+                    data={
+                        LOGIN_CONTINUATION_FIELD: response.data[
+                            LOGIN_CONTINUATION_FIELD
+                        ],
+                        "username": "heidi_chosen",
+                        USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                    },
+                ),
+                auth_server="default",
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, "https://app.example.com/next")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            **OPENID_CONNECT_AUTH_SERVERS,
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "RESPONSE_MODE": "query",
+            },
+        }
+    )
+    def test_username_form_without_continuation_is_refused(self):
+        """
+        A username form that posts no continuation, such as a template
+        override that still posts id_token, gets the retry error. It neither
+        verifies the posted token nor re-exchanges the code on the URL.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with (
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+            ) as mock_decode,
+            patch(
+                "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as mock_exchange,
+            self.assertLogs("oidc.viewsets", level="WARNING") as logs,
+        ):
+            response = view(
+                self.factory.post(
+                    "/?code=stale-already-consumed-code",
+                    data={
+                        "id_token": ID_TOKEN,
+                        "username": "mallory_chosen",
+                        USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                    },
+                ),
+                auth_server="default",
+            )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.template_name, "oidc/oidc_unrecoverable_error.html")
+        mock_decode.assert_not_called()
+        mock_exchange.assert_not_called()
+        self.assertIn(LOGIN_CONTINUATION_FIELD, logs.output[0])
+        self.assertFalse(User.objects.filter(username="mallory_chosen").exists())
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_failed_userinfo_does_not_render_username_form(self):
+        """
+        A userinfo response that is not JSON, or not a JSON object, gets the
+        retry error. A username form could never finish: its re-submit has no
+        access token to fetch the claims again.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        for userinfo in (
+            {"side_effect": ValueError("Expecting value: line 1 column 1")},
+            {"return_value": "abc"},
+            {"return_value": None},
+        ):
+            with (
+                self.subTest(**{k: repr(v) for k, v in userinfo.items()}),
+                patch(
+                    "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code",
+                    return_value={"id_token": ID_TOKEN, "access_token": "at"},
+                ),
+                patch(
+                    "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                    return_value={"given_name": "erin", "family_name": "User"},
+                ),
+                patch(
+                    "oidc.viewsets.OpenIDClient.validate_access_token",
+                    return_value=True,
+                ),
+                patch(
+                    "oidc.viewsets.OpenIDClient.retrieve_user_info", **userinfo
+                ) as mock_userinfo,
+            ):
+                response = view(
+                    self.factory.post("/", data={"code": "SplxlOBeZQQYbYS6WxSbIA"}),
+                    auth_server="default",
+                )
+
+                mock_userinfo.assert_called_once_with("at")
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(
+                    response.template_name, "oidc/oidc_unrecoverable_error.html"
+                )
+                self.assertNotIn(LOGIN_CONTINUATION_FIELD, response.data)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "USE_EMAIL_USERNAME": False,
+        }
+    )
+    def test_username_form_rerenders_issue_fresh_continuations(self):
+        """
+        An invalid username and a taken username each re-render the
+        form with a new continuation, and the last one completes login.
+        """
+        User.objects.create(username="taken_name", email="other@example.com")
+        continuation = stash_login_continuation(
+            {
+                "given_name": "heidi",
+                "family_name": "User",
+                "email": "heidi@example.com",
+            }
+        )
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+
+        def submit(key, username):
+            return view(
+                self.factory.post(
+                    "/",
+                    data={
+                        LOGIN_CONTINUATION_FIELD: key,
+                        "username": username,
+                        USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                    },
+                ),
+                auth_server="default",
+            )
+
+        seen = {continuation}
+        for username, status_code in (("ab", 400), ("taken_name", 200)):
+            response = submit(continuation, username)
+            self.assertEqual(response.status_code, status_code)
+            self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+            self.assertNotIn("id_token", response.data)
+            continuation = response.data[LOGIN_CONTINUATION_FIELD]
+            self.assertNotIn(continuation, seen)
+            seen.add(continuation)
+
+        response = submit(continuation, "heidi_chosen")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(User.objects.filter(username="heidi_chosen").exists())
+
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    def test_username_form_continuation_does_not_outlive_id_token(self):
+        """
+        A continuation lasts as long as its ID token would still verify,
+        including the clock-skew leeway.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        for name, exp, status_code in (
+            ("ivan", time.time() - ID_TOKEN_LEEWAY_SECONDS - 10, 401),
+            ("ines", str(int(time.time() - ID_TOKEN_LEEWAY_SECONDS - 10)), 401),
+            ("iris", time.time() - 10, 302),
+            ("ivy", time.time() + 60, 302),
+        ):
+            continuation = stash_login_continuation(
+                {
+                    "given_name": name,
+                    "family_name": "User",
+                    "email": f"{name}@example.com",
+                    "exp": exp,
+                }
+            )
+            request = self.factory.post(
+                "/",
+                data={
+                    LOGIN_CONTINUATION_FIELD: continuation,
+                    "username": f"{name}_chosen",
+                    USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                },
+            )
+            response = view(request, auth_server="default")
+            self.assertEqual(response.status_code, status_code)
+            self.assertEqual(
+                User.objects.filter(username=f"{name}_chosen").exists(),
+                status_code == 302,
+            )
+
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    def test_malformed_continuation_is_refused_without_cache_lookup(self):
+        """
+        A malformed or non-string continuation key gets a 401 without a cache
+        read. Some cache backends raise on keys with spaces or over 250
+        characters.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        for key in ("has spaces", "x" * 300, 7):
+            with patch.object(cache, "get") as mock_get:
+                request = self.factory.post(
+                    "/",
+                    data={
+                        LOGIN_CONTINUATION_FIELD: key,
+                        "username": "judy_chosen",
+                        USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                    },
+                    format="json",
+                )
+                response = view(request, auth_server="default")
+            self.assertEqual(response.status_code, 401)
+            mock_get.assert_not_called()
+
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    def test_continuation_consumed_by_concurrent_request_is_refused(self):
+        """Only the request whose delete removes the continuation uses it"""
+        continuation = stash_login_continuation(
+            {
+                "given_name": "kim",
+                "family_name": "User",
+                "email": "kim@example.com",
+            }
+        )
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        request = self.factory.post(
+            "/",
+            data={
+                LOGIN_CONTINUATION_FIELD: continuation,
+                "username": "kim_chosen",
+                USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+            },
+        )
+        with patch.object(cache, "delete", return_value=False):
+            response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 401)
+        self.assertFalse(User.objects.filter(username="kim_chosen").exists())
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -394,11 +925,15 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         rendered = render_to_string(
             "oidc/oidc_user_data_entry.html",
             {
-                "id_token": "tok",
+                LOGIN_CONTINUATION_FIELD: "continuation-key",
                 "username_pattern": "^test$",
                 "username_help_text": "test help",
             },
         )
+        self.assertIn(
+            f'name="{LOGIN_CONTINUATION_FIELD}" value="continuation-key"', rendered
+        )
+        self.assertNotIn('name="id_token"', rendered)
         self.assertIn(f'name="{USERNAME_FORM_MARKER_FIELD}"', rendered)
         self.assertIn(f'value="{USERNAME_FORM_MARKER_VALUE}"', rendered)
 
@@ -661,6 +1196,72 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 response.data.get("error"), "Missing required fields: first_name"
             )
 
+    def _assert_unrecoverable_auth_401(self, response):
+        """Assert the generic 401 page that asks the user to sign in again."""
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.template_name, "oidc/oidc_unrecoverable_error.html")
+        self.assertEqual(
+            response.data.get("error"),
+            "Unable to validate authentication request; "
+            "Kindly retry authentication process.",
+        )
+        self.assertEqual(
+            response.data.get("error_title"),
+            "Authentication request verification failed",
+        )
+
+    def test_unrecoverable_error_on_access_token_verification_failed(self):
+        """A failed access-token check is logged and shows the generic 401 page."""
+        reason = "Failed to validate access token: test reason"
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with (
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                return_value={"sub": "user-1"},
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.tokens_to_user_info",
+                side_effect=TokenVerificationFailed(reason),
+            ),
+            self.assertLogs("oidc.viewsets", level="WARNING") as logs,
+        ):
+            request = self.factory.post("/", data={"id_token": "hdr.payload.sig"})
+            response = view(request, auth_server="default")
+
+        self._assert_unrecoverable_auth_401(response)
+        self.assertNotIn(reason, str(response.data))
+        self.assertIn(reason, logs.output[0])
+
+    def test_unrecoverable_error_on_non_ascii_access_token(self):
+        """A non-ASCII access token gets the 401 page. The log names the
+        reason, and neither the log nor the response holds the token."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with (
+            patch(
+                "oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code",
+                return_value={
+                    "id_token": "hdr.payload.sig",
+                    "access_token": "t\u00f6ken",
+                },
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                return_value={"sub": "user-1", "at_hash": "abc"},
+            ),
+            patch.object(
+                jwt, "get_unverified_header", return_value={"alg": "RS256"}
+            ) as mock_header,
+            self.assertLogs("oidc.viewsets", level="WARNING") as logs,
+        ):
+            request = self.factory.post("/", data={"code": "SplxlOBeZQQYbYS6WxSbIA"})
+            response = view(request, auth_server="default")
+
+        mock_header.assert_called_once_with("hdr.payload.sig")
+        self._assert_unrecoverable_auth_401(response)
+        self.assertIn("cannot compute at_hash", logs.output[0])
+        self.assertNotIn("t\u00f6ken", "\n".join(logs.output))
+        self.assertNotIn("t\u00f6ken", str(response.data))
+
     def test_create_non_existing_user(self):
         """
         Test that a new user is created if the username is present and
@@ -721,6 +1322,25 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 "Missing required fields",
                 response.rendered_content.decode("utf-8"),
             )
+
+    def test_created_user_has_unusable_password(self):
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_func:
+            mock_func.return_value = {
+                "given_name": "sso",
+                "family_name": "only",
+                "email": "sso@only.com",
+                "preferred_username": "ssoonly",
+            }
+            self.assertFalse(User.objects.filter(username="ssoonly").exists())
+            request = self.factory.post("/", data={"id_token": "a.b.c"})
+            response = view(request, auth_server="default")
+
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username="ssoonly")
+        self.assertFalse(user.has_usable_password())
 
     def test_validates_data(self):
         """
@@ -913,6 +1533,150 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         self.assertEqual(response.url, "http://localhost:3000")
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch("oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code")
+    def test_auth_code_flow_token_failure_hides_exception_detail(
+        self, mock_retrieve_tokens_using_auth_code
+    ):
+        """A failed code exchange shows a fixed message, never the exception text"""
+        secret = "s3cr3t-value"
+        mock_retrieve_tokens_using_auth_code.side_effect = TokenVerificationFailed(
+            f"https://example.com/oauth2/v2.0/token?client_secret={secret}"
+        )
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        request = self.factory.post("/", data={"code": "SplxlOBeZQQYbYS6WxSbIA"})
+        response = view(request, auth_server="default")
+
+        mock_retrieve_tokens_using_auth_code.assert_called_once()
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.template_name, "oidc/oidc_unrecoverable_error.html")
+        self.assertEqual(
+            response.data["error"],
+            "Unable to retrieve ID Token. Kindly retry authentication process.",
+        )
+        self.assertNotIn(secret, str(response.data))
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    def test_callback_post_parameters_hidden_from_error_reports(self):
+        """Django error reports mask every POSTed value, credentials included"""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        data = {
+            "code": "c0de-value",
+            "id_token": "t0ken-value",
+            "access_token": "acc3ss-value",
+            "state": "st4te",
+        }
+        request = self.factory.post("/", data=data)
+
+        response = view(request, auth_server="default")
+
+        # A malformed id_token fails before any request to the provider's JWKS.
+        self.assertEqual(response.status_code, 401)
+        reporter_filter = SafeExceptionReporterFilter()
+        reported = reporter_filter.get_post_parameters(request)
+        self.assertEqual(request.POST["code"], "c0de-value")
+        for name in data:
+            self.assertEqual(reported[name], reporter_filter.cleansed_substitute)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "CLIENT_SECRET": "s3cr3t-login-value",
+                "REQUEST_MODE": "form-post",
+            }
+        }
+    )
+    def test_client_setup_locals_hidden_from_error_reports(self):
+        """A misconfigured client fails login without its secret in error reports"""
+        secret = "s3cr3t-login-value"
+        view = UserModelOpenIDConnectViewset.as_view({"get": "login"})
+
+        frames = escaped_frames(
+            lambda: view(self.factory.get("/"), auth_server="default"),
+            ImproperlyConfigured,
+            "_get_client",
+        )
+
+        self.assertIn(secret, str(frames[0].f_locals["auth_config"]))
+        self.assertIn("auth_config", reported_locals(frames[0]))
+        for frame in frames:
+            self.assertNotIn(secret, str(reported_locals(frame)))
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "JWT_SECRET_KEY": "s3cr3t-jwt-value",
+            "SSO_COOKIE_SAMESITE": "None",
+            "SSO_COOKIE_SECURE": False,
+        }
+    )
+    def test_viewset_setup_locals_hidden_from_error_reports(self):
+        """A misconfigured viewset fails without its JWT secret in error reports"""
+        secret = "s3cr3t-jwt-value"
+
+        frames = escaped_frames(
+            UserModelOpenIDConnectViewset, ImproperlyConfigured, "__init__"
+        )
+
+        self.assertEqual(frames[0].f_locals["config"]["JWT_SECRET_KEY"], secret)
+        self.assertIn("config", reported_locals(frames[0]))
+        for frame in frames:
+            self.assertNotIn(secret, str(reported_locals(frame)))
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch("oidc.viewsets.OpenIDClient.verify_and_decode_id_token")
+    @patch("oidc.viewsets.OpenIDClient.retrieve_tokens_using_auth_code")
+    def test_callback_locals_hidden_from_error_reports(
+        self, mock_retrieve_tokens_using_auth_code, mock_verify
+    ):
+        """An error the callback doesn't catch shows no tokens in error reports"""
+        tokens = {
+            "access_token": "acc3ss-value",
+            "refresh_token": "r3fresh-value",
+            "id_token": "id-t0ken-value",
+        }
+        mock_retrieve_tokens_using_auth_code.return_value = tokens
+        mock_verify.side_effect = RuntimeError("unexpected")
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        request = self.factory.post("/", data={"code": "c0de-value"})
+
+        frames = escaped_frames(
+            lambda: view(request, auth_server="default"), RuntimeError, "callback"
+        )
+
+        # The tokens are local variables of _callback_response, which
+        # the callback action calls.
+        (body,) = [f for f in frames if f.f_code.co_name == "_callback_response"]
+        self.assertIn(tokens["access_token"], str(body.f_locals["user_tokens"]))
+        self.assertIn("user_tokens", reported_locals(body))
+        for frame in frames:
+            for value in tokens.values():
+                self.assertNotIn(value, str(reported_locals(frame)))
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    @patch("oidc.viewsets.OpenIDClient.verify_and_decode_id_token")
+    def test_invalid_id_token_renders_error_page_not_500(self, mock_verify):
+        """Any token-validation failure shows the error page, logged, not a crash."""
+        failures = {
+            "expired": jwt.exceptions.ExpiredSignatureError("expired"),
+            "missing claim": jwt.exceptions.MissingRequiredClaimError("exp"),
+            "wrong issuer": jwt.exceptions.InvalidIssuerError("bad iss"),
+            "disallowed algorithm": jwt.exceptions.InvalidAlgorithmError("alg"),
+        }
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        for name, failure in failures.items():
+            with self.subTest(name):
+                mock_verify.side_effect = failure
+                request = self.factory.post("/", data={"id_token": "stale"})
+                with self.assertLogs("oidc.viewsets", level="WARNING"):
+                    response = view(request, auth_server="default")
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(
+                    response.template_name, "oidc/oidc_unrecoverable_error.html"
+                )
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
     def test_base_open_id_connect_viewset(self):
         viewset_class = BaseOpenIDConnectViewset
@@ -987,6 +1751,66 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("kc_idp_hint=onadata", response.url)
         self.assertNotIn("next=", response.url)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+    )
+    @patch("oidc.viewsets.OpenIDClient.logout")
+    def test_logout_locals_hidden_from_error_reports(self, mock_client_logout):
+        """An error during logout shows no stashed id_token in error reports"""
+        id_token = "ey.st4shed.jwt"
+        mock_client_logout.side_effect = RuntimeError("unexpected")
+        view = BaseOpenIDConnectViewset.as_view({"get": "logout"})
+        request = self.factory.get("/")
+        request.session = {"oidc_id_token": id_token}
+
+        frames = escaped_frames(
+            lambda: view(request, auth_server="default"), RuntimeError, "logout"
+        )
+
+        self.assertEqual(frames[0].f_locals["id_token_hint"], id_token)
+        self.assertIn("id_token_hint", reported_locals(frames[0]))
+        for frame in frames:
+            self.assertNotIn(id_token, str(reported_locals(frame)))
+
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    def test_username_form_render_hides_continuation_from_error_reports(self):
+        """
+        A username form that fails to render, after the view has returned,
+        shows no login continuation key in error reports
+        """
+        continuation = "c0ntinuation-key"
+        viewset = UserModelOpenIDConnectViewset()
+        response = viewset._username_form_response(
+            {LOGIN_CONTINUATION_FIELD: continuation}
+        )
+        response.accepted_renderer = next(
+            renderer()
+            for renderer in viewset.renderer_classes
+            if renderer.format == "html"
+        )
+        response.accepted_media_type = "text/html"
+        response.renderer_context = {
+            "request": self.factory.get("/"),
+            "response": response,
+            "view": viewset,
+        }
+        # The form extends base.html, which only the host project supplies.
+        engine = settings.TEMPLATES[0]
+        without_base = {
+            **engine,
+            "DIRS": [d for d in engine["DIRS"] if not d.endswith("tests/templates")],
+        }
+
+        with override_settings(TEMPLATES=[without_base]):
+            frames = escaped_frames(
+                response.render, TemplateDoesNotExist, "rendered_content"
+            )
+
+        self.assertTrue(any(continuation in str(f.f_locals) for f in frames))
+        for frame in frames:
+            self.assertNotIn(continuation, str(reported_locals(frame)))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
@@ -1241,6 +2065,34 @@ class TestUserModelOpenIDConnectViewset(TestCase):
             self.assertEqual(user.username, "johne")
             self.assertEqual(user.email, "johne@example.com")
             self.assertEqual(user.is_active, False)
+
+    def test_user_defaults_not_shared_between_users(self):
+        ona_defaults = {"is_active": True}
+        config = {
+            **copy.deepcopy(OPENID_CONNECT_VIEWSET_CONFIG),
+            "USER_DEFAULTS": {"^.*@ona.io$": ona_defaults},
+        }
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        data = {"id_token": "a.b.c"}
+        with (
+            override_settings(OPENID_CONNECT_VIEWSET_CONFIG=config),
+            patch("oidc.viewsets.OpenIDClient.verify_and_decode_id_token") as mock_func,
+        ):
+            mock_func.return_value = {
+                "given_name": "anna",
+                "family_name": "first",
+                "sub": "anna@ona.io",
+            }
+            response = view(self.factory.post("/", data=data), auth_server="default")
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(User.objects.get(username="anna").last_name, "first")
+
+            mock_func.return_value = {"given_name": "ben", "sub": "ben@ona.io"}
+            response = view(self.factory.post("/", data=data), auth_server="default")
+            self.assertEqual(response.status_code, 302)
+
+        self.assertEqual(User.objects.get(username="ben").last_name, "")
+        self.assertEqual(ona_defaults, {"is_active": True})
 
     @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
     def test_direct_access_to_callback_fails(self):
@@ -1528,6 +2380,36 @@ class TestUserModelOpenIDConnectViewset(TestCase):
             ),
         )
 
+    def test_nonce_and_key_failures_show_a_fixed_message(self):
+        """A nonce or signing-key failure shows a fixed message and logs the
+        reason."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        for error in (
+            NonceVerificationFailed("Failed to verify returned nonce value"),
+            NoJSONWebKeyFound("Failed to retrieve key ID described in Token"),
+        ):
+            with (
+                self.subTest(error=type(error).__name__),
+                patch(
+                    "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                    side_effect=error,
+                ),
+                self.assertLogs("oidc.viewsets", level="WARNING") as logs,
+            ):
+                response = view(
+                    self.factory.post("/", data={"id_token": ID_TOKEN}),
+                    auth_server="default",
+                )
+
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(
+                    response.data["error"],
+                    "Unable to validate authentication request; "
+                    "Kindly retry authentication process.",
+                )
+                self.assertNotIn(str(error), str(response.data))
+                self.assertIn(str(error), logs.output[0])
+
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
         SESSION_COOKIE_SECURE=True,
@@ -1626,7 +2508,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         )
         self.assertIsNone(cache.get(state_cache_key(state)))
 
-    def _callback_cookie(self, mock_verify, mock_encode):
+    def _callback_cookie(self, mock_verify, mock_encode, auth_server="default"):
         mock_verify.return_value = {
             "given_name": "john",
             "family_name": "doe",
@@ -1636,7 +2518,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         mock_encode.return_value = "jwt.token.here"
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         request = self.factory.post("/", data={"id_token": "test.token.here"})
-        response = view(request, auth_server="default")
+        response = view(request, auth_server=auth_server)
         self.assertEqual(response.status_code, 302)
         return response.cookies.get("SSO")
 
@@ -1774,6 +2656,54 @@ class TestUserModelOpenIDConnectViewset(TestCase):
 
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=TENANT_AUTH_SERVERS,
+    )
+    @patch.object(jwt, "encode")
+    @patch.object(OpenIDClient, "verify_and_decode_id_token")
+    def test_cookie_domain_per_provider(self, mock_verify, mock_encode):
+        """A provider's SSO_COOKIE_DOMAIN overrides the global one."""
+        default_cookie = self._callback_cookie(mock_verify, mock_encode)
+        tenant_cookie = self._callback_cookie(
+            mock_verify, mock_encode, auth_server="tenant"
+        )
+        self.assertEqual(default_cookie["domain"], ".example.com")
+        self.assertEqual(tenant_cookie["domain"], ".tenant.example.org")
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=TENANT_AUTH_SERVERS,
+    )
+    def test_logout_deletes_cookie_on_provider_domain(self):
+        """Logout deletes the SSO cookie on the provider's own domain."""
+        view = UserModelOpenIDConnectViewset.as_view({"get": "logout"})
+        response = view(self.factory.get("/"), auth_server="tenant")
+        cookie = response.cookies.get("SSO")
+        self.assertIsNotNone(cookie)
+        self.assertEqual(cookie["domain"], ".tenant.example.org")
+        self.assertEqual(cookie["max-age"], 0)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=TENANT_AUTH_SERVERS,
+    )
+    @patch.object(jwt, "encode")
+    @patch.object(OpenIDClient, "verify_and_decode_id_token")
+    def test_provider_cookie_domain_none_is_host_only(self, mock_verify, mock_encode):
+        """A provider SSO_COOKIE_DOMAIN of None gives a host-only cookie."""
+        login_cookie = self._callback_cookie(
+            mock_verify, mock_encode, auth_server="hostonly"
+        )
+        logout_view = UserModelOpenIDConnectViewset.as_view({"get": "logout"})
+        logout_response = logout_view(self.factory.get("/"), auth_server="hostonly")
+        logout_cookie = logout_response.cookies.get("SSO")
+        self.assertEqual(login_cookie.value, "jwt.token.here")
+        self.assertEqual(login_cookie["domain"], "")
+        self.assertIsNotNone(logout_cookie)
+        self.assertEqual(logout_cookie["max-age"], 0)
+        self.assertEqual(logout_cookie["domain"], "")
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
         CSRF_COOKIE_DOMAIN=".example.com",
         CSRF_COOKIE_PATH="/admin",
@@ -1895,6 +2825,7 @@ class TestPerProviderTargetUrlAfterAuth(TestCase):
                 "RESPONSE_MODE": "form_post",
                 "USE_NONCES": False,
                 "USE_EMAIL_USERNAME": True,
+                "ENFORCE_BROWSER_BINDING": False,
                 "TARGET_URL_AFTER_AUTH": "https://primary.example.com/landing",
             },
         },
@@ -1932,6 +2863,7 @@ class TestPerProviderTargetUrlAfterAuth(TestCase):
                 "RESPONSE_MODE": "form_post",
                 "USE_NONCES": False,
                 "USE_EMAIL_USERNAME": True,
+                "ENFORCE_BROWSER_BINDING": False,
                 "TARGET_URL_AFTER_AUTH": "https://primary.example.com/landing",
             },
         },
@@ -1970,6 +2902,7 @@ class TestPerProviderTargetUrlAfterAuth(TestCase):
                 "RESPONSE_MODE": "form_post",
                 "USE_NONCES": False,
                 "USE_EMAIL_USERNAME": True,
+                "ENFORCE_BROWSER_BINDING": False,
             },
         },
         OPENID_CONNECT_VIEWSET_CONFIG={
@@ -2006,6 +2939,7 @@ class TestPerProviderTargetUrlAfterAuth(TestCase):
                 "RESPONSE_MODE": "form_post",
                 "USE_NONCES": False,
                 "USE_EMAIL_USERNAME": True,
+                "ENFORCE_BROWSER_BINDING": False,
                 "TARGET_URL_AFTER_AUTH": "https://primary.example.com/landing",
             },
             "secondary": {
@@ -2020,6 +2954,7 @@ class TestPerProviderTargetUrlAfterAuth(TestCase):
                 "RESPONSE_MODE": "form_post",
                 "USE_NONCES": False,
                 "USE_EMAIL_USERNAME": True,
+                "ENFORCE_BROWSER_BINDING": False,
                 "TARGET_URL_AFTER_AUTH": "https://secondary.example.com",
             },
         },
@@ -2067,6 +3002,9 @@ class TestSessionAction(TestCase):
         )
 
     def _sso_token(self, value, claim="email", **claims):
+        # Tokens must carry exp to be accepted at all; exp-less tokens
+        # have their own rejection test in tests.test_utils.
+        claims.setdefault("exp", timezone.now() + timedelta(minutes=5))
         return jwt.encode({claim: value, **claims}, "abc", algorithm="HS256")
 
     def _get_session(self, sso=None):
@@ -2186,7 +3124,7 @@ class TestSessionAction(TestCase):
         )
         sso = response.cookies.get("SSO").value
         payload = jwt.decode(sso, "abc", algorithms=["HS256"])
-        self.assertEqual(payload, {"username": "jdoe"})
+        self.assertEqual(payload["username"], "jdoe")
 
         session_response = self._get_session(sso)
         self.assertEqual(session_response.status_code, 200)
@@ -2205,3 +3143,1006 @@ class TestSessionAction(TestCase):
         )
         self.assertEqual(response.status_code, 401)
         self.assertFalse(response.has_header("WWW-Authenticate"))
+
+
+class TestSSOCookieJWTExpiry(TestCase):
+    """The SSO cookie's JWT must be a bounded credential, not a forever token."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.user = User.objects.create(
+            username="jdoe", email="jdoe@example.com", is_active=True
+        )
+
+    def _minted_payload(self):
+        request = self.factory.get("/")
+        response = BaseOpenIDConnectViewset().generate_successful_response(
+            request, self.user
+        )
+        return jwt.decode(
+            response.cookies.get("SSO").value, "abc", algorithms=["HS256"]
+        )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        }
+    )
+    def test_minted_sso_jwt_expires_after_cookie_max_age(self):
+        """The minted JWT carries iat/exp, expiring SSO_COOKIE_MAX_AGE later."""
+        payload = self._minted_payload()
+        self.assertEqual(payload["email"], "jdoe@example.com")
+        # OPENID_CONNECT_VIEWSET_CONFIG sets SSO_COOKIE_MAX_AGE to 30 days.
+        self.assertEqual(payload["exp"] - payload["iat"], 60 * 60 * 24 * 30)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **{
+                k: v
+                for k, v in OPENID_CONNECT_VIEWSET_CONFIG.items()
+                if k != "SSO_COOKIE_MAX_AGE"
+            },
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        }
+    )
+    def test_minted_sso_jwt_gets_default_expiry_without_cookie_max_age(self):
+        """A session cookie (no max age) still carries a bounded JWT: 7 days."""
+        payload = self._minted_payload()
+        self.assertEqual(payload["exp"] - payload["iat"], 60 * 60 * 24 * 7)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        }
+    )
+    def test_minting_without_jwt_secret_raises_improperly_configured(self):
+        """USE_SSO_COOKIE without JWT_SECRET_KEY is a config error, not a crash."""
+        request = self.factory.get("/")
+        with self.assertRaises(ImproperlyConfigured):
+            BaseOpenIDConnectViewset().generate_successful_response(
+                request, self.user
+            )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            "JWT_SECRET_KEY": "abc",
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        }
+    )
+    def test_minting_defaults_to_hs256_when_algorithm_unset(self):
+        """A config with a secret but no JWT_ALGORITHM mints with HS256."""
+        payload = self._minted_payload()
+        self.assertEqual(payload["email"], "jdoe@example.com")
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            "USE_AUTH_BACKEND": True,
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        }
+    )
+    def test_missing_jwt_secret_is_rejected_before_login(self):
+        """The config error must fire before a session is established.
+
+        The factory request has no session, so login() would raise an
+        unrelated error if it ran first; seeing ImproperlyConfigured
+        proves the config check comes before login().
+        """
+        request = self.factory.get("/")
+        with self.assertRaises(ImproperlyConfigured):
+            BaseOpenIDConnectViewset().generate_successful_response(
+                request, self.user
+            )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "SSO_COOKIE_MAX_AGE": 0,
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        }
+    )
+    def test_explicit_zero_cookie_max_age_is_honoured(self):
+        """SSO_COOKIE_MAX_AGE=0 mints an already-expired JWT, not a 7-day one."""
+        request = self.factory.get("/")
+        response = BaseOpenIDConnectViewset().generate_successful_response(
+            request, self.user
+        )
+        payload = jwt.decode(
+            response.cookies.get("SSO").value,
+            "abc",
+            algorithms=["HS256"],
+            options={"verify_exp": False},
+        )
+        self.assertEqual(payload["exp"] - payload["iat"], 0)
+
+    @override_settings(
+        USE_TZ=False,
+        TIME_ZONE="Africa/Nairobi",
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "REDIRECT_AFTER_AUTH": "http://localhost:3000",
+        },
+    )
+    def test_minted_jwt_authenticates_under_use_tz_false_ahead_of_utc(self):
+        """A JWT minted with USE_TZ=False in a UTC+3 timezone authenticates.
+
+        JWT timestamps are UTC by definition. A local-time iat from a
+        UTC+3 clock sits three hours in the future, so PyJWT rejects the
+        freshly minted token as immature and SSO authentication breaks.
+
+        Django pins the process timezone to settings.TIME_ZONE when
+        settings first load, which override_settings does not redo, so
+        the naive clock is moved to Nairobi for the duration by hand.
+        """
+        original_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Africa/Nairobi"
+        time.tzset()
+        try:
+            request = self.factory.get("/")
+            response = BaseOpenIDConnectViewset().generate_successful_response(
+                request, self.user
+            )
+            session_request = self.factory.get("/oidc/default/session")
+            session_request.COOKIES["SSO"] = response.cookies.get("SSO").value
+            session_response = BaseOpenIDConnectViewset.as_view(
+                {"get": "session"}
+            )(session_request, auth_server="default")
+            self.assertEqual(session_response.status_code, 200)
+            self.assertEqual(session_response.data, {"username": "jdoe"})
+        finally:
+            if original_tz is None:
+                del os.environ["TZ"]
+            else:
+                os.environ["TZ"] = original_tz
+            time.tzset()
+
+
+# The browser-visible name prefix of the browser identifier cookies.
+# Deliberately a literal, not an import, so renaming the cookies the
+# deployed browsers already hold fails a test.
+BINDING_COOKIE_PREFIX = "oidc_login_browser_"
+
+# Built without ENFORCE_BROWSER_BINDING so these tests exercise the
+# default, which is enforcement ON.
+BINDING_AUTH_SERVERS = {
+    "default": {
+        k: v
+        for k, v in OPENID_CONNECT_AUTH_SERVERS["default"].items()
+        if k != "ENFORCE_BROWSER_BINDING"
+    }
+}
+
+
+@override_settings(
+    OPENID_CONNECT_AUTH_SERVERS=BINDING_AUTH_SERVERS,
+    OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+)
+class LoginBrowserBindingTestCase(TestCase):
+    """Authorization responses must come back to the browser that
+    started the login (login CSRF defense, RFC 9700 4.4)."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        cache.clear()
+
+    def test_callback_without_binding_cookie_is_rejected(self):
+        """A callback in a browser that never started a login is rejected.
+
+        The response's state must match the signed cookie login() set,
+        before any cache entry is consulted or any token is verified.
+        """
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_verify:
+            request = self.factory.post(
+                "/", data={"id_token": "a.b.c", "state": "attacker-state"}
+            )
+            response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 401)
+        mock_verify.assert_not_called()
+
+    def test_login_sets_binding_cookie_that_its_callback_satisfies(self):
+        """The login redirect sets a cookie its own callback accepts.
+
+        The state in the login redirect URL plus the cookie login() set
+        are exactly what the callback requires, end to end.
+        """
+        jar = {}
+        state, login_response = self._start_login_response(jar)
+        self.assertEqual(login_response.status_code, 302)
+
+        binding_cookies = self._binding_cookies(login_response)
+        self.assertEqual(len(binding_cookies), 1)
+        self.assertTrue(next(iter(binding_cookies.values()))["httponly"])
+        self._store_cookies(jar, login_response)
+
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_verify:
+            mock_verify.return_value = {
+                "given_name": "anna",
+                "family_name": "doe",
+                "email": "anna@example.com",
+                "preferred_username": "anna",
+            }
+            request = self.factory.post(
+                "/", data={"id_token": "a.b.c", "state": state}
+            )
+            request.COOKIES.update(self._cross_site_post_cookies(jar))
+            response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 302)
+        mock_verify.assert_called_once()
+
+    def test_login_sets_one_session_identifier_cookie_per_mode(self):
+        """The first start sets an HttpOnly session cookie named for its mode."""
+        _, response = self._start_login_response({})
+
+        cookies = self._binding_cookies(response)
+        self.assertEqual(list(cookies), ["oidc_login_browser_form_post"])
+        cookie = cookies["oidc_login_browser_form_post"]
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual(cookie["path"], "/")
+        # A session cookie lasts as long as the browser session, so it
+        # never expires under a pending login.
+        self.assertEqual(cookie["max-age"], "")
+        self.assertEqual(cookie["expires"], "")
+
+    def _jar_with_identifier(self):
+        """A jar whose browser has started, and finished, one login."""
+        jar = {}
+        state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        self._callback_with_cookies(state, self._cross_site_post_cookies(jar))
+        return jar
+
+    def _assert_state_spent(self, state, jar):
+        """``state`` no longer passes the binding check in this browser."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_verify:
+            request = self.factory.post(
+                "/", data={"id_token": "a.b.c", "state": state}
+            )
+            request.COOKIES.update({n: m.value for n, m in jar.items()})
+            response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 401)
+        mock_verify.assert_not_called()
+
+    def _login_response(self, jar, auth_server="default"):
+        """GET the login action sending ``jar``'s cookies."""
+        login_view = UserModelOpenIDConnectViewset.as_view({"get": "login"})
+        request = self.factory.get("/")
+        request.COOKIES.update(
+            {name: morsel.value for name, morsel in jar.items()}
+        )
+        return login_view(request, auth_server=auth_server)
+
+    def test_later_starts_reuse_the_identifier_without_rewriting_it(self):
+        """Once the browser carries its identifier, starts set no cookie."""
+        jar = {}
+        _, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+
+        _, response = self._start_login_response(jar)
+
+        self.assertEqual(self._binding_cookies(response), {})
+
+    @staticmethod
+    def _binding_cookies(response):
+        """The binding cookie morsels a response sets, by cookie name."""
+        return {
+            name: morsel
+            for name, morsel in response.cookies.items()
+            if name.startswith(BINDING_COOKIE_PREFIX) and morsel["max-age"] != 0
+        }
+
+    @staticmethod
+    def _store_cookies(jar, response):
+        """Apply a response's Set-Cookie headers to a simulated browser jar."""
+        for name, morsel in response.cookies.items():
+            if morsel["max-age"] == 0:
+                # delete_cookie sends Max-Age=0; a browser drops the cookie.
+                jar.pop(name, None)
+            else:
+                jar[name] = morsel
+
+    @staticmethod
+    def _cross_site_post_cookies(jar):
+        """The subset of ``jar`` a browser sends on a cross-site POST.
+
+        Browsers withhold SameSite=Lax (and Strict) cookies from
+        cross-site POSTs, which is how a form_post IdP delivers the
+        authorization response.
+        """
+        return {
+            name: morsel.value
+            for name, morsel in jar.items()
+            if morsel["samesite"] == "None"
+        }
+
+    def _callback_with_cookies(self, state, cookies, auth_server="default"):
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_verify:
+            mock_verify.return_value = {
+                "given_name": "anna",
+                "family_name": "doe",
+                "email": "anna@example.com",
+                "preferred_username": "anna",
+            }
+            request = self.factory.post(
+                "/", data={"id_token": "a.b.c", "state": state}
+            )
+            request.COOKIES.update(cookies)
+            return view(request, auth_server=auth_server)
+
+    def _start_login_response(self, jar, auth_server="default"):
+        """GET the login action sending ``jar``'s cookies; return (state, response)."""
+        response = self._login_response(jar, auth_server)
+        state = parse_qs(urlparse(response.url).query)["state"][0]
+        return state, response
+
+    def test_overlapping_login_starts_can_both_complete(self):
+        """Two logins started before either response lands can both finish.
+
+        The browser already carries its identifier. Both requests go
+        out with the same jar, so neither start sees the other's
+        response, and the browser then stores both responses. Neither
+        callback may be rejected.
+        """
+        jar = self._jar_with_identifier()
+        first_state, first_response = self._start_login_response(jar)
+        second_state, second_response = self._start_login_response(jar)
+        self._store_cookies(jar, first_response)
+        self._store_cookies(jar, second_response)
+        for state in (first_state, second_state):
+            with self.subTest(state=state):
+                response = self._callback_with_cookies(
+                    state, self._cross_site_post_cookies(jar)
+                )
+                self.assertEqual(response.status_code, 302)
+
+    def test_racing_first_starts_lose_one_login_and_a_retry_recovers(self):
+        """Without an identifier yet, racing starts complete only the last.
+
+        Both requests carry identical cookies, so each mints its own
+        identifier and the later Set-Cookie wins. This is the agreed
+        limit. The other login fails once, and a retry completes,
+        because it now carries the identifier.
+        """
+        jar = {}
+        first_state, first_response = self._start_login_response(jar)
+        second_state, second_response = self._start_login_response(jar)
+        self._store_cookies(jar, first_response)
+        self._store_cookies(jar, second_response)
+
+        response = self._callback_with_cookies(
+            second_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+        response = self._callback_with_cookies(
+            first_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 401)
+        retry_state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        response = self._callback_with_cookies(
+            retry_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_query_login_start_keeps_form_post_login_completable(self):
+        """A query-mode login start does not break a form_post login in flight.
+
+        The form_post provider's callback is a cross-site POST, which
+        the browser only sends SameSite=None cookies on. A later login
+        start against a query-mode provider must not leave the first
+        login's binding in a cookie the browser withholds from that POST.
+        """
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                **BINDING_AUTH_SERVERS,
+                "queryidp": {
+                    **BINDING_AUTH_SERVERS["default"],
+                    "RESPONSE_MODE": "query",
+                },
+            }
+        ):
+            jar = {}
+            form_post_state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            _, response = self._start_login_response(jar, auth_server="queryidp")
+            self._store_cookies(jar, response)
+            response = self._callback_with_cookies(
+                form_post_state, self._cross_site_post_cookies(jar)
+            )
+            self.assertEqual(response.status_code, 302)
+
+    def test_repeated_login_starts_keep_a_bounded_cookie_jar(self):
+        """Abandoned login starts cannot grow the cookie jar.
+
+        Unchecked growth lets a hostile page drive the Cookie header
+        past browser and proxy limits, breaking the whole site for the
+        victim until the cookies expire. Every start reuses the one
+        identifier cookie, and starts past six pending are refused.
+        """
+        jar = {}
+        statuses = []
+        for _ in range(48):
+            response = self._login_response(jar)
+            statuses.append(response.status_code)
+            self._store_cookies(jar, response)
+        binding = [name for name in jar if name.startswith(BINDING_COOKIE_PREFIX)]
+        self.assertEqual(binding, ["oidc_login_browser_form_post"])
+        self.assertEqual(statuses, [302] * 6 + [429] * 42)
+
+    def test_burst_of_racing_login_starts_keeps_the_jar_bounded(self):
+        """Starts racing on one cookie jar leave a single binding cookie.
+
+        Every request goes out before any response lands, so no start
+        sees another's Set-Cookie. That is how a hostile page grows
+        the jar fastest. Each response sets the same cookie name, so
+        the browser keeps one, and the start whose response landed
+        last is completable.
+        """
+        initial_jar = {}
+        started = [self._start_login_response(initial_jar) for _ in range(48)]
+        jar = {}
+        for _, response in started:
+            self._store_cookies(jar, response)
+        binding = [name for name in jar if name.startswith(BINDING_COOKIE_PREFIX)]
+        self.assertEqual(binding, ["oidc_login_browser_form_post"])
+        response = self._callback_with_cookies(
+            started[-1][0], self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_racing_starts_on_a_partly_filled_jar_stay_completable(self):
+        """Other browsers' starts cannot make racing starts collide.
+
+        Browser A holds two pending logins. Other browsers then start
+        logins of their own, and A sends two more starts that race on
+        its unchanged jar. All four of A's logins stay independently
+        completable, since the browser remains below the
+        pending-attempt limit.
+        """
+        jar = {}
+        states = []
+        for _ in range(2):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            states.append(state)
+        for _ in range(4):
+            # Other browsers' responses never reach browser A's jar.
+            self._start_login_response({})
+        racing = [self._start_login_response(jar) for _ in range(2)]
+        for state, response in racing:
+            states.append(state)
+            self._store_cookies(jar, response)
+        for state in states:
+            with self.subTest(state=state):
+                response = self._callback_with_cookies(
+                    state, self._cross_site_post_cookies(jar)
+                )
+                self.assertEqual(response.status_code, 302)
+
+    def test_response_order_races_keep_every_login_completable(self):
+        """Out-of-order responses cannot break a pending login.
+
+        Two logins are pending. A and B start against the same jar; B's
+        response reaches the browser while A's is still outstanding,
+        and C starts against that updated jar. A's and C's responses
+        then arrive. All five logins must stay completable, since the
+        browser never exceeds the pending-attempt limit.
+        """
+        jar = {}
+        states = []
+        for _ in range(2):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            states.append(state)
+        state_a, response_a = self._start_login_response(jar)
+        state_b, response_b = self._start_login_response(jar)
+        self._store_cookies(jar, response_b)
+        state_c, response_c = self._start_login_response(jar)
+        self._store_cookies(jar, response_a)
+        self._store_cookies(jar, response_c)
+        states += [state_a, state_b, state_c]
+        for state in states:
+            with self.subTest(state=state):
+                response = self._callback_with_cookies(
+                    state, self._cross_site_post_cookies(jar)
+                )
+                self.assertEqual(response.status_code, 302)
+
+    def test_every_start_and_response_order_keeps_logins_completable(self):
+        """All five logins complete under every start and response order.
+
+        Two logins are pending and three more overlap. Each start
+        sends the jar as it then stands, and each response reaches
+        the jar at some later point. Another browser's whole login,
+        start to callback, runs at every point in between. The test
+        enumerates every valid order of those seven events, then
+        completes all five logins. A browser that never exceeds the
+        pending-attempt limit loses no login, whatever the event
+        order or the traffic from other browsers.
+        """
+        overlap = 3
+        events = (
+            [("start", i) for i in range(overlap)]
+            + [("apply", i) for i in range(overlap)]
+            + [("other", 0)]
+        )
+        for order in permutations(range(len(events))):
+            sequence = [events[i] for i in order]
+            if any(
+                sequence.index(("start", i)) > sequence.index(("apply", i))
+                for i in range(overlap)
+            ):
+                continue
+            with self.subTest(sequence=sequence):
+                cache.clear()
+                jar = {}
+                states = []
+                for _ in range(2):
+                    state, response = self._start_login_response(jar)
+                    self._store_cookies(jar, response)
+                    states.append(state)
+                started = {}
+                for kind, i in sequence:
+                    if kind == "start":
+                        started[i] = self._start_login_response(jar)
+                    elif kind == "apply":
+                        state, response = started[i]
+                        states.append(state)
+                        self._store_cookies(jar, response)
+                    else:
+                        other_jar = {}
+                        other_state, response = self._start_login_response(
+                            other_jar
+                        )
+                        self._store_cookies(other_jar, response)
+                        response = self._callback_with_cookies(
+                            other_state, self._cross_site_post_cookies(other_jar)
+                        )
+                        self.assertEqual(response.status_code, 302)
+                for state in states:
+                    response = self._callback_with_cookies(
+                        state, self._cross_site_post_cookies(jar)
+                    )
+                    self.assertEqual(response.status_code, 302)
+    def test_simultaneous_starts_on_one_jar_both_complete(self):
+        """Starts processed at the same moment by two workers both bind.
+
+        The browser holds four pending logins and sends two more starts
+        with the same jar; two threads serve them concurrently.
+        """
+        jar = {}
+        states = []
+        for _ in range(4):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            states.append(state)
+        barrier = threading.Barrier(2)
+        racing = []
+
+        def start():
+            barrier.wait()
+            racing.append(self._start_login_response(dict(jar)))
+
+        threads = [threading.Thread(target=start) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for state, response in racing:
+            self._store_cookies(jar, response)
+            states.append(state)
+
+        self.assertEqual(len(states), 6)
+        for state in states:
+            with self.subTest(state=state):
+                response = self._callback_with_cookies(
+                    state, self._cross_site_post_cookies(jar)
+                )
+                self.assertEqual(response.status_code, 302)
+
+    def test_response_held_back_for_minutes_keeps_every_login_completable(self):
+        """A start whose response is slow to land never loses its binding.
+
+        Two logins are pending. A and B start on the same jar; B's
+        response lands, A's is held back for over a minute, and C then
+        starts. All five logins stay completable.
+        """
+        jar = {}
+        states = []
+        for _ in range(2):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            states.append(state)
+        state_a, response_a = self._start_login_response(jar)
+        state_b, response_b = self._start_login_response(jar)
+        self._store_cookies(jar, response_b)
+        later = time.time() + 61
+        with patch("time.time", return_value=later):
+            state_c, response_c = self._start_login_response(jar)
+            self._store_cookies(jar, response_a)
+            self._store_cookies(jar, response_c)
+            for state in states + [state_a, state_b, state_c]:
+                with self.subTest(state=state):
+                    response = self._callback_with_cookies(
+                        state, self._cross_site_post_cookies(jar)
+                    )
+                    self.assertEqual(response.status_code, 302)
+
+    def test_start_past_six_pending_is_refused_and_keeps_the_six(self):
+        """The login endpoint refuses a seventh start, and all six complete."""
+        jar = {}
+        states = []
+        for _ in range(6):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            states.append(state)
+
+        response = self._login_response(jar)
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(self._binding_cookies(response), {})
+        for state in states:
+            with self.subTest(state=state):
+                response = self._callback_with_cookies(
+                    state, self._cross_site_post_cookies(jar)
+                )
+                self.assertEqual(response.status_code, 302)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {**BINDING_AUTH_SERVERS["default"], "USE_PKCE": True}
+        }
+    )
+    def test_refused_start_leaves_no_pkce_verifier_behind(self):
+        """A refused start drops the PKCE verifier login() cached."""
+        jar = {}
+        for _ in range(6):
+            _, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+        with patch("oidc.client.secrets.token_urlsafe", return_value="refused"):
+            response = self._login_response(jar)
+
+        self.assertEqual(response.status_code, 429)
+        self.assertIsNone(cache.get(state_cache_key("refused")))
+
+    def test_completed_login_ends_only_its_own_binding(self):
+        """Success ends the finished attempt's binding and no other.
+
+        The spent state cannot pass the binding check again, and a
+        still-pending attempt stays completable.
+        """
+        jar = {}
+        first_state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        second_state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+
+        response = self._callback_with_cookies(
+            first_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+        self._assert_state_spent(first_state, jar)
+
+        response = self._callback_with_cookies(
+            second_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_username_form_continuation_stays_bound_and_cleans_up(self):
+        """The username-form re-submit passes binding and ends the attempt.
+
+        A callback whose username is already taken renders the form
+        without ending the attempt. The same-origin re-POST carries
+        the form's continuation key and the binding cookie. It must
+        pass the binding check for the state stashed with the
+        continuation, and the success response ends the attempt's
+        binding.
+        """
+        User.objects.create(username="anna", email="anna@example.com")
+        claims = {
+            "given_name": "anna",
+            "family_name": "doe",
+            "email": "second.anna@example.com",
+            "preferred_username": "anna",
+        }
+        jar = {}
+        state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_verify:
+            mock_verify.return_value = claims
+            request = self.factory.post(
+                "/", data={"id_token": "a.b.c", "state": state}
+            )
+            request.COOKIES.update(self._cross_site_post_cookies(jar))
+            response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+        continuation = response.data[LOGIN_CONTINUATION_FIELD]
+
+        with patch(
+            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token"
+        ) as mock_verify:
+            mock_verify.return_value = claims
+            request = self.factory.post(
+                "/",
+                data={
+                    LOGIN_CONTINUATION_FIELD: continuation,
+                    "username": "annabelle",
+                    USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                },
+            )
+            # The re-POST is same-origin, so the browser sends every
+            # cookie in the jar regardless of SameSite.
+            request.COOKIES.update(
+                {name: morsel.value for name, morsel in jar.items()}
+            )
+            response = view(request, auth_server="default")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(User.objects.filter(username="annabelle").exists())
+        self._assert_state_spent(state, jar)
+
+    def _failing_callback(self, state, jar, data=None, **patches):
+        """POST a callback for ``state`` with ``patches`` on OpenIDClient."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        request = self.factory.post(
+            "/", data={"state": state, **(data or {"id_token": "a.b.c"})}
+        )
+        request.COOKIES.update(self._cross_site_post_cookies(jar))
+        with ExitStack() as stack:
+            for name, kwargs in patches.items():
+                stack.enter_context(
+                    patch(f"oidc.viewsets.OpenIDClient.{name}", **kwargs)
+                )
+            return view(request, auth_server="default")
+
+    def test_every_terminal_failure_ends_its_binding(self):
+        """A failed sign-in stops counting as pending.
+
+        Otherwise six failed attempts take all six of the browser's
+        places, and the login endpoint refuses every later start until
+        they expire.
+        """
+        unverified = {
+            "email": "anna@example.com",
+            "email_verified": False,
+            "preferred_username": "anna",
+        }
+        scenarios = {
+            "unverified email": (
+                {"CHECK_EMAIL_VERIFIED": True},
+                None,
+                {"verify_and_decode_id_token": {"return_value": unverified}},
+            ),
+            "invalid ID token": (
+                {},
+                None,
+                {
+                    "verify_and_decode_id_token": {
+                        "side_effect": jwt.InvalidTokenError("bad")
+                    }
+                },
+            ),
+            "code exchange fails": (
+                {},
+                {"code": "the-code"},
+                {
+                    "retrieve_tokens_using_auth_code": {
+                        "side_effect": TokenVerificationFailed("no")
+                    }
+                },
+            ),
+        }
+        for name, (config, data, patches) in scenarios.items():
+            with self.subTest(name), override_settings(
+                OPENID_CONNECT_AUTH_SERVERS={
+                    "default": {**BINDING_AUTH_SERVERS["default"], **config}
+                }
+            ):
+                cache.clear()
+                jar = {}
+                state, response = self._start_login_response(jar)
+                self._store_cookies(jar, response)
+
+                response = self._failing_callback(state, jar, data, **patches)
+
+                self.assertGreaterEqual(response.status_code, 400)
+                self._assert_state_spent(state, jar)
+
+    def test_unexpected_error_ends_its_binding(self):
+        """A callback that raises still ends the attempt's binding."""
+        jar = {}
+        state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+
+        with self.assertRaises(RuntimeError):
+            self._failing_callback(
+                state,
+                jar,
+                verify_and_decode_id_token={"side_effect": RuntimeError("boom")},
+            )
+
+        self._assert_state_spent(state, jar)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {**BINDING_AUTH_SERVERS["default"], "CHECK_EMAIL_VERIFIED": True}
+        }
+    )
+    def test_six_failed_sign_ins_do_not_block_the_next_start(self):
+        """After six refused sign-ins, the browser can start another."""
+        unverified = {
+            "email": "anna@example.com",
+            "email_verified": False,
+            "preferred_username": "anna",
+        }
+        jar = {}
+        for _ in range(6):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            response = self._failing_callback(
+                state, jar, verify_and_decode_id_token={"return_value": unverified}
+            )
+            self.assertEqual(response.status_code, 401)
+
+        response = self._login_response(jar)
+
+        self.assertEqual(response.status_code, 302)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {**BINDING_AUTH_SERVERS["default"], "NONCE_CACHE_TIMEOUT": 60}
+        }
+    )
+    def test_username_form_binding_expires_with_its_continuation(self):
+        """A username form left open past its lifetime frees its place.
+
+        Once the continuation expires, a re-submit no longer says which
+        sign-in it belongs to, so the binding must not outlive it.
+        """
+        User.objects.create(username="anna", email="anna@example.com")
+        claims = {
+            "given_name": "anna",
+            "family_name": "doe",
+            "email": "second.anna@example.com",
+            "preferred_username": "anna",
+        }
+        jar = {}
+        now = time.time()
+        with patch("time.time", return_value=now):
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            response = self._failing_callback(
+                state, jar, verify_and_decode_id_token={"return_value": claims}
+            )
+            self.assertEqual(response.template_name, "oidc/oidc_user_data_entry.html")
+
+        with patch("time.time", return_value=now + 61):
+            self._assert_state_spent(state, jar)
+
+    def test_rejected_unknown_user_login_ends_its_binding(self):
+        """The not-authorized response also ends the attempt's binding.
+
+        With AUTO_CREATE_USER off and no matching account the flow ends
+        at that 401, so the attempt's binding must not linger.
+        """
+        with override_settings(
+            OPENID_CONNECT_VIEWSET_CONFIG={
+                **OPENID_CONNECT_VIEWSET_CONFIG,
+                "AUTO_CREATE_USER": False,
+            }
+        ):
+            jar = {}
+            state, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+            response = self._callback_with_cookies(
+                state, self._cross_site_post_cookies(jar)
+            )
+            self.assertEqual(response.status_code, 401)
+            self._assert_state_spent(state, jar)
+
+    def test_login_in_second_tab_keeps_first_tab_completable(self):
+        """A newer login start does not invalidate an older tab's login."""
+        jar = {}
+        first_state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        _, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        response = self._callback_with_cookies(
+            first_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_many_sequential_login_starts_keep_the_oldest_completable(self):
+        """No number of newer login starts evicts an older attempt's binding."""
+        jar = {}
+        oldest_state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        for _ in range(3):
+            _, response = self._start_login_response(jar)
+            self._store_cookies(jar, response)
+        response = self._callback_with_cookies(
+            oldest_state, self._cross_site_post_cookies(jar)
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_attacker_state_with_victim_cookie_is_rejected(self):
+        """A response for a login this browser never started is rejected.
+
+        This is the login CSRF attack. The victim's browser holds a
+        binding cookie from their own login start, but the delivered
+        response carries the attacker's state.
+        """
+        victim_jar = {}
+        _, response = self._start_login_response(victim_jar)
+        self._store_cookies(victim_jar, response)
+        attacker_state, _ = self._start_login_response({})
+        response = self._callback_with_cookies(
+            attacker_state, self._cross_site_post_cookies(victim_jar)
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_unknown_identifier_cookie_is_rejected(self):
+        """An identifier the server never bound this state to binds nothing."""
+        jar = {}
+        state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        cookies = {
+            name: value[:-1] + ("A" if value[-1] != "A" else "B")
+            for name, value in self._cross_site_post_cookies(jar).items()
+        }
+        response = self._callback_with_cookies(state, cookies)
+        self.assertEqual(response.status_code, 401)
+
+    def test_opted_out_server_keeps_the_old_behaviour(self):
+        """With ENFORCE_BROWSER_BINDING=False no cookie is set and none is required."""
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "default": {
+                    **BINDING_AUTH_SERVERS["default"],
+                    "ENFORCE_BROWSER_BINDING": False,
+                }
+            }
+        ):
+            _, login_response = self._start_login_response({})
+            self.assertEqual(self._binding_cookies(login_response), {})
+            response = self._callback_with_cookies("any-state", {})
+            self.assertEqual(response.status_code, 302)
+
+    def test_binding_cookie_attributes_follow_the_response_mode(self):
+        """form_post needs SameSite=None + Secure; query mode gets Lax.
+
+        The IdP delivers a form_post response as a cross-site POST,
+        which browsers strip Lax cookies from, and they only accept
+        SameSite=None cookies over HTTPS.
+        """
+        _, response = self._start_login_response({})
+        (cookie,) = self._binding_cookies(response).values()
+        self.assertEqual(cookie["samesite"], "None")
+        self.assertTrue(cookie["secure"])
+
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "default": {
+                    **BINDING_AUTH_SERVERS["default"],
+                    "RESPONSE_MODE": "query",
+                }
+            }
+        ):
+            _, response = self._start_login_response({})
+            (cookie,) = self._binding_cookies(response).values()
+            self.assertEqual(cookie["samesite"], "Lax")

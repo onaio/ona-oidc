@@ -1,15 +1,120 @@
 """Tests for module oidc.utils"""
 
+import time
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 from django.test.utils import override_settings
 
+import jwt
 from rest_framework.test import APIRequestFactory
 
 from oidc.utils import (
+    CacheWriteFailed,
+    add_to_cache,
+    authenticate_sso,
+    email_claim_is_unverified,
     get_login_query_param_allowlist,
     is_safe_login_redirect,
+    is_token,
+    new_token,
+    parse_seconds,
+    str_to_bool,
 )
+from tests.error_reports import escaped_frames, reported_locals
+
+
+class TestAuthenticateSSO(TestCase):
+    """Tests for the public SSO verification entry point."""
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.user = get_user_model().objects.create(
+            username="jdoe", email="jdoe@example.com", is_active=True
+        )
+
+    def _request(self, sso=None):
+        request = self.factory.get("/")
+        if sso is not None:
+            request.COOKIES["SSO"] = sso
+        return request
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"}
+    )
+    def test_invalid_tokens_return_none_instead_of_raising(self):
+        """Malformed or expired tokens are an authentication miss, not a 500."""
+        tokens = {
+            "malformed": "not-a-jwt",
+            "expired": jwt.encode(
+                {"email": "jdoe@example.com", "exp": 0}, "abc", algorithm="HS256"
+            ),
+        }
+        for name, token in tokens.items():
+            with self.subTest(name):
+                self.assertIsNone(authenticate_sso(self._request(token)))
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"}
+    )
+    def test_token_without_exp_is_rejected(self):
+        """A token with no expiry is a forever-credential; refuse it."""
+        token = jwt.encode({"email": "jdoe@example.com"}, "abc", algorithm="HS256")
+        self.assertIsNone(authenticate_sso(self._request(token)))
+
+    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"})
+    def test_blank_cookie_value_matches_no_account(self):
+        """A blank value matches no account, not even one stored without it."""
+        for username, email in [("blank", ""), ("spaces", "  ")]:
+            get_user_model().objects.create(
+                username=username, email=email, is_active=True
+            )
+        exp = int(time.time()) + 60
+        for value in ["", "  "]:
+            with self.subTest(value=value):
+                token = jwt.encode({"email": value, "exp": exp}, "abc", algorithm="HS256")
+                self.assertIsNone(authenticate_sso(self._request(token)))
+        token = jwt.encode(
+            {"email": "jdoe@example.com", "exp": exp}, "abc", algorithm="HS256"
+        )
+        self.assertEqual(authenticate_sso(self._request(token)), (self.user, True))
+
+    def test_missing_or_empty_secret_raises_improperly_configured(self):
+        """A token can never be verified against a missing/empty secret."""
+        token = jwt.encode({"email": "jdoe@example.com"}, "abc", algorithm="HS256")
+        for config in ({}, {"JWT_SECRET_KEY": ""}):
+            with self.subTest(config=config):
+                with override_settings(OPENID_CONNECT_VIEWSET_CONFIG=config):
+                    with self.assertRaises(ImproperlyConfigured):
+                        authenticate_sso(self._request(token))
+
+    def test_locals_hidden_from_error_reports(self):
+        """
+        An error from inside jwt.decode shows no signing key or cookie in error
+        reports, in authenticate_sso's frame or in PyJWT's
+        """
+        # PyJWT refuses an SSH-key-shaped HMAC secret with InvalidKeyError,
+        # which authenticate_sso lets escape.
+        secret = "ssh-rsa s3cr3t-jwt-value"
+        cookie = jwt.encode({"email": "jdoe@example.com"}, "abc", algorithm="HS256")
+        request = self.factory.get("/", HTTP_SSO=cookie)
+
+        with override_settings(
+            OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": secret}
+        ):
+            frames = escaped_frames(
+                lambda: authenticate_sso(request),
+                jwt.InvalidKeyError,
+                "authenticate_sso",
+            )
+
+        self.assertTrue(any(f.f_locals.get("key") == secret for f in frames[1:]))
+        self.assertIn("secret_key", reported_locals(frames[0]))
+        for frame in frames:
+            for value in (secret, cookie):
+                self.assertNotIn(value, str(reported_locals(frame)))
 
 
 class TestGetLoginQueryParamAllowlist(TestCase):
@@ -122,3 +227,168 @@ class TestIsSafeLoginRedirect(TestCase):
             is_safe_login_redirect(
                 "https://spa.example.com/x", "default", self._request()
             )
+
+
+class TestStrToBool(TestCase):
+    def test_false_spellings_are_false(self):
+        for val in ["False", "false", "FALSE", "0", "no", "off", " false "]:
+            with self.subTest(val=val):
+                self.assertIs(str_to_bool(val), False)
+
+    def test_true_spellings_are_true(self):
+        for val in ["True", "true", "TRUE", "1", "yes", "on", " true "]:
+            with self.subTest(val=val):
+                self.assertIs(str_to_bool(val), True)
+
+    def test_non_strings_pass_through(self):
+        for val in [True, False, None, 0, 1]:
+            with self.subTest(val=val):
+                self.assertIs(str_to_bool(val), val)
+
+    def test_unrecognized_string_raises_improperly_configured(self):
+        with self.assertRaises(ImproperlyConfigured):
+            str_to_bool("flase")
+
+    def test_blank_string_raises_improperly_configured(self):
+        for val in ["", "   "]:
+            with self.subTest(val=val):
+                with self.assertRaises(ImproperlyConfigured):
+                    str_to_bool(val)
+
+
+class TestEmailClaimIsUnverified(TestCase):
+    """Tests for function email_claim_is_unverified"""
+
+    def test_each_shape_of_email_verified(self):
+        """Text and bool values, with and without the require setting."""
+        cases = [
+            ({"email_verified": True}, False, False),
+            ({"email_verified": "true"}, False, False),
+            ({"email_verified": " TRUE "}, False, False),
+            ({"email_verified": False}, False, True),
+            ({"email_verified": "false"}, False, True),
+            ({}, False, False),
+            ({"email_verified": True}, True, False),
+            ({"email_verified": False}, True, True),
+            ({}, True, True),
+        ]
+        for claims, require_claim, unverified in cases:
+            with self.subTest(claims=claims, require_claim=require_claim):
+                self.assertIs(
+                    email_claim_is_unverified(claims, require_claim), unverified
+                )
+
+    def test_an_unset_require_setting_is_returned_as_a_bool(self):
+        """str_to_bool passes None and ints through unchanged."""
+        self.assertIs(email_claim_is_unverified({}, None), False)
+        self.assertIs(email_claim_is_unverified({}, 1), True)
+
+
+class TestParseSeconds(TestCase):
+    """The one reading of every step-up time setting."""
+
+    def test_the_range_is_inclusive(self):
+        """Both ends are valid values."""
+        self.assertEqual(parse_seconds(1, 60), 1)
+        self.assertEqual(parse_seconds(60, 60), 60)
+        self.assertEqual(parse_seconds(0, 60, minimum=0), 0)
+        self.assertIsNone(parse_seconds(0, 60))
+        self.assertIsNone(parse_seconds(61, 60))
+
+    def test_text_of_ascii_digits_is_read_as_the_int(self):
+        """Settings often come from the environment."""
+        self.assertEqual(parse_seconds("60", 60), 60)
+        self.assertEqual(parse_seconds("000300", 600), 300)
+        self.assertEqual(parse_seconds("0" * 5000 + "60", 600), 60)
+
+    def test_anything_else_is_not_seconds(self):
+        """``int()`` accepts padding, underscores and other scripts' digits,
+        and raises for text of more than 4300 digits."""
+        for value in (
+            " 60",
+            "6_0",
+            "\uff16\uff10",
+            "\u00b2",
+            "-1",
+            "9" * 5000,
+            True,
+            1.5,
+            None,
+            [60],
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_seconds(value, 86400))
+
+
+class TestAddToCache(TestCase):
+    """Every way a write can fail reaches the caller as CacheWriteFailed."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_a_new_entry_is_stored(self):
+        """The success case, so the failure cases below are not the only
+        outcome."""
+        add_to_cache("new-key", "value", 60, "step-up grant")
+
+        self.assertEqual(cache.get("new-key"), "value")
+
+    def test_an_entry_that_exists_is_a_failed_write(self):
+        """add stores only a new key, so the caller's entry was not stored."""
+        cache.set("taken-key", "first", 60)
+
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("taken-key", "second", 60, "step-up grant")
+        self.assertEqual(cache.get("taken-key"), "first")
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_refused_write_is_a_failed_write(self):
+        """Redis and Memcached report a refused write as False."""
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_a_backend_error_is_logged_without_its_message(self):
+        """The message names the key, and a step-up key contains the grant."""
+        with self.assertLogs("oidc.utils", "ERROR") as logs:
+            with self.assertRaises(CacheWriteFailed) as raised:
+                add_to_cache("secret-key", True, 60, "step-up grant")
+
+        self.assertEqual(
+            logs.output,
+            ["ERROR:oidc.utils:could not store the step-up grant (ConnectionError)"],
+        )
+        self.assertNotIn("secret-key", str(raised.exception))
+        self.assertIsNone(raised.exception.__cause__)
+
+
+class TestTokens(TestCase):
+    """``is_token`` decides whether a value from a request reaches a cache key."""
+
+    def test_each_new_token_is_accepted_and_unique(self):
+        """A collision would let one flow read another's state."""
+        tokens = {new_token() for _ in range(20)}
+
+        self.assertEqual(len(tokens), 20)
+        self.assertTrue(all(is_token(token) for token in tokens))
+
+    def test_values_of_another_shape_are_refused(self):
+        """Memcached refuses long keys, spaces and control characters."""
+        token = new_token()
+        self.assertTrue(is_token(token))
+        refused = {
+            "too long": token + "a",
+            "too short": token[:-1],
+            "another alphabet": "+" * len(token),
+            "a space": token[:-1] + " ",
+            "a newline": token[:-1] + "\n",
+            "empty": "",
+            "None": None,
+            "an int": 123,
+            "bytes": token.encode(),
+        }
+        for case, value in refused.items():
+            with self.subTest(case):
+                self.assertFalse(is_token(value))

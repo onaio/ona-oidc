@@ -36,7 +36,8 @@ OPENID_CONNECT_AUTH_SERVERS = {
         "SCOPE": "openid",
         "RESPONSE_TYPE": "id_token",
         "RESPONSE_MODE": "form_post",
-        "REQUEST_MODE": "query",
+        "REQUEST_MODE": "form_post",
+        "ENFORCE_BROWSER_BINDING": True,
         "USE_NONCES": True,
         "VERIFY_ACCESS_TOKEN": True,
         "NONCE_CACHE_TIMEOUT": 1800,
@@ -44,6 +45,19 @@ OPENID_CONNECT_AUTH_SERVERS = {
         "PKCE_CODE_CHALLENGE_METHOD": "S256",
         "PKCE_CODE_CHALLENGE_TIMEOUT": 600,
         "PKCE_CODE_VERIFIER_LENGTH": 64,
+        "REQUESTS_TIMEOUT": (5, 30),
+        "ID_TOKEN_VERIFY_AZP": True,
+        "ID_TOKEN_REQUIRE_SUB": True,
+        "CHECK_EMAIL_VERIFIED": False,
+        "REQUIRE_VERIFIED_EMAIL": False,
+        "ID_TOKEN_ALLOWED_ALGORITHMS": [
+            "RS256",
+            "RS384",
+            "RS512",
+            "PS256",
+            "PS384",
+            "PS512",
+        ],
     }
 }
 
@@ -56,4 +70,5 @@ OPENID_IMPORT_USER = {
         "email": "email",
         "preferred_username": "username",
     },
+    "REQUESTS_TIMEOUT": (5, 30),
 }

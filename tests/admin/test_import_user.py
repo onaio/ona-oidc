@@ -4,10 +4,14 @@ from unittest.mock import Mock, patch
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
+import requests
+
 from oidc.admin import ImportUserAdmin
+from tests.error_reports import escaped_frames, reported_locals
 
 OPENID_IMPORT_USER = {
     "ENABLED": True,
@@ -88,6 +92,7 @@ class ImportUserAdminTestCase(TestCase):
                 "client_id": "cid",
                 "client_secret": "secret",
             },
+            timeout=(5, 30),
         )
 
     @patch("oidc.admin.requests.post")
@@ -119,6 +124,36 @@ class ImportUserAdminTestCase(TestCase):
         self.assertEqual(out[0]["email"], "a@b.com")
         self.assertEqual(mock_get.call_count, 2)
         self.assertEqual(mock_post.call_count, 1)
+
+    @override_settings(OPENID_IMPORT_USER={**OPENID_IMPORT_USER, "REQUESTS_TIMEOUT": 7})
+    @patch("oidc.admin.requests.post")
+    @patch("oidc.admin.requests.get")
+    def test_requests_timeout_setting_reaches_every_request(self, mock_get, mock_post):
+        """The token request, the search and its retry all use
+        ``REQUESTS_TIMEOUT``"""
+        admin_obj = ImportUserAdmin(model=get_user_model(), admin_site=admin.site)
+        retry = Mock(status_code=200)
+        retry.json = lambda: []
+        mock_get.side_effect = [Mock(status_code=401), retry]
+        mock_post.return_value = Mock(status_code=200)
+        mock_post.return_value.json = lambda: {"access_token": "newtok"}
+
+        admin_obj._search_user(token="oldtok", query="ab")
+
+        calls = mock_get.call_args_list + mock_post.call_args_list
+        self.assertEqual(len(calls), 3)
+        for call in calls:
+            self.assertEqual(call.kwargs["timeout"], 7)
+
+    @override_settings(OPENID_IMPORT_USER={**OPENID_IMPORT_USER, "REQUESTS_TIMEOUT": 0})
+    @patch("oidc.admin.requests.post")
+    def test_invalid_requests_timeout_is_rejected(self, mock_post):
+        """A ``REQUESTS_TIMEOUT`` that is not positive fails before any request"""
+        admin_obj = ImportUserAdmin(model=get_user_model(), admin_site=admin.site)
+
+        with self.assertRaisesMessage(ImproperlyConfigured, "REQUESTS_TIMEOUT"):
+            admin_obj._get_access_token(force_refresh=True)
+        mock_post.assert_not_called()
 
     def test_parse_search_results_mapping(self):
         """Map claim to model fields"""
@@ -184,7 +219,90 @@ class ImportUserAdminTestCase(TestCase):
             "https://idp.example.com/users",
             params={"q": "ab"},
             headers={"Authorization": "Bearer tok"},
+            timeout=(5, 30),
         )
+
+    @patch("oidc.admin.requests.post")
+    def test_search_user_locals_hidden_from_error_reports(self, mock_post):
+        """
+        An error the search view doesn't catch shows no client secret or token,
+        in its own frame or the frames it calls
+        """
+        secret, token = "s3cr3t-import-value", "t0ken-value"
+        mock_post.return_value = Mock(
+            json=Mock(return_value={"access_token": token, "expires_in": "soon"})
+        )
+        url = reverse("admin:auth_user_search")
+
+        with override_settings(
+            OPENID_IMPORT_USER={**OPENID_IMPORT_USER, "CLIENT_SECRET": secret}
+        ):
+            frames = escaped_frames(
+                lambda: self.client.get(url, {"q": "ab"}), ValueError, "search_user"
+            )
+
+        self.assertIn(secret, str(frames[0].f_locals["config"]))
+        self.assertIn("config", reported_locals(frames[0]))
+        token_frame = next(f for f in frames if f.f_code.co_name == "_get_access_token")
+        self.assertEqual(token_frame.f_locals["token"], token)
+        for frame in frames:
+            for value in (secret, token):
+                self.assertNotIn(value, str(reported_locals(frame)))
+
+    @patch("oidc.admin.requests.post")
+    def test_search_user_view_failure_logs_no_request_detail(self, mock_post):
+        """A failed IdP request logs its type and status, not its text"""
+        secret = "s3cr3t-value"
+        rejected = requests.Response()
+        rejected.status_code = 401
+        mock_post.side_effect = requests.HTTPError(
+            f"401 Client Error: echoed client_secret={secret}", response=rejected
+        )
+        url = reverse("admin:auth_user_search")
+
+        with (
+            override_settings(
+                OPENID_IMPORT_USER={**OPENID_IMPORT_USER, "CLIENT_SECRET": secret}
+            ),
+            self.assertLogs("oidc.admin", level="DEBUG") as logs,
+        ):
+            r = self.client.get(url, {"q": "ab"})
+
+        self.assertEqual(r.json(), [])
+        logged = "\n".join(logs.output)
+        self.assertIn("User import token request failed: HTTPError HTTP 401", logged)
+        self.assertNotIn(secret, logged)
+        self.assertTrue(all(record.exc_info is None for record in logs.records))
+
+    @patch("oidc.admin.requests.post")
+    def test_search_user_view_names_a_token_response_without_a_token(
+        self, mock_post
+    ):
+        """A token response with no access token logs a named exception type"""
+        mock_post.return_value = Mock(json=Mock(return_value={"expires_in": 3600}))
+
+        with self.assertLogs("oidc.admin", level="ERROR") as logs:
+            r = self.client.get(reverse("admin:auth_user_search"), {"q": "ab"})
+
+        self.assertEqual(r.json(), [])
+        self.assertIn("token request failed: MissingAccessToken", logs.output[0])
+
+    @patch("oidc.admin.requests.get")
+    @patch("oidc.admin.requests.post")
+    def test_search_user_view_names_the_failed_search_step(self, mock_post, mock_get):
+        """A failed search logs that the search, not the token request, failed"""
+        mock_post.return_value = Mock(
+            json=Mock(return_value={"access_token": "tok", "expires_in": 3600})
+        )
+        failed = requests.Response()
+        failed.status_code = 500
+        mock_get.return_value = failed
+
+        with self.assertLogs("oidc.admin", level="ERROR") as logs:
+            r = self.client.get(reverse("admin:auth_user_search"), {"q": "ab"})
+
+        self.assertEqual(r.json(), [])
+        self.assertIn("User import search failed: HTTPError HTTP 500", logs.output[0])
 
     def test_search_user_view_empty_query_returns_empty(self):
         """Search user view empty query returns empty"""

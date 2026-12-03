@@ -6,41 +6,92 @@ from django.core.cache import cache
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup_grants import DEFAULT_GRANT_TTL, grant_ttl, issue_grant, spend_grant
+from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
+from oidc.utils import CacheWriteFailed
 
 
 class TestGrants(TestCase):
+    """Tests for functions issue_grant and spend_grant"""
+
     def setUp(self):
         cache.clear()
 
-    def test_a_freshly_issued_grant_spends(self):
-        grant = issue_grant(1, "reveal-key")
+    def test_a_grant_lasts_the_configured_window(self):
+        """Five minutes by default, or the deployment's own window."""
+        for configured, expected in ((None, 300), (90, 90), ("120", 120)):
+            overrides = {} if configured is None else {"STEP_UP_GRANT_TTL": configured}
+            with (
+                self.subTest(configured=configured),
+                override_settings(**overrides),
+                patch("oidc.stepup_grants.cache.add", return_value=True) as cache_add,
+            ):
+                issue_grant(1, "reveal-key")
 
+                self.assertEqual(cache_add.call_args.args[2], expected)
+
+    def test_a_window_that_is_not_valid_is_the_default(self):
+        """A bad setting must not lengthen a grant. The system check reports
+        it."""
+        for configured in (0, -5, True, 1.5, "five", " 300", "3_00", 10**12, None):
+            with (
+                self.subTest(configured=configured),
+                override_settings(STEP_UP_GRANT_TTL=configured),
+            ):
+                self.assertEqual(grant_ttl(), 300)
+
+    def test_a_grant_needs_a_subject_and_an_audience(self):
+        """A blank or absent scope is shared by every caller that has none."""
+        for subject, audience in ((None, "reveal-key"), (1, ""), (1, "  "), (1, None)):
+            with self.subTest(subject=subject, audience=audience):
+                with self.assertRaises(ValueError):
+                    issue_grant(subject, audience)
+        # The key is built from str(subject), so None would be "None".
+        grant = issue_grant("None", "reveal-key")
+        self.assertFalse(spend_grant(None, "reveal-key", grant))
+        self.assertTrue(spend_grant("None", "reveal-key", grant))
+
+    def test_an_unreachable_cache_spends_nothing(self):
+        """The gated action refuses, rather than failing with a 500."""
+        grant = issue_grant(1, "reveal-key")
+        for method in ("get", "delete"):
+            with (
+                self.subTest(method=method),
+                patch(
+                    f"oidc.stepup_grants.cache.{method}", side_effect=ConnectionError
+                ),
+            ):
+                self.assertFalse(spend_grant(1, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
 
-    def test_an_explicit_zero_ttl_is_passed_through(self):
-        """``ttl=0`` means "expires immediately", not "use the default".
-
-        Asserted on what reaches the cache, since a zero timeout stores
-        nothing to spend.
-        """
-        with patch("oidc.stepup_grants.cache.set") as cache_set:
-            issue_grant(1, "reveal-key", ttl=0)
-
-        self.assertEqual(cache_set.call_args.args[2], 0)
-
-    def test_an_omitted_ttl_uses_the_configured_window(self):
-        with patch("oidc.stepup_grants.cache.set") as cache_set:
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_grant_the_cache_did_not_store_is_not_returned(self):
+        """It would fail on its first use, after the user proved a factor."""
+        with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
 
-        self.assertEqual(cache_set.call_args.args[2], grant_ttl())
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_an_unreachable_cache_is_a_failed_write(self):
+        """Callers handle CacheWriteFailed. Any other error is a 500 after the
+        user proved a factor."""
+        with self.assertRaises(CacheWriteFailed):
+            issue_grant(1, "reveal-key")
+
+    def test_a_colon_cannot_move_the_subject_audience_boundary(self):
+        """Unescaped, subject "1:x" with audience "y" and subject "1" with
+        audience "x:y" build the same key."""
+        grant = issue_grant("1:x", "y")
+
+        self.assertFalse(spend_grant("1", "x:y", grant))
+        self.assertTrue(spend_grant("1:x", "y", grant))
 
     def test_a_grant_spends_only_once(self):
         """The proof authorises one action. Reusable, it would let a single
         prompt stand in for every later one."""
         grant = issue_grant(1, "reveal-key")
-        spend_grant(1, "reveal-key", grant)
 
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
         self.assertFalse(spend_grant(1, "reveal-key", grant))
 
     def test_two_racing_spenders_cannot_both_win(self):
@@ -50,8 +101,8 @@ class TestGrants(TestCase):
         deletes. The interleaving is forced rather than raced: the hook drops a
         competing spend in just before the first delete resolves. Only one of
         the two deletes can remove the key, so exactly one spend returns True.
-        A read-then-delete implementation would let both read the grant as
-        present and both win.
+        Ignoring the delete's result would let both read the grant as present
+        and both win.
         """
         grant = issue_grant(1, "reveal-key")
         competitor = []
@@ -87,23 +138,41 @@ class TestGrants(TestCase):
     def test_an_expired_grant_never_spends(self):
         """Database, file and local-memory caches delete an expired key and
         report success, so the delete alone would spend it."""
-        with patch("oidc.stepup_grants.cache.get", return_value=None), patch(
-            "oidc.stepup_grants.cache.delete", return_value=True
+        grant = issue_grant(1, "reveal-key")
+        with (
+            patch("oidc.stepup_grants.cache.get", return_value=None),
+            patch("oidc.stepup_grants.cache.delete", return_value=True),
         ):
-            self.assertFalse(spend_grant(1, "reveal-key", "expired"))
+            self.assertFalse(spend_grant(1, "reveal-key", grant))
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}}
+    )
+    def test_a_long_subject_still_gets_a_grant(self):
+        """Memcached refuses keys over 250 characters, and an email address
+        can be longer than that."""
+        subject = f"{'a' * 300}@example.org"
+        grant = issue_grant(subject, "reveal-key")
+
+        self.assertLessEqual(len(_grant_key(subject, "reveal-key", grant)), 250)
+        self.assertTrue(spend_grant(subject, "reveal-key", grant))
+
+    def test_a_malformed_grant_is_refused_before_the_cache(self):
+        """The grant comes from the request, so a value that is not a grant
+        costs no cache lookup."""
+        good = issue_grant(1, "reveal-key")
+        with patch("oidc.stepup_grants.cache.get") as cache_get:
+            for grant in ("a b", "x" * 300, "\n" * 43, 12345):
+                with self.subTest(grant=grant):
+                    self.assertFalse(spend_grant(1, "reveal-key", grant))
+        cache_get.assert_not_called()
+        self.assertTrue(spend_grant(1, "reveal-key", good))
 
     def test_an_empty_grant_never_spends(self):
+        """An empty or missing grant matches nothing."""
         self.assertFalse(spend_grant(1, "reveal-key", ""))
         self.assertFalse(spend_grant(1, "reveal-key", None))
 
     def test_grants_are_not_guessable(self):
         """Short grants would be brute-forceable within the TTL."""
         self.assertGreaterEqual(len(issue_grant(1, "reveal-key")), 32)
-
-    def test_the_window_is_short_by_default(self):
-        """A grant left behind on a shared machine should be worthless."""
-        self.assertLessEqual(DEFAULT_GRANT_TTL, 600)
-
-    @override_settings(STEP_UP_GRANT_TTL=90)
-    def test_a_deployment_can_choose_its_own_window(self):
-        self.assertEqual(grant_ttl(), 90)

@@ -1,17 +1,26 @@
-from typing import Iterable, Optional
+import logging
+import math
+import re
+import secrets
+from typing import Any, Iterable, Optional
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.debug import sensitive_variables
 
 import jwt
-from jwt.exceptions import InvalidSignatureError
+from jwt.exceptions import InvalidTokenError
 
 import oidc.settings as default
 
+logger = logging.getLogger(__name__)
 
+
+@sensitive_variables()
 def authenticate_sso(request, unique_user_field: str = "email"):
     config = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", {})
     secret_key = config.get("JWT_SECRET_KEY", "")
@@ -20,14 +29,32 @@ def authenticate_sso(request, unique_user_field: str = "email"):
     if not sso:
         return None
 
+    if not secret_key:
+        # Fail loudly rather than verify against a guessable default.
+        # Older PyJWT versions accept an empty HMAC key, which would make
+        # every SSO token forgeable; newer ones raise InvalidKeyError on
+        # each request instead. Neither is an acceptable failure mode.
+        raise ImproperlyConfigured(
+            "OPENID_CONNECT_VIEWSET_CONFIG['JWT_SECRET_KEY'] must be set "
+            "to verify SSO tokens."
+        )
+
     try:
-        jwt_payload = jwt.decode(sso, secret_key, algorithms=[algorithm])
+        # A token without exp would be a forever-credential: tokens minted
+        # before 2.11 carried none, and are rejected here. Their holders
+        # simply go through the OIDC login flow once more.
+        jwt_payload = jwt.decode(
+            sso,
+            secret_key,
+            algorithms=[algorithm],
+            options={"require": ["exp"]},
+        )
         unique_user_value = jwt_payload.get(unique_user_field)
         if unique_user_value is None and unique_user_field != "email":
             # Older SSO cookies always used the "email" claim name, even when
             # SSO_COOKIE_DATA pointed at a different user model field.
             unique_user_value = jwt_payload.get("email")
-        if unique_user_value is None:
+        if unique_user_value is None or _is_blank_str(unique_user_value):
             return None
         user = (
             get_user_model()
@@ -36,15 +63,133 @@ def authenticate_sso(request, unique_user_field: str = "email"):
         )
         if user and user.is_active:
             return (user, True)
-    except InvalidSignatureError:
+    except InvalidTokenError:
+        # Bad signature, malformed value, expired token, wrong audience …
+        # are all an authentication miss, never a server error. Key/config
+        # problems (InvalidKeyError) are not InvalidTokenError subclasses
+        # and still propagate.
         pass
     return None
 
 
+TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
+FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
+
+
 def str_to_bool(val):
-    if isinstance(val, str):
-        val = 0 if val == "False" else 1
-    return val
+    if not isinstance(val, str):
+        return val
+    normalized = val.strip().lower()
+    if normalized in TRUE_STRINGS:
+        return True
+    if normalized in FALSE_STRINGS:
+        return False
+    raise ImproperlyConfigured(f"Cannot interpret {val!r} as a boolean setting.")
+
+
+def _is_blank_str(value: object) -> bool:
+    """A blank value would match every account stored without one."""
+    return isinstance(value, str) and not value.strip()
+
+
+def _is_nonblank_str(value: object) -> bool:
+    return isinstance(value, str) and not _is_blank_str(value)
+
+
+def without_blank_emails(claims: dict) -> dict:
+    """
+    Drop an ``email`` that is blank or not a string, and ``emails`` entries
+    that are, or the whole ``emails`` claim if it is not a list.
+    """
+    cleaned = {k: v for k, v in claims.items() if k not in ("email", "emails")}
+    if _is_nonblank_str(claims.get("email")):
+        cleaned["email"] = claims["email"]
+    emails = claims.get("emails")
+    addresses = (
+        [e for e in emails if _is_nonblank_str(e)] if isinstance(emails, list) else []
+    )
+    if addresses:
+        cleaned["emails"] = addresses
+    return cleaned
+
+
+def has_email_address(claims: dict) -> bool:
+    cleaned = without_blank_emails(claims)
+    return "email" in cleaned or "emails" in cleaned
+
+
+def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
+    """Whether ``claims`` fail to mark their address verified.
+
+    A missing ``email_verified`` claim counts as unverified only when
+    ``require_claim`` is set. Some providers send the claim as a string.
+    """
+    if "email_verified" not in claims:
+        return bool(require_claim)
+    verified = claims["email_verified"]
+    return not (
+        verified is True
+        or (isinstance(verified, str) and verified.strip().lower() == "true")
+    )
+
+
+class CacheWriteFailed(RuntimeError):
+    """The cache did not store a new entry, so a flow that needs it fails."""
+
+
+def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
+    """``value`` as whole seconds from ``minimum`` to ``maximum``, or None.
+
+    Text of ASCII digits, such as ``"300"``, is accepted, because settings
+    often come from the environment. Text with more significant digits than
+    ``maximum`` is refused before ``int()``, which raises for more than 4300
+    digits. A bool or a fraction is not a number of seconds.
+    """
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit()):
+            return None
+        significant = value.lstrip("0") or "0"
+        if len(significant) > len(str(maximum)):
+            return None
+        value = int(significant)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if minimum <= value <= maximum else None
+
+
+def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
+    """Store a new cache entry, or raise :class:`CacheWriteFailed`.
+
+    An error from the backend, such as a lost connection, raises
+    :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
+    as they handle a refused write. The log gives only the error type,
+    because the message can contain the key.
+    """
+    try:
+        stored = cache.add(key, value, timeout)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("could not store the %s (%s)", what, type(error).__name__)
+        raise CacheWriteFailed(f"the cache did not store the {what}") from None
+    if not stored:
+        raise CacheWriteFailed(f"the cache did not store the {what}")
+
+
+_TOKEN_BYTES = 32
+_TOKEN_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{math.ceil(_TOKEN_BYTES * 4 / 3)}}}")
+
+
+def new_token() -> str:
+    """A random token that :func:`is_token` accepts."""
+    return secrets.token_urlsafe(_TOKEN_BYTES)
+
+
+def is_token(value: object) -> bool:
+    """Whether ``value`` has the shape of a :func:`new_token` result.
+
+    Use it before a value from a request goes into a cache key. Memcached
+    refuses long keys and keys with spaces or control characters.
+    """
+    return isinstance(value, str) and _TOKEN_PATTERN.fullmatch(value) is not None
 
 
 def email_usename_to_url_safe(email_username):
@@ -58,6 +203,29 @@ def replace_characters_in_username(
         for char in list(replace_username_characters):
             username = username.replace(char, username_char_replacement)
     return username
+
+
+def _is_positive_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def parse_requests_timeout(value, setting: str):
+    """
+    Return ``value`` as a ``requests`` timeout: a positive number of
+    seconds, or a ``(connect, read)`` pair of them.
+
+    :raises ImproperlyConfigured: for anything else. ``requests`` reads
+        ``None`` as "wait forever", so it is refused too.
+    """
+    if isinstance(value, (list, tuple)):
+        if len(value) == 2 and all(_is_positive_number(item) for item in value):
+            return tuple(value)
+    elif _is_positive_number(value):
+        return value
+    raise ImproperlyConfigured(
+        f"{setting} must be a positive number or a (connect, read) pair of "
+        f"them, got {value!r}"
+    )
 
 
 def get_viewset_config():

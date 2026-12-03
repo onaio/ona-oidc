@@ -1,0 +1,462 @@
+"""Tests for module oidc.checks"""
+
+from django.core.checks import run_checks
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import resolve
+
+from oidc.checks import (
+    check_step_up_configuration,
+    check_step_up_demands_fresh_authentication,
+    check_step_up_grants_use_a_shared_cache,
+)
+from tests.test_stepup import KEYCLOAK, SERVERS
+
+BODY_MODE_SERVERS = {
+    "modern": {"REQUEST_MODE": "form_post"},
+    "default": {},
+}
+MIXED_MODE_SERVERS = {
+    "legacy": {"REQUEST_MODE": "query"},
+    "partner": {"REQUEST_MODE": "query"},
+    **BODY_MODE_SERVERS,
+}
+
+
+def request_mode_warnings():
+    """Messages of the oidc.W003 warnings the configured settings raise"""
+    return [m.msg for m in run_checks() if m.id == "oidc.W003"]
+
+
+class RequestModeCheckTestCase(SimpleTestCase):
+    """Tests for the REQUEST_MODE system check"""
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=MIXED_MODE_SERVERS)
+    def test_query_request_mode_warns(self):
+        """Each auth server in query mode gets a warning"""
+        warnings = request_mode_warnings()
+
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("legacy", warnings[0])
+        self.assertIn("partner", warnings[1])
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=None)
+    def test_unset_auth_servers_do_not_crash_checks(self):
+        """An unset auth server setting raises no warning and no error"""
+        self.assertEqual(request_mode_warnings(), [])
+
+
+_LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+_REDIS = {"default": {"BACKEND": "django_redis.cache.RedisCache"}}
+
+
+class TestFreshAuthenticationCheck(TestCase):
+    """Tests for check check_step_up_demands_fresh_authentication"""
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+    def test_a_zero_max_age_is_silent(self):
+        """max_age=0 asks the provider to authenticate the user again."""
+        self.assertEqual(check_step_up_demands_fresh_authentication(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"kc": {"STEP_UP": {"MAX_AGE": 600}}}
+    )
+    def test_a_non_zero_max_age_is_reported(self):
+        """Without max_age=0 an already stepped-up session answers from the
+        cookie and returns the claim having prompted for nothing."""
+        warnings = check_step_up_demands_fresh_authentication()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W001"])
+
+    def test_the_warning_follows_the_value_that_is_sent(self):
+        """A bad ``MAX_AGE`` is sent as 0, so it forces the prompt. Text of
+        digits is sent as it reads."""
+        for max_age, warned in ((True, False), (-5, False), ("600", True)):
+            servers = {"kc": {"STEP_UP": {"MAX_AGE": max_age}}}
+            with (
+                self.subTest(max_age=max_age),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_demands_fresh_authentication()]
+
+                self.assertEqual(ids, ["oidc.W001"] if warned else [])
+
+
+class TestGrantCacheCheck(TestCase):
+    """A grant or state written by one process must be readable by the next."""
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_LOCMEM)
+    def test_local_memory_with_step_up_is_reported(self):
+        """Each process would see only its own grants."""
+        warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W002"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}},
+    )
+    def test_a_subclass_of_local_memory_is_reported(self):
+        """The backend's class decides, not its dotted path."""
+        warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W002"])
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_REDIS)
+    def test_a_shared_cache_is_silent(self):
+        """Every process sees the same grants."""
+        self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}}, CACHES=_LOCMEM
+    )
+    def test_no_step_up_server_means_the_cache_is_irrelevant(self):
+        """Without step-up there are no grants to share."""
+        self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+
+
+def _with_step_up(**overrides):
+    return {"kc": {**KEYCLOAK, "STEP_UP": {**KEYCLOAK["STEP_UP"], **overrides}}}
+
+
+class TestStepUpConfigurationCheck(TestCase):
+    """Settings that would otherwise fail only after the user has proved a
+    factor at the provider, or crash the callback, are refused at startup."""
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+    def test_a_complete_configuration_is_silent(self):
+        """The step-up callback is its own route, so it is not refused."""
+        self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_callback_beside_the_login_one_is_accepted(self):
+        """Only the login route is refused, not every path on its host."""
+        for uri in (
+            "http://localhost:8000/stepup/callback",
+            "https://app.example/oidc/kc/step-up",
+        ):
+            with (
+                self.subTest(uri=uri),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=_with_step_up(REDIRECT_URI=uri)
+                ),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
+
+    def test_an_unusable_popup_origin_is_an_error(self):
+        """The popup could not return the result, after the user proved a
+        factor. An unset origin is not checked: a view can set its own."""
+        for origin, refused in (
+            ("https://app.example", False),
+            ("http://localhost:3000/path", False),
+            ("", False),
+            (None, False),
+            ("*", True),
+            ("app.example", True),
+            ("javascript:alert(1)", True),
+        ):
+            with (
+                self.subTest(origin=origin),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN=origin
+                ),
+            ):
+                ids = [e.id for e in check_step_up_configuration()]
+
+                self.assertEqual(ids, ["oidc.E003"] if refused else [])
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login": {"CLIENT_ID": "c"}})
+    def test_a_bad_popup_origin_without_step_up_is_ignored(self):
+        """Only a deployment that uses step-up needs the origin."""
+        with override_settings(STEP_UP_POPUP_ORIGIN="*"):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}},
+    )
+    def test_a_cache_that_stores_nothing_is_an_error(self):
+        """Every step-up would fail after the user proves a factor."""
+        self.assertEqual([e.id for e in check_step_up_configuration()], ["oidc.E003"])
+
+    def test_each_misconfiguration_is_an_error(self):
+        """One error for each, so a problem in one setting cannot hide
+        behind another."""
+        broken = {
+            "a STEP_UP that is not a dict": {"kc": {**KEYCLOAK, "STEP_UP": True}},
+            "no REDIRECT_URI": _with_step_up(REDIRECT_URI=None),
+            "a bool REDIRECT_URI": _with_step_up(REDIRECT_URI=True),
+            "a padded REDIRECT_URI": _with_step_up(
+                REDIRECT_URI="https://app.example/stepup/callback\n"
+            ),
+            "an unparsable REDIRECT_URI": _with_step_up(REDIRECT_URI="https://[app/cb"),
+            "the login REDIRECT_URI with its default port": {
+                "kc": {
+                    **KEYCLOAK,
+                    # A path this project does not route, so only the
+                    # comparison with the login URI can catch it.
+                    "REDIRECT_URI": "https://app.example/auth/done",
+                    "STEP_UP": {
+                        **KEYCLOAK["STEP_UP"],
+                        "REDIRECT_URI": "https://app.example:443/auth/done",
+                    },
+                }
+            },
+            "a path below the login callback": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/kc/callback/step-up"
+            ),
+            "the login callback with a query": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/kc/callback?step_up=1"
+            ),
+            "another server's login callback": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/azure/callback"
+            ),
+            "a blank REDIRECT_URI": _with_step_up(REDIRECT_URI="  "),
+            "no TOKEN_ENDPOINT": {
+                "kc": {
+                    **{k: v for k, v in KEYCLOAK.items() if k != "TOKEN_ENDPOINT"},
+                    "STEP_UP": KEYCLOAK["STEP_UP"],
+                }
+            },
+            "a TOKEN_ENDPOINT with no scheme": {
+                "kc": {**_with_step_up()["kc"], "TOKEN_ENDPOINT": "kc.example/token"}
+            },
+            "a relative TOKEN_ENDPOINT": {
+                "kc": {**_with_step_up()["kc"], "TOKEN_ENDPOINT": "/token"}
+            },
+            "a REDIRECT_URI with a fragment": _with_step_up(
+                REDIRECT_URI="https://app.example/stepup/callback#done"
+            ),
+            "a REDIRECT_URI with an empty fragment": _with_step_up(
+                REDIRECT_URI="https://app.example/stepup/callback#"
+            ),
+            "a relative REDIRECT_URI": _with_step_up(REDIRECT_URI="/stepup/callback"),
+            "a REDIRECT_URI with another scheme": _with_step_up(
+                REDIRECT_URI="javascript://app.example/stepup/callback"
+            ),
+            "the login REDIRECT_URI": _with_step_up(
+                REDIRECT_URI=KEYCLOAK["REDIRECT_URI"]
+            ),
+            "the login REDIRECT_URI spelled differently": _with_step_up(
+                REDIRECT_URI="HTTPS://App.Example/oidc/kc/callback"
+            ),
+            "no CLAIM": _with_step_up(CLAIM=""),
+            "a list CLAIM": _with_step_up(CLAIM=["acr"]),
+            "a list SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=["email"]),
+            "an empty SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=""),
+            "a list SUBJECT_FIELD": _with_step_up(SUBJECT_FIELD=["email"]),
+            "a padded CLAIM": _with_step_up(CLAIM="acr "),
+            "a blank SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM="  "),
+            "a bool PROMPT": _with_step_up(PROMPT=True),
+            "a padded PROMPT": _with_step_up(PROMPT=" login"),
+            "no SATISFIED_BY": _with_step_up(SATISFIED_BY=[]),
+            "a string SATISFIED_BY": _with_step_up(SATISFIED_BY="gold"),
+            "an int SATISFIED_BY": _with_step_up(SATISFIED_BY=2),
+            "a generator SATISFIED_BY": _with_step_up(
+                SATISFIED_BY=(level for level in ["gold"])
+            ),
+            "a dict SATISFIED_BY": _with_step_up(SATISFIED_BY={"gold": True}),
+            "a SATISFIED_BY nothing can match": _with_step_up(
+                SATISFIED_BY=[None, True, 2.0]
+            ),
+            "a blank SATISFIED_BY level": _with_step_up(SATISFIED_BY=[""]),
+            "a SATISFIED_BY level with a space": _with_step_up(
+                SATISFIED_BY=["gold silver"]
+            ),
+            "a SATISFIED_BY with one invalid level": _with_step_up(
+                SATISFIED_BY=["gold", None]
+            ),
+            "a MAX_AUTH_AGE_SECONDS that is not a number": _with_step_up(
+                MAX_AUTH_AGE_SECONDS="5 min"
+            ),
+            "a MAX_AUTH_AGE_SECONDS over a day": _with_step_up(
+                MAX_AUTH_AGE_SECONDS=10**12
+            ),
+            "a percent-encoded login callback": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/k%63/callback"
+            ),
+            "a path that the login route also matches": _with_step_up(
+                REDIRECT_URI="https://app.example/oidc/kc/callbackfoo"
+            ),
+            "a zero MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=0),
+            "a bool MAX_AUTH_AGE_SECONDS": _with_step_up(MAX_AUTH_AGE_SECONDS=True),
+            "a MAX_AGE that is not a number": _with_step_up(MAX_AGE="zero"),
+            "a MAX_AGE over a day": _with_step_up(MAX_AGE=10**5),
+            "a false MAX_AGE": _with_step_up(MAX_AGE=False),
+            "a negative MAX_AGE": _with_step_up(MAX_AGE=-1),
+            "a null REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME=None),
+            "a text REQUIRE_AUTH_TIME": _with_step_up(REQUIRE_AUTH_TIME="false"),
+            "a null REQUIRE_VERIFIED_EMAIL": _with_step_up(REQUIRE_VERIFIED_EMAIL=None),
+            "an AUTH_TIME_SKEW_SECONDS that is not a number": _with_step_up(
+                AUTH_TIME_SKEW_SECONDS="5s"
+            ),
+            "an AUTH_TIME_SKEW_SECONDS as long as the age limit": _with_step_up(
+                AUTH_TIME_SKEW_SECONDS=300, MAX_AUTH_AGE_SECONDS=300
+            ),
+            "a negative AUTH_TIME_SKEW_SECONDS": _with_step_up(
+                AUTH_TIME_SKEW_SECONDS=-1
+            ),
+            "a bool AUTH_TIME_SKEW_SECONDS": _with_step_up(AUTH_TIME_SKEW_SECONDS=True),
+        }
+        for case, servers in broken.items():
+            with (
+                self.subTest(case),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(
+                    [e.id for e in check_step_up_configuration()], ["oidc.E003"]
+                )
+
+    @override_settings(
+        ROOT_URLCONF="tests.step_up_route_urls",
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+            REDIRECT_URI="https://app.example/oidc/kc/callback/step-up/"
+        ),
+    )
+    def test_a_route_is_resolved_with_its_trailing_slash(self):
+        """Django routes the path with the slash to the step-up view, and
+        the path without it to the login callback."""
+        without_slash = resolve("/oidc/kc/callback/step-up")
+        self.assertEqual(without_slash.url_name, "openid_connect_callback")
+
+        self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(ROOT_URLCONF="tests.step_up_route_urls")
+    def test_a_trailing_slash_can_make_another_callback(self):
+        """Without the slash this path reaches the login callback, and with
+        it the step-up view. The URIs are compared as written, and the route
+        decides."""
+        login = "https://app.example/oidc/kc/callback/step-up"
+        cases = ((login, f"{login}/", []), (f"{login}/", login, ["oidc.E003"]))
+        for login_uri, step_up_uri, expected in cases:
+            servers = _with_step_up(REDIRECT_URI=step_up_uri)
+            servers["kc"] = {**servers["kc"], "REDIRECT_URI": login_uri}
+            with (
+                self.subTest(step_up_uri=step_up_uri),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(
+                    [e.id for e in check_step_up_configuration()], expected
+                )
+
+    def test_an_unset_grant_ttl_is_accepted(self):
+        """None and "" select the default lifetime, as the README says."""
+        for ttl in (None, ""):
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_GRANT_TTL=ttl
+                ),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_grant_ttl_outside_one_second_to_a_day_is_an_error(self):
+        """A longer grant defeats a step-up that asks for a fresh factor."""
+        for ttl in (0, -5, "five", " 300", True, float("inf"), 1.5, 10**12):
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_GRANT_TTL=ttl
+                ),
+            ):
+                self.assertEqual(
+                    [e.id for e in check_step_up_configuration()], ["oidc.E003"]
+                )
+
+    def test_shapes_that_work_at_runtime_are_accepted(self):
+        """A frozenset level list, numeric-string time settings, an explicit
+        MAX_AGE of None (sent as 0) and a blank PROMPT (which sends no prompt
+        parameter) all work when a step-up runs, so refusing them at startup
+        would be wrong."""
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+                SATISFIED_BY=frozenset({"gold"}),
+                MAX_AUTH_AGE_SECONDS="600",
+                MAX_AGE="",
+                AUTH_TIME_SKEW_SECONDS="5",
+                PROMPT="",
+            ),
+            STEP_UP_GRANT_TTL="300",
+        ):
+            self.assertEqual(check_step_up_configuration(), [])
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=_with_step_up(MAX_AGE=None)):
+            self.assertEqual(check_step_up_configuration(), [])
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+                REQUIRE_AUTH_TIME=False,
+                REQUIRE_VERIFIED_EMAIL=False,
+                AUTH_TIME_SKEW_SECONDS=0,
+            )
+        ):
+            self.assertEqual(check_step_up_configuration(), [])
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+                SUBJECT_CLAIM=None, SUBJECT_FIELD="email"
+            )
+        ):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_login_uri_that_cannot_be_parsed_does_not_blame_step_up(self):
+        """The login setting is not the step-up one, so it is not reported
+        as the step-up REDIRECT_URI."""
+        servers = _with_step_up()
+        servers["kc"] = {**servers["kc"], "REDIRECT_URI": "https://app:99999/cb"}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+            REDIRECT_URI="https://app.example/api/oidc/kc/callback"
+        )
+    )
+    def test_a_path_prefix_is_removed_before_the_route_is_found(self):
+        """A deployment under ``FORCE_SCRIPT_NAME`` serves the login callback
+        there. The prefix is the only one a management command can see."""
+        with override_settings(FORCE_SCRIPT_NAME="/api"):
+            self.assertEqual(
+                [e.id for e in check_step_up_configuration()], ["oidc.E003"]
+            )
+        with override_settings(FORCE_SCRIPT_NAME=None):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_cache_that_does_not_wait_for_replies_is_an_error(self):
+        """A grant could be spent twice."""
+        noreply = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.memcached.PyMemcacheCache",
+                "LOCATION": "127.0.0.1:11211",
+                "OPTIONS": {"default_noreply": True},
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=noreply):
+            self.assertEqual(
+                [e.id for e in check_step_up_configuration()], ["oidc.E003"]
+            )
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}},
+            CACHES=noreply,
+        ):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}})
+    def test_no_step_up_server_is_silent(self):
+        """An empty STEP_UP block means step-up is off for that server."""
+        self.assertEqual(check_step_up_configuration(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"kc": {**KEYCLOAK, "STEP_UP": True}}
+    )
+    def test_the_warnings_survive_a_step_up_that_is_not_a_dict(self):
+        """System checks run on every manage.py command; one that raises
+        takes all of them down."""
+        self.assertEqual(check_step_up_demands_fresh_authentication(), [])
+
+
+class TestChecksSurviveBadServers(TestCase):
+    """A check that raises takes every other check down with it."""
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": "not a dict"})
+    def test_a_server_that_is_not_a_dict_does_not_crash_the_step_up_checks(self):
+        """Only the step-up checks. The older request-mode check is not
+        covered here."""
+        self.assertEqual(check_step_up_configuration(), [])
+        self.assertEqual(check_step_up_demands_fresh_authentication(), [])
+        self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])

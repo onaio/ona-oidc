@@ -86,13 +86,346 @@ OPENID_CONNECT_AUTH_SERVERS = {
         "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
         "RESPONSE_TYPE": "id_token",
         "RESPONSE_MODE": "form_post",
+        "REQUEST_MODE": "form_post",
+        "ISSUER": "https://login.microsoftonline.com/<tenant-id>/v2.0",
         "USE_NONCES": True,
         "NONCE_CACHE_TIMEOUT": 1800,
+        "CHECK_EMAIL_VERIFIED": False,
+        "REQUIRE_VERIFIED_EMAIL": False,
     }
 }
 ...
 
 ```
+
+`REQUEST_MODE` sets how the authorization code exchange sends the client
+credentials to `TOKEN_ENDPOINT`. The default, `form_post`, sends them in the
+request body. `query` puts them in the URL, where proxy and provider logs keep
+them. Use it only for a provider that requires it. `manage.py check` warns
+(`oidc.W003`) for each auth server in query mode. To keep query mode, add
+`"oidc.W003"` to `SILENCED_SYSTEM_CHECKS`.
+
+### Request timeouts
+
+Every request to the provider gives up after `REQUESTS_TIMEOUT` seconds:
+the JWKS fetch, the code exchange and the userinfo request. The default
+is `(5, 30)`, which allows 5 seconds to connect and 30 to read. Set it per
+auth server to a positive number or a `(connect, read)` pair. Any other
+value, including `None`, raises `ImproperlyConfigured`. When a request
+times out, the user gets the page that asks them to sign in again.
+
+`OPENID_IMPORT_USER` takes the same `REQUESTS_TIMEOUT` key for the
+admin's token and search requests.
+
+### ID token validation
+
+ID tokens must be signed with an algorithm in the per-server
+`ID_TOKEN_ALLOWED_ALGORITHMS` list and carry `exp`, `iat`, `aud` and `sub`
+claims; tokens that do not are rejected. The list defaults to the
+RSA family (`RS256`/`RS384`/`RS512`/`PS256`/`PS384`/`PS512`) and may
+only contain algorithms from that family — set it to a subset, e.g.
+`["RS256"]`, to accept exactly what your provider signs with. Any
+other value raises `ImproperlyConfigured`. A token with more than one
+distinct audience must also carry an `azp` claim equal to `CLIENT_ID`.
+The `sub` and `azp` checks are on by default, and each can be turned
+off per server. Set `ID_TOKEN_REQUIRE_SUB` to `False` for a provider
+that omits `sub`. Set `ID_TOKEN_VERIFY_AZP` to `False` only for a
+provider that sends several audiences without `azp`. Turning it off
+also accepts a token whose `azp` names another client. When
+`ISSUER` is set, the token's `iss` claim must match it exactly; use the
+`issuer` value from the provider's
+`/.well-known/openid-configuration` document. For Microsoft
+Entra ID that value contains your tenant id — tokens never carry the
+literal `common`, so a multi-tenant app on the `common` endpoint
+cannot use a single exact-match `ISSUER` and should leave it unset.
+When `ISSUER` is not set, the `iss` claim is not checked and every
+verification logs a warning; a future release will require the
+setting.
+
+### Verified email addresses
+
+The callback signs a user in to the existing account whose email matches
+the `email` claim or, without one, any entry of the `emails` claim. A
+provider that lets people register can issue a token for an address they
+never proved they own. Set `CHECK_EMAIL_VERIFIED` to `True` on an auth
+server to refuse such logins. The callback then refuses a login whose
+claims carry an address and an `email_verified` claim that is not `true`
+or the string `"true"`. The string may have any case and surrounding
+spaces. A refused login neither links nor creates an account. The
+setting is off by default. Every auth server signs in to the same
+accounts, so turn the check on for each server whose users can register
+their own addresses.
+
+Blank addresses never match an account, whatever the settings. The
+callback ignores an `email` claim or `emails` entry that is empty, only
+spaces, or not a string, and an SSO cookie with a blank value signs in
+to no account. Claims left with no address are handled like claims that
+never had one. The callback falls back to the userinfo endpoint, which
+needs an access token, so with the default `id_token` response type the
+login is refused. An account created without an address gets only the
+`default` entry of `USER_DEFAULTS`.
+
+Some providers, such as Microsoft Entra ID, omit the claim. With the
+check on, their addresses are trusted. Set `REQUIRE_VERIFIED_EMAIL` to
+`True` to also refuse logins that carry an address but no
+`email_verified` claim. `REQUIRE_VERIFIED_EMAIL` turns the check on by
+itself.
+
+Some providers send `false` for users an admin created or imported
+without verifying their address, as Keycloak does. With the check on,
+those users get a 401 page until the address is verified at the
+provider.
+
+The check trusts one `email_verified` claim for every address the
+callback matches. Don't rely on it if your provider lists unverified
+addresses in `emails`, or if `MAP_CLAIM_TO_MODEL` maps another claim
+onto `email`.
+
+By default, step-up identifies the user by the claim that
+`MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
+`emails`. Only `email` and `emails` are compared without regard to case.
+Other claims, such as `sub` or a `upn` mapped onto `email`, must match
+exactly, and the check below does not apply to them. When both `email` and
+`emails` map onto the field, step-up reads `email`, which falls back to
+`emails`. When another claim maps onto the field too, the last such entry
+in `MAP_CLAIM_TO_MODEL` wins. Set `SUBJECT_CLAIM` to choose the claim
+yourself.
+
+A binding by email is only as safe as the app's control over email changes.
+A stolen session that can change the account's email to an address the
+attacker holds at the provider then passes every step-up with the
+attacker's own factor. So changing a user's email must itself require a
+step-up.
+
+When the claim is `email` or `emails`, step-up accepts the token only when
+the address that matched is the `email` claim, and `email_verified` is
+`true` or the string `"true"` in any case, whatever the login settings
+are. Otherwise it refuses with
+`email_unverified`. `email_verified` covers only the `email` claim, so a
+match in the `emails` list is refused. Without this check, an attacker
+with the user's password could pass step-up as a provider account that
+holds the user's address, with their own factor. Providers that omit the
+claim, such as Microsoft Entra ID, and providers that send only `emails`,
+such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
+`False` in the server's `STEP_UP` block only for a provider that proves
+address ownership in a different way. Step-up then applies the server's
+`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. An app
+that builds its own step-up callback must call `verify_email_verified`
+itself.
+
+### Step-up authentication
+
+Step-up asks the provider for a new second factor before one action. Step-up
+sends `max_age`, then checks the assurance claim and `auth_time` in the
+token. No request parameter proves which factor the user used. A provider
+can refresh `auth_time` and keep the assurance level of the earlier
+session, so configure the provider to require the factor that the level
+names on every step-up.
+
+Step-up always uses the authorization code flow with S256 PKCE, whatever
+the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
+are. The server needs a `TOKEN_ENDPOINT` that is an absolute http or https
+URL, and the provider client must allow the code flow.
+
+Add a `STEP_UP` block to the auth server:
+
+```python
+OPENID_CONNECT_AUTH_SERVERS = {
+    "keycloak": {
+        # ...the login settings...
+        "STEP_UP": {
+            "REDIRECT_URI": "https://app.example/stepup/callback",
+            "CLAIM": "acr",
+            "SATISFIED_BY": ["gold"],
+        },
+    },
+}
+STEP_UP_POPUP_ORIGIN = "https://app.example"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with no fragment. It must not go to the login callback. |
+| `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
+| `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
+| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
+| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
+| `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token without a numeric `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. A numeric `auth_time` must still not be before the flow started. |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model. See [Verified email addresses](#verified-email-addresses). |
+| `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
+
+`STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
+from 1 to 86400 seconds. The default is 300. A time setting may be an int
+or text of digits, such as `"300"`. `None` or `""` means the default. At
+run time, a bad time setting falls
+back to its default, and the `oidc.E003` system check refuses a bad value
+in any of these settings. The cache must be shared by
+every process, and it must confirm each write and delete.
+
+### Wiring a step-up callback
+
+1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
+   context)`. It returns the provider URL to open in a popup, and the
+   state. Put what the callback needs to check in `context`: the user's
+   id, the action and a random binding that you also store in the session
+   that starts the flow. The id and the action alone also match another
+   session of the same user. It raises `ValueError` for a server that
+   is not configured or not set up for step-up, and `CacheWriteFailed` when the cache does not
+   store the state.
+2. Serve the step-up `REDIRECT_URI` with a view that uses
+   `oidc.stepup_viewsets.StepUpCallbackMixin`. Override
+   `verify_step_up_context` to compare the stored `context` with the
+   request. The default refuses every callback with `state_unbound`.
+   Override `on_step_up_verified` to return what the proven factor gives,
+   for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
+3. In the view, read `code` and `state` from the callback, and call
+   `complete_step_up(request, code, state)`. Then return
+   `step_up_popup_response(result, reason)`. When the provider sends
+   `error` and no code, the result is `None` and the reason is
+   `code_absent`. The code and the state arrive in the query, so set the
+   reporter in [Credentials in error reports](#credentials-in-error-reports).
+4. When the gated request arrives with the grant, call
+   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
+   spent once.
+
+```python
+import secrets
+
+from django.utils.crypto import constant_time_compare
+from django.views import View
+
+from oidc.stepup import build_step_up_url
+from oidc.stepup_viewsets import StepUpCallbackMixin
+
+
+def start_step_up(request, action):
+    binding = secrets.token_urlsafe(32)
+    request.session["step_up_binding"] = binding
+    context = {"user": request.user.pk, "action": action, "binding": binding}
+    return build_step_up_url("keycloak", context)
+
+
+class StepUpCallback(StepUpCallbackMixin, View):
+    def verify_step_up_context(self, request, context):
+        expected = request.session.get("step_up_binding")
+        presented = context.get("binding")
+        if not isinstance(expected, str) or not isinstance(presented, str):
+            return "state_unbound"
+        if not constant_time_compare(expected, presented):
+            return "state_unbound"
+        if context.get("user") != request.user.pk:
+            return "state_unbound"
+        return None
+```
+
+A new flow replaces the binding, so only the latest flow in a session can
+complete.
+
+### Step-up popup
+
+A step-up callback built on `StepUpCallbackMixin` answers with a page
+that posts the result to the window that opened it. Set
+`STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
+`step_up_popup_origin` on the view to use a different origin for that view.
+The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
+
+The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
+or `{"type": "oidc-step-up", "error": "<reason>"}`. `grant` is present only
+when `on_step_up_verified` returns a string that is not empty. Any window can post a message
+of that shape, so the opening page must check that `event.origin` is the
+callback's origin and that `event.source` is the popup it opened. A forged
+grant fails on the server, but a page that only shows "verified" could
+show it when it is not true.
+
+The page that opens the popup also needs a compatible
+`Cross-Origin-Opener-Policy`. Django sends `same-origin` by default (see
+`SECURE_CROSS_ORIGIN_OPENER_POLICY`). With that policy on the opening
+page, the popup can lose its opener when it goes to the identity
+provider. The callback page cannot restore the connection, so the popup
+closes and the result does not arrive. Serve the opening page with a
+policy that keeps the connection, for example `same-origin-allow-popups`
+when the provider uses `unsafe-none`.
+
+### The username form
+
+When a new user needs to choose a username, the callback renders
+`oidc/oidc_user_data_entry.html`. The callback keeps the verified token,
+its claims and the login's `state` in the Django cache. The form carries
+only a single-use `login_continuation` key that points at them. The JSON
+rendering of that response carries the same key.
+
+- Every process that serves the callback must share one cache. Django's
+  default `LocMemCache` is per process, so a re-submit that reaches
+  another worker is refused. This applies even with `USE_NONCES=False`.
+- The cache's `delete` must report whether it removed the key. Do not
+  set `default_noreply=True` on a memcached backend.
+- A template override must post `login_continuation` back, not
+  `id_token`:
+
+  ```html
+  <input type="hidden" name="login_continuation" value="{{ login_continuation }}">
+  ```
+
+  A form that posts no continuation is refused, and the callback logs a
+  warning.
+- The form lasts `NONCE_CACHE_TIMEOUT` seconds at most, and never longer
+  than the ID token would still verify. `NONCE_CACHE_TIMEOUT` must be
+  positive. With `USE_PKCE`, the re-submit
+  also needs the PKCE verifier, which expires `PKCE_CODE_CHALLENGE_TIMEOUT`
+  seconds after the login started.
+### Browser binding (login CSRF)
+
+Every login carries a `state` value, and the login start records it
+against the browser that started it. The callback only honours an
+authorization response whose echoed `state` was recorded for the
+browser it arrives in, so an attacker cannot replay a response
+captured in one browser into another to log a victim into the
+attacker's account (RFC 9700 §4.4).
+
+The browser is identified by a random, `HttpOnly` session cookie
+(`oidc_login_browser_form_post` or `oidc_login_browser_query`, one per
+response mode). The first login start sets it and later starts reuse
+it unchanged. The recorded logins are kept in Django's cache.
+
+- A browser can have up to six pending logins per response mode, in
+  any mix of tabs and configured providers, and each one completes
+  independently. A start beyond six is refused with a "too many
+  sign-ins in progress" page, and the six pending logins are kept.
+  A pending login expires 30 minutes after it starts. A login that
+  succeeds or fails frees its place at once. A login waiting on the
+  username form keeps its place for as long as the form can be
+  submitted, then frees it.
+- Two logins started at the same moment from a browser that has no
+  identifier cookie yet cannot be told apart from two browsers. The
+  one whose response the browser stores last completes; the other
+  fails once, and retrying it succeeds.
+- **`ENFORCE_BROWSER_BINDING`** (`bool`, default `True`), per auth
+  server. Set it to `False` only for deployments whose logins do not
+  start at this application's login endpoint, such as IdP-initiated
+  logins from the provider's own portal. Those logins can never carry
+  the cookie, so the callback would always reject them.
+- With `RESPONSE_MODE=form_post` the IdP delivers the response as a
+  cross-site POST, so the cookie carries `SameSite=None; Secure` and
+  the deployment must run over HTTPS. `query` mode uses
+  `SameSite=Lax`, with `Secure` set when Django sees the request as
+  HTTPS. A deployment that terminates TLS at a proxy needs Django's
+  `SECURE_PROXY_SSL_HEADER` configured, and the proxy sending the
+  matching header, for Django to see HTTPS.
+- The default cache must be shared by every worker process and
+  support an atomic `add`: Redis, Memcached or the database cache.
+  Local-memory caching works for a single process only. With binding
+  enforced, the dummy and file-based caches fail at startup with
+  `ImproperlyConfigured`. Size the cache so it does not evict entries
+  younger than 30 minutes, as the PKCE and `next=` handling already
+  require; an evicted entry fails that login once. On the database
+  cache, starts racing for a slot whose entry just expired can
+  briefly let a seventh login in.
+- The login endpoint is unauthenticated and writes cache entries per
+  start, so rate-limit it as you would any unauthenticated endpoint.
+- Logins in flight when this feature is first deployed predate the
+  cookie, so the callback rejects them; retrying the login recovers.
 
 ### SSO cookie security
 
@@ -113,9 +446,64 @@ The `SSO` cookie emitted on successful authentication honours these keys:
 - **`SSO_COOKIE_HTTPONLY`** (`bool`, default `True`). Leave on unless you
   have a specific reason to expose the cookie to JavaScript.
 - **`SSO_COOKIE_PATH`** (`str`, default `"/"`).
+- **`SSO_COOKIE_DOMAIN`** (`str | None`, default `"localhost"`). A provider in
+  `OPENID_CONNECT_AUTH_SERVERS` can set its own `SSO_COOKIE_DOMAIN`, which
+  wins over this one for logins and logouts through that provider, including
+  `None` for a host-only cookie. Set it when one install serves clients on
+  different parent domains, so each client's browser receives the cookie its
+  login set. That provider's `REDIRECT_URI` and its `logout` route in
+  `oidc.urls` must be served from a host under its domain (the same host,
+  for `None`), or browsers ignore the cookie change without an error. A
+  viewset subclass that sets or deletes the cookie itself should take its
+  domain from `sso_cookie_domain(auth_server)`, and one that calls
+  `generate_successful_response` must pass `auth_server`. Logout deletes the
+  cookie on that provider's domain only, so keep provider domains from
+  overlapping each other or the global one. After changing a provider's
+  domain, cookies set on the old one survive logout until they expire.
+
+The cookie's JWT carries `iat` and `exp` claims: the token expires
+`SSO_COOKIE_MAX_AGE` seconds after it is minted, or after 7 days when
+`SSO_COOKIE_MAX_AGE` is not set. Tokens minted by older releases have
+no `exp` and are rejected; their holders are sent through the OIDC
+login flow once more after upgrading.
+
+`JWT_SECRET_KEY` is required for the SSO features: minting the cookie and
+verifying it with `authenticate_sso` both raise `ImproperlyConfigured`
+when it is missing or empty. Invalid tokens (bad signature, malformed
+value, expired) are an authentication miss — `authenticate_sso` returns
+`None` rather than raising.
 
 Future work: once `Secure=True` is enforced cohort-wide, the cookie name
 can migrate to `__Secure-SSO` for browser-enforced guarantees.
+
+### Credentials in error reports
+
+The token exchange, `authenticate_sso`, the viewsets' token-handling methods
+and the admin user search hide their local variables, and those of every
+function they call, from Django error reports. The viewsets also mask every POSTed value. A subclass that
+sets its own `renderer_classes` should render HTML with
+`oidc.renderers.SensitiveTemplateHTMLRenderer`. Django renders the username
+form after the view returns, and a plain `TemplateHTMLRenderer` lets an error
+report show the sign-in data the form carries. Sentry reads frame locals
+itself and ignores these markers, so hosts that use Sentry need their own
+scrubbing.
+
+A provider that returns to a callback with GET puts the authorization code
+and the state in the query. When an error escapes the callback, for example
+from a step-up hook, Django's report shows them in the request URL, the GET
+parameters, `QUERY_STRING` and every request in the traceback. Set both of
+these to hide them:
+
+```python
+DEFAULT_EXCEPTION_REPORTER = "oidc.error_reports.CallbackExceptionReporter"
+DEFAULT_EXCEPTION_REPORTER_FILTER = (
+    "oidc.error_reports.CallbackExceptionReporterFilter"
+)
+```
+
+They replace the values of `code`, `state`, `id_token` and `access_token`
+in those fields, in `REQUEST_URI`, `RAW_URI` and the POST parameters, and
+only when `DEBUG` is off, as Django's filter does.
 
 ### Forwarding query parameters to the authorization endpoint
 
@@ -261,6 +649,7 @@ OPENID_IMPORT_USER = {
         "preferred_username": "username",
     },
     "SEARCH_RESULTS_PATH": "data.results",  # Optional: JSON path to user list in response
+    "REQUESTS_TIMEOUT": (5, 30),  # Optional: (connect, read) seconds for each request
 }
 ```
 
@@ -270,3 +659,37 @@ OPENID_IMPORT_USER = {
 2. **Search Users**: In the import form, start typing in the search box to find users from your identity provider
 3. **Select User**: Click on a suggestion to populate the form fields with data from the identity provider
 4. **Complete Import**: Fill in any additional required fields and save the user
+
+## Upgrading
+
+### Login nonces have one shape
+
+`login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
+check looks up only a nonce of that shape. A subclass that overrides
+`login()` and makes its own nonce fails every login while `USE_NONCES` is
+on. While it is off, the `next` redirect is lost. Make the nonce with
+`new_token()`.
+
+### The PKCE helpers are public
+
+`OpenIDClient._generate_pkce_code_verifier` and
+`_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
+`generate_pkce_code_challenge`. The old names still work for one release
+and raise a `DeprecationWarning`. ona-oidc calls only the new names, so an
+override of an old name is no longer called. Rename such overrides.
+
+### Users created by 2.10.0 and earlier have a usable empty password
+
+ona-oidc 2.10.0 and earlier created SSO users with an empty password. Django treats an empty password as usable, so those users can set a local password through the password reset flow. Later releases give new SSO users an unusable password. Existing users keep the empty one.
+
+To remove it, run this once in your project, for example in a data migration:
+
+```python
+from django.contrib.auth import get_user_model
+
+for user in get_user_model().objects.filter(password="").iterator():
+    user.set_unusable_password()
+    user.save(update_fields=["password"])
+```
+
+ona-oidc does not record which users it created, so this changes every user with an empty password. Check first that your project doesn't create users without a password and then rely on the reset email to let them set one, as an invitation flow might. Those users would stop receiving reset emails.

@@ -1,0 +1,46 @@
+"""Tests for module oidc.apps"""
+
+from django.apps import apps
+from django.core.checks import Tags, run_checks
+from django.core.exceptions import ImproperlyConfigured
+from django.test import TestCase
+from django.test.utils import override_settings
+
+from tests.test_checks import _LOCMEM, _with_step_up
+
+
+class ReadyTestCase(TestCase):
+    """Tests for method ready"""
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}},
+        OPENID_CONNECT_AUTH_SERVERS={"default": {"CLIENT_ID": "client"}},
+    )
+    def test_startup_fails_when_binding_cannot_be_stored(self):
+        """Enforced binding on an unsupported cache stops startup."""
+        with self.assertRaises(ImproperlyConfigured):
+            apps.get_app_config("oidc").ready()
+
+    @override_settings(
+        CACHES={
+            "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+        },
+        OPENID_CONNECT_AUTH_SERVERS={"default": {"CLIENT_ID": "client"}},
+    )
+    def test_startup_succeeds_on_a_supported_cache(self):
+        """A supported cache starts without error."""
+        apps.get_app_config("oidc").ready()
+
+
+class TestChecksAreRegistered(TestCase):
+    """A check that is not registered never runs."""
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(CLAIM="", MAX_AGE=600),
+        CACHES=_LOCMEM,
+    )
+    def test_the_app_registers_its_step_up_checks(self):
+        """Through run_checks, so removing a register call fails this test."""
+        ids = {message.id for message in run_checks(tags=[Tags.security])}
+
+        self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002"} <= ids)

@@ -12,27 +12,44 @@ identity-provider knowledge, not application policy:
 * ``acr`` on its own is session state. Measured on Keycloak 26: once a session
   has reached a level, every later authorization request for that level
   returns the claim with the ORIGINAL ``auth_time`` and prompts the user for
-  nothing. Only ``max_age=0`` forces a fresh factor, which is why MAX_AGE is
-  sent unconditionally and defaults to 0.
+  nothing. ``max_age=0`` asks the provider to authenticate the user again,
+  which is why MAX_AGE is sent unconditionally and defaults to 0.
+* No request parameter proves which factor the user used. A provider can
+  refresh ``auth_time`` and keep the assurance level of the earlier session.
+  The provider must enforce the factor that the level names on every
+  step-up. For the factor itself, this module checks only the claim and
+  the time it gets back.
 
 Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
 """
 
+import ipaddress
 import json
 import logging
 import math
-import secrets
+import re
 import time
+import uuid
 from html import escape
-from typing import Any, Optional, Tuple
-from urllib.parse import urlencode
+from typing import Any, Callable, Optional, Tuple
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
 from django.core.cache import cache
+from django.views.decorators.debug import sensitive_variables
 
 from oidc import settings as default_settings
-from oidc.client import OpenIDClient
+from oidc.client import NonceVerificationFailed, OpenIDClient
+from oidc.utils import (
+    CacheWriteFailed,
+    add_to_cache,
+    email_claim_is_unverified,
+    is_token,
+    new_token,
+    parse_seconds,
+    without_blank_emails,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +61,23 @@ STEP_UP_STATE_TTL = 5 * 60
 #: ``auth_time`` with local time.
 AUTH_TIME_LEEWAY_SECONDS = 60
 
+#: How far ``auth_time`` may fall before the start of the flow. Set
+#: ``STEP_UP["AUTH_TIME_SKEW_SECONDS"]`` only when the provider clock runs
+#: behind this server. Each second lets a provider that ignores ``max_age=0``
+#: reuse a session that is that much older.
+DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
+
 DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 
+#: The most any step-up time setting may be. An older authentication is not a
+#: fresh factor.
+TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
+
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
+
+#: The state record's name for its auth server. It is not ``auth_server``,
+#: because the login nonce check accepts a cached dict by that key.
+_STATE_SERVER = "step_up_auth_server"
 
 
 def _step_up_state_key(state: str) -> str:
@@ -71,7 +102,32 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
     (RFC 6749 4.1.3), and the login callback establishes a session, so a
     step-up sent there would re-authenticate the user as a side effect.
     """
-    return step_up_config(auth_server).get("REDIRECT_URI")
+    uri = step_up_config(auth_server).get("REDIRECT_URI")
+    return uri if isinstance(uri, str) and uri.strip() else None
+
+
+def step_up_state_auth_server(state: str) -> Optional[str]:
+    """The auth server an outstanding step-up was started against."""
+    stashed = _read_state(_step_up_state_key(state)) if is_token(state) else None
+    return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
+
+
+def _read_state(key: str) -> Any:
+    """The stored state, or None when the cache cannot be reached. The log
+    gives only the error type, because the message can contain the key."""
+    try:
+        return cache.get(key)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("step-up: could not read the state (%s)", type(error).__name__)
+        return None
+
+
+def _delete_state(key: str) -> bool:
+    try:
+        return bool(cache.delete(key))
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("step-up: could not delete the state (%s)", type(error).__name__)
+        return False
 
 
 def find_step_up_auth_server() -> Optional[str]:
@@ -83,6 +139,8 @@ def find_step_up_auth_server() -> Optional[str]:
     return None
 
 
+# Hides the PKCE verifier, the state and the nonce from error reports.
+@sensitive_variables()
 def build_step_up_url(
     auth_server: str, context: Optional[dict] = None
 ) -> Tuple[str, str]:
@@ -91,55 +149,91 @@ def build_step_up_url(
     ``context`` is opaque to this module and handed back by
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
+
+    :raises ValueError: when the server is not configured or has no
+        ``STEP_UP`` block, has no authorization endpoint, an
+        authorization endpoint that cannot be parsed, no absolute http or
+        https token endpoint, no step-up ``REDIRECT_URI`` or no valid
+        ``SATISFIED_BY``.
+    :raises CacheWriteFailed: when the cache does not store the state, or
+        cannot be reached. The provider would otherwise prompt the user for a
+        flow that cannot complete.
     """
+    config = step_up_config(auth_server)
+    if not config:
+        raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
     client = OpenIDClient(auth_server)
     if not client.authorization_endpoint:
         raise ValueError(f"auth server {auth_server!r} has no AUTHORIZATION_ENDPOINT")
-    config = step_up_config(auth_server)
+    # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
+    if not is_http_url(client.token_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
+        )
     redirect_uri = step_up_redirect_uri(auth_server)
     if not redirect_uri:
         raise ValueError(f"auth server {auth_server!r} has no step-up REDIRECT_URI")
+    # Without valid levels the callback refuses every token, so the user would
+    # prove a factor for nothing.
+    satisfied_by = _satisfied_by(config)
+    if not satisfied_by:
+        raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
 
     verifier = client.generate_pkce_code_verifier()
     challenge = client.generate_pkce_code_challenge(verifier)
-    state = _new_state()
+    state = new_token()
+    nonce = new_token()
+    # Built before the state is stored, so that an endpoint that cannot be
+    # parsed leaves no state behind.
+    url = _authorization_url(
+        client, config, satisfied_by, redirect_uri, state, nonce, challenge
+    )
 
-    cache.set(
+    add_to_cache(
         _step_up_state_key(state),
         {
             "code_verifier": verifier,
             "context": context or {},
-            "auth_server": auth_server,
+            _STATE_SERVER: auth_server,
             "started_at": time.time(),
+            "nonce": nonce,
+            # The token request must send the URI that this request sent.
+            "redirect_uri": redirect_uri,
         },
         STEP_UP_STATE_TTL,
+        "step-up state",
     )
 
-    # Cached the way login() caches it, because verify_and_decode_id_token
-    # reads the nonce from the cache for both flows. An uncached nonce fails
-    # verification.
-    nonce = _new_state()
-    if client.cache_nonces:
-        cache.set(
-            nonce,
-            {"auth_server": auth_server, "redirect_after": None},
-            client.nonce_cache_timeout,
-        )
+    return url, state
 
+
+def _authorization_url(
+    client: OpenIDClient,
+    config: dict,
+    satisfied_by: Tuple[str, ...],
+    redirect_uri: str,
+    state: str,
+    nonce: str,
+    challenge: str,
+) -> str:
+    """The provider's authorization URL for one step-up flow.
+
+    :raises ValueError: when the authorization endpoint cannot be parsed.
+    """
     params = {
         "client_id": client.client_id,
         "response_type": "code",
-        # The provider's own scope, not a bare ``openid``: a subject check
-        # needs whichever claim identifies the user, and asking for less than
-        # the login flow does would strip it from the token.
+        # The provider's own scope, not a bare ``openid``. The subject check
+        # needs the claim that identifies the user, and a narrower scope than
+        # login's would leave it out of the token.
         "scope": client.scope,
         "redirect_uri": redirect_uri,
         "state": state,
         "nonce": nonce,
         "code_challenge": challenge,
-        "code_challenge_method": client.pkce_code_challenge_method,
+        "code_challenge_method": "S256",
         # Not optional. See the module docstring.
-        "max_age": config.get("MAX_AGE") or 0,
+        "max_age": _max_age(config),
         # WSO2 Identity Server leaves auth_time out of the ID token for
         # max_age=0 unless it is requested as an essential claim.
         "claims": json.dumps(
@@ -147,13 +241,11 @@ def build_step_up_url(
         ),
     }
 
-    # acr_values is the standard request parameter (OIDC Core 3.1.2.1) and only
-    # meaningful when acr is what we are going to read back. A provider keyed
-    # on amr or tfp has no standard way to be asked, and is configured on its
-    # own side to always emit them.
-    satisfied_by = _satisfied_by(config)
-    if satisfied_by and config.get("CLAIM") == "acr":
-        params["acr_values"] = " ".join(str(value) for value in satisfied_by)
+    # acr_values (OIDC Core 3.1.2.1) only means something when acr is the
+    # claim read back. Providers keyed on amr or tfp have no standard request
+    # parameter, so they are configured to always emit the claim.
+    if config.get("CLAIM") == "acr":
+        params["acr_values"] = " ".join(satisfied_by)
 
     # For providers that do not honour max_age. Azure AD B2C documents only
     # prompt=login as the way to make the user sign in again.
@@ -161,39 +253,130 @@ def build_step_up_url(
     if prompt:
         params["prompt"] = prompt
 
-    return f"{client.authorization_endpoint}?{urlencode(params)}", state
+    return _with_query(client.authorization_endpoint, params)
 
 
+def seconds_setting(
+    config: dict, key: str, default: int, minimum: int = 1
+) -> Optional[int]:
+    """``config[key]`` as whole seconds up to a day, ``default`` when it is
+    unset, None or ``""``, or None when it is not valid.
+
+    At run time a caller uses a safe default for None. The ``oidc.E003``
+    system check reports it.
+    """
+    value = config.get(key)
+    if value is None or value == "":
+        return default
+    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
+
+
+def _max_age(config: dict) -> int:
+    """0 for a bad value, so that it cannot lose the forced prompt."""
+    return seconds_setting(config, "MAX_AGE", 0, minimum=0) or 0
+
+
+def _with_query(endpoint: str, params: dict) -> str:
+    """``endpoint`` with ``params`` added to the query that it has.
+
+    Azure AD B2C, for example, names the user flow in that query. A parameter
+    in both keeps the value from ``params``, so ``max_age=0`` always applies.
+    """
+    parts = urlsplit(endpoint)
+    kept = [
+        (name, value)
+        for name, value in parse_qsl(parts.query, keep_blank_values=True)
+        if name not in params
+    ]
+    return urlunsplit(parts._replace(query=urlencode([*kept, *params.items()])))
+
+
+# Hides the code, the state and the PKCE verifier from error reports, also
+# for a caller that does not use StepUpCallbackMixin.
+@sensitive_variables()
 def redeem_step_up(
-    auth_server: str, code: str, state: str
+    auth_server: str,
+    code: str,
+    state: str,
+    *,
+    check_context: Callable[[dict], Optional[str]],
 ) -> Tuple[Optional[dict], dict, Optional[str]]:
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``exchange_failed`` or ``auth_time_stale``. The state is burned before the
+    ``code_absent``, ``exchange_failed``, ``nonce_mismatch``,
+    ``auth_time_stale`` or the
+    reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
+
+    ``check_context`` gets the stored context before the state is burned, and
+    returns None to accept or a refusal reason. Any other value, such as
+    ``False`` or ``""``, refuses with ``state_unbound``. It binds the flow to
+    the session that started it, so it is required. A refused callback leaves the state, so a
+    callback from another session cannot cancel the flow.
+
+    Returned claims are not yet proof of anything. Call :func:`verify_subject`,
+    :func:`verify_email_verified` and :func:`verify_assurance` on them, as
+    :class:`oidc.stepup_viewsets.StepUpCallbackMixin` does.
     """
+    if not is_token(state):
+        logger.warning("step-up: malformed state")
+        return None, {}, "state_unknown"
     key = _step_up_state_key(state)
-    stashed = cache.get(key)
-    if stashed is None:
+    stashed = _read_state(key)
+    if not isinstance(stashed, dict):
         logger.warning("step-up: unknown or expired state")
         return None, {}, "state_unknown"
-    # Delete-as-check, as in spend_grant: of two callbacks racing on one
-    # state, only one goes on to exchange.
-    if not cache.delete(key):
-        logger.warning("step-up: state already consumed")
-        return None, stashed.get("context", {}), "state_unknown"
 
     context = stashed.get("context", {})
     # Bind the exchange to the server the flow was started against. The callback
     # names the server, but with more than one step-up server a flow begun for B
-    # must not be redeemed with A's client_id/secret/endpoints.
-    bound_server = stashed.get("auth_server")
-    if bound_server and bound_server != auth_server:
+    # must not be redeemed with A's client ID, secret and endpoints. The state
+    # stays, so the callback for the correct server can still complete it.
+    if stashed.get(_STATE_SERVER) != auth_server:
         logger.warning("step-up: callback auth server does not match the state")
+        return None, {}, "state_unknown"
+    refusal = check_context(context)
+    if refusal is not None:
+        reason = refusal if isinstance(refusal, str) and refusal else "state_unbound"
+        return None, context, reason
+    # Delete-as-check, as in spend_grant: of two callbacks racing on one
+    # state, only one goes on to exchange.
+    if not _delete_state(key):
+        logger.warning("step-up: state already consumed")
         return None, context, "state_unknown"
-    auth_server = bound_server or auth_server
+    # A provider that refuses or a user who cancels returns ``error`` and no
+    # code. The flow is over, so the state is spent, but no token request is
+    # sent.
+    if not isinstance(code, str) or not code:
+        logger.warning("step-up: the callback carries no authorization code")
+        return None, context, "code_absent"
 
+    claims, reason = _exchange(auth_server, code, stashed)
+    if claims is None:
+        return None, context, reason
+
+    skew = _auth_time_skew(step_up_config(auth_server))
+    if _authenticated_before(claims, stashed.get("started_at"), skew):
+        # A provider that ignores max_age=0 answers from the existing session
+        # with its original auth_time. That time can be recent and still
+        # predate this flow.
+        logger.warning("step-up: auth_time predates the step-up request")
+        return None, context, "auth_time_stale"
+
+    return claims, context, None
+
+
+@sensitive_variables()
+def _exchange(
+    auth_server: str, code: str, stashed: dict
+) -> Tuple[Optional[dict], Optional[str]]:
+    """``(claims, reason)`` from the code exchange, checked against the nonce
+    that ``stashed`` holds."""
+    nonce = stashed.get("nonce")
+    if not nonce:
+        logger.warning("step-up: the state carries no nonce")
+        return None, "nonce_mismatch"
     try:
         # Inside the try because OpenIDClient raises for an unknown auth
         # server, and that is a refusal like any other exchange failure.
@@ -201,74 +384,130 @@ def redeem_step_up(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            redirect_uri=step_up_redirect_uri(auth_server),
+            # A state without a stored URI uses the setting.
+            redirect_uri=stashed.get("redirect_uri")
+            or step_up_redirect_uri(auth_server),
         )
-        claims = client.verify_and_decode_id_token(tokens.get("id_token")) or {}
-    except Exception:  # noqa: BLE001
-        # A provider that is down, a rejected code or a nonce that fails
-        # verification is a refusal, not a traceback.
-        logger.exception("step-up: could not redeem the authorization code")
-        return None, context, "exchange_failed"
-
-    if _authenticated_before(claims, stashed.get("started_at")):
-        # A provider that ignores max_age=0 answers from the existing session
-        # with its original auth_time: recent, but not proved for this flow.
-        logger.warning("step-up: auth_time predates the step-up request")
-        return None, context, "auth_time_stale"
-
-    return claims, context, None
+        id_token = tokens.get("id_token")
+        claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)
+    except NonceVerificationFailed:
+        logger.warning("step-up: the token's nonce is not the one this flow sent")
+        return None, "nonce_mismatch"
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        # A provider that is down or a rejected code is a refusal. The log line
+        # carries no traceback or message, because this frame holds the
+        # provider's tokens and the PKCE verifier.
+        logger.error(
+            "step-up: could not redeem the authorization code from %r (%s)",
+            auth_server,
+            type(error).__name__,
+        )
+        return None, "exchange_failed"
+    return claims or {}, None
 
 
 def _auth_time(claims: dict) -> Optional[float]:
     try:
         auth_time = float(claims["auth_time"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     return auth_time if math.isfinite(auth_time) else None
 
 
-def _authenticated_before(claims: dict, started_at: Optional[float]) -> bool:
+def _max_auth_age(config: dict) -> int:
+    """The default, which is short, for a bad value, so that it cannot remove
+    the limit."""
+    seconds = seconds_setting(
+        config, "MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS
+    )
+    return seconds or DEFAULT_MAX_AUTH_AGE_SECONDS
+
+
+def _auth_time_skew(config: dict) -> int:
+    """0 for a bad value. A skew as long as the age limit would make the
+    start-of-flow check refuse nothing."""
+    skew = seconds_setting(
+        config, "AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS, minimum=0
+    )
+    if skew is None or skew >= _max_auth_age(config):
+        return DEFAULT_AUTH_TIME_SKEW_SECONDS
+    return skew
+
+
+def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) -> bool:
+    """Whether ``auth_time`` is before the flow started.
+
+    The start time is rounded down, because providers send ``auth_time`` in
+    whole seconds.
+    """
     auth_time = _auth_time(claims)
     if auth_time is None or started_at is None:
         return False
-    return auth_time < started_at - AUTH_TIME_LEEWAY_SECONDS
+    return auth_time < math.floor(started_at) - skew
 
 
 def _as_level(value: Any) -> Optional[str]:
     """A claim or configured value as comparable text, or None.
 
     Text, because a level configured as ``2`` is sent in ``acr_values`` as
-    "2" and comes back as the string "2". Never a bool: Python treats True as
-    1, so it would satisfy a level by accident.
+    "2" and comes back as the string "2". Never a bool, because Python treats
+    True as 1 and it would satisfy a level by accident. Never blank or with
+    whitespace, because ``acr_values`` separates levels with spaces.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    return str(value)
+    text = str(value)
+    if not text or any(char.isspace() for char in text):
+        return None
+    return text
 
 
-def _claim_matches(value: Any, accepted: Tuple[Any, ...]) -> bool:
+def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
     """Any-of: a list-valued claim is satisfied by any accepted member.
 
-    A bare string is kept whole: ``set("gold")`` would match a
+    A bare string is kept whole, because ``set("gold")`` would match a
     single-character accepted value by accident. Values that are neither
     text nor whole numbers, such as objects, never match.
     """
     presented = value if isinstance(value, (list, tuple, set)) else [value]
-    wanted = {_as_level(item) for item in accepted} - {None}
-    return any(_as_level(item) in wanted for item in presented)
+    return any(_as_level(item) in accepted for item in presented)
 
 
-def _satisfied_by(config: dict) -> Tuple[Any, ...]:
-    """The accepted claim values, or ``()`` when misconfigured.
+#: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
+#: flow, so a one-shot iterator is refused. A string is refused too, because
+#: it is iterated character by character, and ``"10"`` would accept ``"1"``.
+LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
 
-    A bare string would be iterated character by character, so ``"10"`` would
-    accept ``"1"``.
+
+def parse_levels(value: Any) -> Tuple[str, ...]:
+    """``SATISFIED_BY`` as the level texts to request and to accept.
+
+    A set is sorted, so that every process sends ``acr_values`` in the same
+    order.
+
+    :raises ValueError: with the problem, when ``value`` is not a collection
+        of levels or one of its entries is not a level.
     """
-    value = config.get("SATISFIED_BY") or ()
-    if isinstance(value, str):
-        logger.warning("step-up: SATISFIED_BY must be a list, not a string")
+    if not isinstance(value, LEVEL_COLLECTIONS):
+        raise ValueError("must be a list, tuple or set")
+    parsed = [_as_level(item) for item in value]
+    levels = [level for level in parsed if level is not None]
+    if not parsed:
+        raise ValueError("must list at least one level")
+    if len(levels) != len(parsed):
+        raise ValueError("must hold only ints, or non-blank text with no spaces")
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(levels))
+    return tuple(levels)
+
+
+def _satisfied_by(config: dict) -> Tuple[str, ...]:
+    """The accepted levels, or ``()`` when misconfigured."""
+    try:
+        return parse_levels(config.get("SATISFIED_BY"))
+    except ValueError as error:
+        logger.warning("step-up: SATISFIED_BY %s", error)
         return ()
-    return tuple(value)
 
 
 def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
@@ -294,11 +533,11 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
         logger.warning("step-up: %r was %r, none of %r", name, value, accepted)
         return False, "claim_unmatched"
 
-    # Freshness is a separate question from strength: a level can be satisfied
-    # by an authentication from hours ago, which defeats step-up for revealing
-    # a credential. Deployments whose provider will not return auth_time may
+    # Freshness is checked apart from strength. A level can be satisfied by an
+    # authentication from hours ago, which defeats step-up for revealing a
+    # credential. Deployments whose provider will not return auth_time may
     # keep the prompt and forfeit the proof.
-    if not config.get("REQUIRE_AUTH_TIME", True):
+    if config.get("REQUIRE_AUTH_TIME") is False:
         return True, ""
 
     auth_time = _auth_time(claims)
@@ -308,7 +547,7 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
         )
         return False, "auth_time_absent"
     age = time.time() - auth_time
-    max_age = config.get("MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS)
+    max_age = _max_auth_age(config)
     if age > max_age or age < -AUTH_TIME_LEEWAY_SECONDS:
         return False, "auth_time_stale"
     return True, ""
@@ -329,6 +568,11 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     the user pick another on a clash, and an identity provider may let anyone
     choose theirs.
 
+    An email binding is only as safe as the application's control over email
+    changes. A session that can set the account's email to an address the
+    attacker holds at the provider then passes step-up with the attacker's own
+    factor, so changing the email must itself require a step-up.
+
     ``SUBJECT_CLAIM`` and ``SUBJECT_FIELD`` on the STEP_UP block override this.
     Given only one of them, the other is found through ``MAP_CLAIM_TO_MODEL``.
     """
@@ -337,21 +581,27 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     claim = config.get("SUBJECT_CLAIM")
     field = config.get("SUBJECT_FIELD")
     if claim and not field:
-        # Login reads the ``emails`` list into the email field.
-        field = "email" if claim == "emails" else mapping.get(claim, claim)
+        # Login reads an unmapped ``emails`` list into the email field.
+        field = mapping.get(claim, "email" if claim == "emails" else claim)
     if not claim:
         field = field or "email"
-        claim = {f: c for c, f in mapping.items()}.get(field, field)
+        mapped = [c for c, f in mapping.items() if f == field]
+        # ``email`` falls back to ``emails``, but not the other way round, so
+        # it serves providers that send either one.
+        if "email" in mapped:
+            mapped = [c for c in mapped if c != "emails"]
+        claim = mapped[-1] if mapped else field
     return claim, field
 
 
-def subject_binding_is_safe(config: Optional[dict] = None) -> bool:
-    """Whether step-up can rely on its subject binding to identify the user.
+def binds_to_email_field(config: Optional[dict] = None) -> bool:
+    """Whether the binding reads into the user's email field.
 
-    Safe only when it binds by email, for the reason :func:`subject_binding`
-    gives. Bound to any other field, a user who can rename the account to match
-    a different provider identity passes every gate with that identity's
-    factor, so the application must gate that field against change itself.
+    This says nothing about the claim. A claim other than ``email`` or
+    ``emails`` mapped onto the email field may hold a value that the provider
+    never verifies, and :func:`verify_email_verified` does not check it.
+    Whatever the field, :func:`subject_binding` gives the condition that makes
+    a binding safe.
     """
     _claim, field = subject_binding(config)
     return field == "email"
@@ -360,9 +610,9 @@ def subject_binding_is_safe(config: Optional[dict] = None) -> bool:
 def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether the token describes ``expected``.
 
-    A different question from :func:`verify_assurance`: not "was a factor
-    proved" but "by whom". Without it a step-up is satisfiable by signing in
-    as anybody, because nothing else ties the token to the caller.
+    :func:`verify_assurance` checks that a factor was proved. This checks who
+    proved it. Without it, signing in as anybody satisfies a step-up, because
+    nothing else ties the token to the caller.
 
     ``expected`` is a plain value the caller reads off its own user record,
     because this module does not know the user model. The match uses a
@@ -373,27 +623,157 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     its UserInfo endpoint must be configured to put it in the ID token.
     """
     claim, _field = subject_binding(config)
-    presented = claims.get(claim)
-    if presented is None and claim == "email":
-        # As login does, for providers such as Azure AD B2C that send only
-        # the ``emails`` list.
-        presented = claims.get("emails")
-    # A list-valued claim, such as Azure AD B2C's ``emails``, names the user
-    # if any member does.
-    values = presented if isinstance(presented, (list, tuple)) else [presented]
-    candidates = {str(value).strip().lower() for value in values if value}
+    # Chosen by the claim, not the field. A ``sub`` read into the email field
+    # is still an opaque, case-sensitive identifier.
+    is_email = claim in ("email", "emails")
+    candidates = {
+        _comparable(value, is_email) for value in _presented(claims, claim)
+    } - {None}
+    # A UUIDField gives a UUID object, which a token claim never is.
+    wanted = _comparable(
+        str(expected) if isinstance(expected, uuid.UUID) else expected, is_email
+    )
 
-    # Fails closed on either side being absent: a provider that omits the
-    # claim, or a record with no value, must not read as "nothing to disagree
-    # with, therefore it matches".
-    if not candidates or not expected:
+    # Fail closed when either side is absent. A provider that omits the claim,
+    # or a record with no value, must not count as a match.
+    if not candidates or wanted is None:
         logger.warning("step-up: cannot bind the token to a user (%r claim)", claim)
         return False, "subject_unverifiable"
 
-    if str(expected).strip().lower() not in candidates:
+    if wanted not in candidates:
         logger.warning("step-up: token subject is not the signed-in user")
         return False, "subject_mismatch"
     return True, ""
+
+
+def _presented(claims: dict, claim: str) -> list:
+    """The values of ``claim`` that can name the user.
+
+    Blank addresses are dropped as login drops them, and ``email`` falls back
+    to ``emails`` as login does, for providers such as Azure AD B2C that send
+    only the list. A list-valued claim names the user if any member does.
+    """
+    if claim in ("email", "emails"):
+        cleaned = without_blank_emails(claims)
+        if claim == "email" and "email" in cleaned:
+            return [cleaned["email"]]
+        return cleaned.get("emails", [])
+    value = claims.get(claim)
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _comparable(value: Any, is_email: bool) -> Optional[str]:
+    """``value`` as text to compare, or None when it cannot name a user.
+
+    Only email addresses are trimmed and lowercased. Other identifiers, such
+    as ``sub``, can be case-sensitive, so they must match exactly.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value)
+    if not text.strip():
+        return None
+    return text.strip().lower() if is_email else text
+
+
+def verify_email_verified(
+    auth_server: str, claims: dict, expected: Any, config: dict
+) -> Tuple[bool, str]:
+    """``(satisfied, reason)`` for whether an email binding can be trusted.
+
+    ``expected`` is the value given to :func:`verify_subject`. By default it
+    must be the token's ``email`` claim, and ``email_verified`` must be true.
+    ``email_verified`` covers only the ``email`` claim, so an address that
+    matched through the ``emails`` list is refused. Otherwise an identity
+    that holds the user's address unverified would pass
+    :func:`verify_subject` with its own factor.
+
+    Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
+    a provider that proves address ownership in a different way, or that
+    sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
+    ``REQUIRE_VERIFIED_EMAIL`` then apply, as they do for login.
+
+    It applies only when the bound claim is ``email`` or ``emails``.
+    ``email_verified`` says nothing about another claim mapped onto the email
+    field.
+    """
+    claim, _field = subject_binding(config)
+    if claim not in ("email", "emails"):
+        return True, ""
+    if config.get("REQUIRE_VERIFIED_EMAIL") is False:
+        client = OpenIDClient(auth_server)
+        unverified = client.check_email_verified and email_claim_is_unverified(
+            claims, client.require_verified_email
+        )
+    else:
+        matched_email = _is_the_email_claim(claims, expected)
+        unverified = not matched_email or email_claim_is_unverified(claims, True)
+    if unverified:
+        logger.warning("step-up: the address that matched is not verified")
+        return False, "email_unverified"
+    return True, ""
+
+
+def _is_the_email_claim(claims: dict, expected: Any) -> bool:
+    """Whether ``expected`` is the address in the token's ``email`` claim."""
+    address = _comparable(without_blank_emails(claims).get("email"), True)
+    return address is not None and address == _comparable(expected, True)
+
+
+#: An ASCII host name. A browser converts an international name to this form.
+_HOST_NAME = re.compile(r"[a-z0-9._-]+")
+
+
+def _host_is_usable(hostname: str, bracketed: bool) -> bool:
+    """False for a host that is clearly not valid. It is not a full URL
+    parser, so a browser can still refuse a host that passes."""
+    try:
+        if bracketed:
+            return ipaddress.IPv6Address(hostname).scope_id is None
+        if hostname.rsplit(".", 1)[-1].isdigit():
+            ipaddress.IPv4Address(hostname)
+            return True
+        ascii_name = hostname.encode("idna").decode("ascii")
+    except (ValueError, UnicodeError):
+        return False
+    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
+
+
+def is_http_url(value: Any) -> bool:
+    """Whether ``value`` is an absolute http or https URL."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() in ("http", "https") and bool(parts.hostname) and port != 0
+    )
+
+
+def origin_of(value: Any) -> Optional[str]:
+    """The ``scheme://host[:port]`` of an http or https URL, or None.
+
+    A path is dropped, as browsers drop it from a ``postMessage`` target.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    bracketed = "[" in parts.netloc
+    if "@" in parts.netloc or port == 0:
+        return None
+    if not _host_is_usable(parts.hostname, bracketed):
+        return None
+    host = f"[{parts.hostname}]" if bracketed else parts.hostname
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
 def render_step_up_popup(
@@ -404,50 +784,60 @@ def render_step_up_popup(
 ) -> str:
     """HTML that hands a step-up result to the window that opened it.
 
-    ``target_origin`` is never ``*``: whatever the application passes back is
+    ``grant`` is sent only when it is a string that is not empty. Any other
+    result, such as ``True`` from an application that sets a flag in the
+    session, sends ``verified`` alone, so the opener cannot take it for a
+    grant.
+
+    ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
-    page listening. Returns empty when the origin is unset or ``*``, so a
-    caller can refuse loudly rather than ship a page whose ``postMessage``
-    throws inside a popup where nobody sees it, or posts to anyone.
+    page listening. Returns empty unless ``target_origin`` is an http or
+    https URL, such as ``https://app.example``, with no credentials and no
+    host that is clearly invalid. So a caller can refuse loudly
+    rather than ship a page whose ``postMessage`` throws inside a popup where
+    nobody sees it, or posts to anyone. Only the origin of the URL is used.
 
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
     ``'unsafe-inline'`` blocks the script otherwise.
     """
-    if not target_origin or target_origin.strip() == "*":
+    origin = origin_of(target_origin)
+    if not origin:
         return ""
     if reason:
         message = {"type": "oidc-step-up", "error": str(reason)}
     else:
         message = {"type": "oidc-step-up", "verified": True}
-        if grant:
-            message["grant"] = str(grant)
+        if isinstance(grant, str) and grant:
+            message["grant"] = grant
     # A JavaScript value, so json.dumps rather than HTML escaping. Escaping
     # "<" stops a "</script>" inside it from ending the block early.
     payload = json.dumps(message).replace("<", "\\u003c")
-    origin = json.dumps(str(target_origin)).replace("<", "\\u003c")
+    target = json.dumps(origin).replace("<", "\\u003c")
     nonce_attr = f' nonce="{escape(nonce)}"' if nonce else ""
     return (
         f"<!doctype html><title>Verification</title><script{nonce_attr}>"
-        f"window.opener && window.opener.postMessage({payload}, {origin});"
+        f"window.opener && window.opener.postMessage({payload}, {target});"
         "window.close();"
         "</script><p>You can close this window.</p>"
     )
 
 
-def _new_state() -> str:
-    return secrets.token_urlsafe(32)
-
-
 __all__ = [
+    "CacheWriteFailed",
     "STEP_UP_STATE_TTL",
+    "binds_to_email_field",
+    "origin_of",
     "build_step_up_url",
     "find_step_up_auth_server",
+    "parse_levels",
     "redeem_step_up",
     "render_step_up_popup",
+    "seconds_setting",
     "step_up_config",
     "step_up_redirect_uri",
+    "step_up_state_auth_server",
     "subject_binding",
-    "subject_binding_is_safe",
     "verify_assurance",
+    "verify_email_verified",
     "verify_subject",
 ]
