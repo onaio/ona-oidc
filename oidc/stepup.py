@@ -223,6 +223,10 @@ def _authorization_url(
     params = {
         "client_id": client.client_id,
         "response_type": "code",
+        # Overrides a response_mode in the endpoint's query. The callback
+        # takes GET, and a cross-site form_post can arrive without the
+        # SameSite=Lax session cookie that the context check reads.
+        "response_mode": "query",
         # The provider's own scope, not a bare ``openid``. The subject check
         # needs the claim that identifies the user, and a narrower scope than
         # login's would leave it out of the token.

@@ -355,14 +355,16 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": (
-                    "https://b2c.example/authorize?p=B2C_1_mfa&max_age=600"
+                    "https://b2c.example/authorize"
+                    "?p=B2C_1_mfa&max_age=600&response_mode=form_post"
                 ),
             }
         }
     )
     def test_the_authorization_endpoint_keeps_its_query(self):
         """A second "?" folds client_id into the last configured value, and
-        the provider gets no client_id."""
+        the provider gets no client_id. A form_post response would be a
+        cross-site POST to a GET callback, without the session cookie."""
         url, _ = build_step_up_url("kc")
         parts = urlparse(url)
         query = parse_qs(parts.query)
@@ -371,6 +373,7 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(query["p"], ["B2C_1_mfa"])
         self.assertEqual(query["client_id"], ["app"])
         self.assertEqual(query["max_age"], ["0"])
+        self.assertEqual(query["response_mode"], ["query"])
 
     def test_a_server_without_step_up_is_a_value_error(self):
         """Not a KeyError: callers catch ValueError for setup problems."""
