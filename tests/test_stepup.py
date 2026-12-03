@@ -107,20 +107,36 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
-    @override_settings(
-        OPENID_CONNECT_AUTH_SERVERS={
-            "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": "https://[kc.example/auth"}
-        }
-    )
-    def test_an_endpoint_that_cannot_be_parsed_stores_no_state(self):
-        """The flow fails before the state is stored, and the error report
-        does not show the PKCE verifier, the state or the nonce."""
-        with patch("oidc.stepup.add_to_cache") as store:
+    def test_an_authorization_endpoint_that_is_not_an_http_url_is_refused(self):
+        """The popup would resolve a relative URL against the application's
+        origin, and the flow would fail before it reaches the provider."""
+        for endpoint in (
+            "/authorize",
+            "kc.example/auth",
+            "ftp://kc.example/auth",
+            "https://[kc.example/auth",
+        ):
+            servers = {"kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}}
+            with (
+                self.subTest(endpoint=endpoint),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "AUTHORIZATION_ENDPOINT"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+    def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
+        """The report does not show the PKCE verifier, the state or the
+        nonce."""
+        with patch("oidc.stepup.add_to_cache", side_effect=CacheWriteFailed("x")):
             frames = escaped_frames(
-                lambda: build_step_up_url("kc"), ValueError, "build_step_up_url"
+                lambda: build_step_up_url("kc"),
+                CacheWriteFailed,
+                "build_step_up_url",
             )
 
-        store.assert_not_called()
         secrets_held = {
             name: frames[0].f_locals[name] for name in ("verifier", "state", "nonce")
         }
@@ -355,14 +371,16 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": (
-                    "https://b2c.example/authorize?p=B2C_1_mfa&max_age=600"
+                    "https://b2c.example/authorize"
+                    "?p=B2C_1_mfa&max_age=600&response_mode=form_post"
                 ),
             }
         }
     )
     def test_the_authorization_endpoint_keeps_its_query(self):
         """A second "?" folds client_id into the last configured value, and
-        the provider gets no client_id."""
+        the provider gets no client_id. A form_post response would be a
+        cross-site POST to a GET callback, without the session cookie."""
         url, _ = build_step_up_url("kc")
         parts = urlparse(url)
         query = parse_qs(parts.query)
@@ -371,6 +389,7 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(query["p"], ["B2C_1_mfa"])
         self.assertEqual(query["client_id"], ["app"])
         self.assertEqual(query["max_age"], ["0"])
+        self.assertEqual(query["response_mode"], ["query"])
 
     def test_a_server_without_step_up_is_a_value_error(self):
         """Not a KeyError: callers catch ValueError for setup problems."""

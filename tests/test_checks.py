@@ -222,6 +222,25 @@ class TestStepUpConfigurationCheck(TestCase):
             "a relative TOKEN_ENDPOINT": {
                 "kc": {**_with_step_up()["kc"], "TOKEN_ENDPOINT": "/token"}
             },
+            "no AUTHORIZATION_ENDPOINT": {
+                "kc": {
+                    **{
+                        k: v
+                        for k, v in KEYCLOAK.items()
+                        if k != "AUTHORIZATION_ENDPOINT"
+                    },
+                    "STEP_UP": KEYCLOAK["STEP_UP"],
+                }
+            },
+            "a relative AUTHORIZATION_ENDPOINT": {
+                "kc": {**_with_step_up()["kc"], "AUTHORIZATION_ENDPOINT": "/authorize"}
+            },
+            "an AUTHORIZATION_ENDPOINT with no scheme": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "kc.example/auth",
+                }
+            },
             "a REDIRECT_URI with a fragment": _with_step_up(
                 REDIRECT_URI="https://app.example/stepup/callback#done"
             ),

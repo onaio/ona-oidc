@@ -224,8 +224,9 @@ names on every step-up.
 
 Step-up always uses the authorization code flow with S256 PKCE, whatever
 the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
-are. The server needs a `TOKEN_ENDPOINT` that is an absolute http or https
-URL, and the provider client must allow the code flow.
+are. The server needs an `AUTHORIZATION_ENDPOINT` and a `TOKEN_ENDPOINT`
+that are absolute http or https URLs, and the provider client must allow
+the code flow.
 
 Add a `STEP_UP` block to the auth server:
 
@@ -291,6 +292,10 @@ To make the provider ask for the second factor, see
    `error` and no code, the result is `None` and the reason is
    `code_absent`. The code and the state arrive in the query, so set the
    reporter in [Credentials in error reports](#credentials-in-error-reports).
+   Decorate the view method with `sensitive_variables("code", "state")`.
+   An error in `verify_step_up_context` occurs before the code exchange,
+   and the report would otherwise show both values from the view's
+   variables.
 4. When the gated request arrives with the grant, call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
    spent once.
@@ -300,6 +305,7 @@ import secrets
 
 from django.utils.crypto import constant_time_compare
 from django.views import View
+from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import build_step_up_url
 from oidc.stepup_viewsets import StepUpCallbackMixin
@@ -313,6 +319,13 @@ def start_step_up(request, action):
 
 
 class StepUpCallback(StepUpCallbackMixin, View):
+    @sensitive_variables("code", "state")
+    def get(self, request):
+        code = request.GET.get("code", "")
+        state = request.GET.get("state", "")
+        result, reason = self.complete_step_up(request, code, state)
+        return self.step_up_popup_response(result, reason)
+
     def verify_step_up_context(self, request, context):
         expected = request.session.get("step_up_binding")
         presented = context.get("binding")

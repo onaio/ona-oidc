@@ -4,7 +4,9 @@ import sys
 import uuid
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.views import View
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
+from django.views.decorators.debug import sensitive_variables
 
 from rest_framework.request import Request
 
@@ -12,6 +14,9 @@ from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
 )
+from oidc.stepup import build_step_up_url
+from oidc.stepup_viewsets import StepUpCallbackMixin
+from tests.test_stepup import SERVERS
 
 
 def _failing_hook(request):
@@ -29,6 +34,31 @@ def _rendered_report(request, reporter_class, hook_argument=None) -> str:
         reporter = reporter_class(request, *sys.exc_info())
         return reporter.get_traceback_text() + reporter.get_traceback_html()
     raise AssertionError("the hook should raise")
+
+
+class DocumentedCallback(StepUpCallbackMixin, View):
+    """The callback view that the README shows, with a context check that
+    raises before the code exchange."""
+
+    @sensitive_variables("code", "state")
+    def get(self, request):
+        code = request.GET.get("code", "")
+        state = request.GET.get("state", "")
+        result, reason = self.complete_step_up(request, code, state)
+        return self.step_up_popup_response(result, reason)
+
+    def verify_step_up_context(self, request, context):
+        raise RuntimeError("the application hook failed")
+
+
+def _rendered_view_report(request) -> str:
+    """The reports for an error that escapes :class:`DocumentedCallback`."""
+    try:
+        DocumentedCallback.as_view()(request)
+    except RuntimeError:
+        reporter = CallbackExceptionReporter(request, *sys.exc_info())
+        return reporter.get_traceback_text() + reporter.get_traceback_html()
+    raise AssertionError("the view should raise")
 
 
 # The filters only redact when DEBUG is off, as in production.
@@ -104,3 +134,19 @@ class TestCallbackErrorReports(SimpleTestCase):
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+    def test_the_documented_callback_view_hides_the_code_and_state(self):
+        """The view keeps both in locals, and the context check raises
+        before the code exchange."""
+        _, state = build_step_up_url("kc")
+        uri = f"/stepup/callback?code={self.code}&state={state}"
+        request = RequestFactory().get(uri)
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+
+        report = _rendered_view_report(request)
+
+        self.assertIn(", in get", report)
+        self.assertIn("verify_step_up_context", report)
+        self.assertNotIn(self.code, report)
+        self.assertNotIn(state, report)
