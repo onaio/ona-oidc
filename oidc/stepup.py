@@ -162,7 +162,6 @@ def build_step_up_url(
     if not config:
         raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
     client = OpenIDClient(auth_server)
-    # The popup would resolve a relative URL against the application.
     if not is_http_url(client.authorization_endpoint):
         raise ValueError(
             f"auth server {auth_server!r} has no http or https AUTHORIZATION_ENDPOINT"
