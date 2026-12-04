@@ -19,25 +19,23 @@ from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
 )
-from oidc.stepup import (
-    DEFAULT_AUTH_TIME_SKEW_SECONDS,
-    DEFAULT_MAX_AUTH_AGE_SECONDS,
-    TIME_SETTING_LIMIT_SECONDS,
-    is_http_url,
-    origin_of,
-    parse_levels,
-    seconds_setting,
-    state_ttl_problem,
-    subject_binding,
-)
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
+    DEFAULT_AUTH_TIME_SKEW_SECONDS,
+    DEFAULT_MAX_AUTH_AGE_SECONDS,
+    TIME_SETTING_LIMIT_SECONDS,
     endpoint_query_problem,
+    is_http_url,
+    origin_of,
+    parse_levels,
     pkce_length_problem,
     prompt_problem,
+    seconds_setting,
+    state_ttl_problem,
     text_problem,
 )
+from oidc.stepup_subject import subject_binding
 from oidc.utils import parse_seconds, str_to_bool
 
 

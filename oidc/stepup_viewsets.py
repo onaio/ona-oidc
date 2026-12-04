@@ -16,13 +16,15 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import (
     find_step_up_auth_server,
-    origin_of,
     redeem_step_up,
     render_step_up_popup,
     step_up_config,
     step_up_state_auth_server,
-    subject_binding,
     verify_assurance,
+)
+from oidc.stepup_rules import origin_of
+from oidc.stepup_subject import (
+    subject_binding,
     verify_email_verified,
     verify_subject,
 )
@@ -85,7 +87,7 @@ class StepUpCallbackMixin:
         """The value the token's subject claim must match.
 
         ``config`` is the completing server's ``STEP_UP`` block. Defaults to
-        the user attribute :func:`oidc.stepup.subject_binding` names for it.
+        the user attribute :func:`oidc.stepup_subject.subject_binding` names for it.
 
         Read the value from the server side, for example the user record.
         Never derive it from ``claims``. A value such as ``claims["email"]``

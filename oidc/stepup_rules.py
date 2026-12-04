@@ -3,10 +3,11 @@ builder."""
 
 import ipaddress
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
 from oidc.client import RESERVED_AUTHORIZE_PARAMS
+from oidc.utils import parse_seconds
 
 #: The parameters that step-up sends, and those that make the provider ignore
 #: them. ``claims`` is not one, because step-up merges it.
@@ -16,6 +17,23 @@ STEP_UP_REQUEST_PARAMETERS = RESERVED_AUTHORIZE_PARAMS | {
     "acr_values",
     "id_token_hint",
 }
+
+#: How long a step-up may stay in flight unless
+#: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state
+#: is a live authorisation waiting to be redeemed.
+STEP_UP_STATE_TTL = 5 * 60
+
+#: How far ``auth_time`` may fall before the start of the flow. Set
+#: ``STEP_UP["AUTH_TIME_SKEW_SECONDS"]`` only when the provider clock runs
+#: behind this server. Each second lets a provider that ignores ``max_age=0``
+#: reuse a session that is that much older.
+DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
+
+DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
+
+#: The most any step-up time setting may be. An older authentication is not a
+#: fresh factor.
+TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 
 def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
@@ -109,3 +127,97 @@ def is_http_url(value: Any) -> bool:
     if "@" in parts.netloc or port == 0:
         return False
     return host_is_usable(parts.hostname, "[" in parts.netloc)
+
+
+def seconds_setting(
+    config: dict, key: str, default: int, minimum: int = 1
+) -> Optional[int]:
+    """``config[key]`` as whole seconds up to a day, ``default`` when it is
+    unset, None or ``""``, or None when it is not valid.
+
+    At run time a caller uses a safe default for None. The ``oidc.E003``
+    system check reports it.
+    """
+    value = config.get(key)
+    if value is None or value == "":
+        return default
+    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
+
+
+def state_ttl_problem(config: dict) -> Optional[str]:
+    """The ``oidc.E003`` problem with ``STATE_TTL_SECONDS``, or None.
+
+    :func:`oidc.stepup.build_step_up_url` refuses a bad value. It does not use the
+    default.
+    """
+    if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
+        limit = TIME_SETTING_LIMIT_SECONDS
+        return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
+    return None
+
+
+def as_level(value: Any) -> Optional[str]:
+    """A claim or configured value as comparable text, or None.
+
+    Text, because a level configured as ``2`` is sent in ``acr_values`` as
+    "2" and comes back as the string "2". Never a bool, because Python treats
+    True as 1 and it would satisfy a level by accident. Never blank or with
+    whitespace, because ``acr_values`` separates levels with spaces.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value)
+    if not text or any(char.isspace() for char in text):
+        return None
+    return text
+
+
+#: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
+#: flow, so a one-shot iterator is refused. A string is refused too, because
+#: it is iterated character by character, and ``"10"`` would accept ``"1"``.
+LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
+
+
+def parse_levels(value: Any) -> Tuple[str, ...]:
+    """``SATISFIED_BY`` as the level texts to request and to accept.
+
+    A set is sorted, so that every process sends ``acr_values`` in the same
+    order.
+
+    :raises ValueError: with the problem, when ``value`` is not a collection
+        of levels or one of its entries is not a level.
+    """
+    if not isinstance(value, LEVEL_COLLECTIONS):
+        raise ValueError("must be a list, tuple or set")
+    parsed = [as_level(item) for item in value]
+    levels = [level for level in parsed if level is not None]
+    if not parsed:
+        raise ValueError("must list at least one level")
+    if len(levels) != len(parsed):
+        raise ValueError("must hold only ints, or non-blank text with no spaces")
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(levels))
+    return tuple(levels)
+
+
+def origin_of(value: Any) -> Optional[str]:
+    """The ``scheme://host[:port]`` of an http or https URL, or None.
+
+    A path is dropped, as browsers drop it from a ``postMessage`` target.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    bracketed = "[" in parts.netloc
+    if "@" in parts.netloc or port == 0:
+        return None
+    if not host_is_usable(parts.hostname, bracketed):
+        return None
+    host = f"[{parts.hostname}]" if bracketed else parts.hostname
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")

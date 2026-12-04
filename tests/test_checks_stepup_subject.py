@@ -10,7 +10,7 @@ from oidc.checks import (
     check_step_up_subject_field_exists,
     check_step_up_subject_is_not_a_username,
 )
-from oidc.stepup import subject_binding
+from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
 

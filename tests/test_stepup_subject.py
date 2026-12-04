@@ -1,11 +1,11 @@
-"""Tests for module oidc.stepup: subject and email binding"""
+"""Tests for module oidc.stepup_subject"""
 
 import uuid
 
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup import (
+from oidc.stepup_subject import (
     subject_binding,
     verify_email_verified,
     verify_subject,

@@ -30,7 +30,6 @@ import json
 import logging
 import math
 import time
-import uuid
 from collections.abc import Mapping
 from html import escape
 from typing import Any, Callable, Optional, Tuple
@@ -40,50 +39,31 @@ from django.conf import settings
 from django.core.cache import cache
 from django.views.decorators.debug import sensitive_variables
 
-from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
+    DEFAULT_AUTH_TIME_SKEW_SECONDS,
+    DEFAULT_MAX_AUTH_AGE_SECONDS,
+    STEP_UP_STATE_TTL,
+    as_level,
     endpoint_query_problem,
-    host_is_usable,
     is_http_url,
+    origin_of,
+    parse_levels,
     pkce_length_problem,
     prompt_problem,
+    seconds_setting,
+    state_ttl_problem,
     text_problem,
 )
-from oidc.utils import (
-    CacheWriteFailed,
-    add_to_cache,
-    email_claim_is_unverified,
-    has_passed,
-    is_token,
-    new_token,
-    parse_seconds,
-    without_blank_emails,
-)
+from oidc.stepup_subject import verify_email_verified
+from oidc.utils import CacheWriteFailed, add_to_cache, has_passed, is_token, new_token
 
 logger = logging.getLogger(__name__)
-
-#: How long a step-up may stay in flight unless
-#: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state
-#: is a live authorisation waiting to be redeemed.
-STEP_UP_STATE_TTL = 5 * 60
 
 #: Clock skew tolerated between this server and the provider when comparing
 #: ``auth_time`` with local time.
 AUTH_TIME_LEEWAY_SECONDS = 60
-
-#: How far ``auth_time`` may fall before the start of the flow. Set
-#: ``STEP_UP["AUTH_TIME_SKEW_SECONDS"]`` only when the provider clock runs
-#: behind this server. Each second lets a provider that ignores ``max_age=0``
-#: reuse a session that is that much older.
-DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
-
-DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
-
-#: The most any step-up time setting may be. An older authentication is not a
-#: fresh factor.
-TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
@@ -345,33 +325,6 @@ def _claims_request(endpoint: str) -> str:
     return json.dumps(merged, separators=(",", ":"))
 
 
-def seconds_setting(
-    config: dict, key: str, default: int, minimum: int = 1
-) -> Optional[int]:
-    """``config[key]`` as whole seconds up to a day, ``default`` when it is
-    unset, None or ``""``, or None when it is not valid.
-
-    At run time a caller uses a safe default for None. The ``oidc.E003``
-    system check reports it.
-    """
-    value = config.get(key)
-    if value is None or value == "":
-        return default
-    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
-
-
-def state_ttl_problem(config: dict) -> Optional[str]:
-    """The ``oidc.E003`` problem with ``STATE_TTL_SECONDS``, or None.
-
-    :func:`build_step_up_url` refuses a bad value. It does not use the
-    default.
-    """
-    if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
-        limit = TIME_SETTING_LIMIT_SECONDS
-        return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
-    return None
-
-
 def _state_ttl(config: dict) -> int:
     return (
         seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL)
@@ -425,8 +378,9 @@ def redeem_step_up(
     the state and gets ``{}`` as the context. So a callback from another
     session cannot cancel the flow or read its context.
 
-    Returned claims are not yet proof of anything. Call :func:`verify_subject`,
-    :func:`verify_email_verified` and :func:`verify_assurance` on them, as
+    Returned claims are not yet proof of anything. Call
+    :func:`oidc.stepup_subject.verify_subject`, :func:`verify_email_verified`
+    and :func:`verify_assurance` on them, as
     :class:`oidc.stepup_viewsets.StepUpCallbackMixin` does.
     """
     if not is_token(state):
@@ -599,22 +553,6 @@ def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) 
     return auth_time < math.floor(started_at) - skew
 
 
-def _as_level(value: Any) -> Optional[str]:
-    """A claim or configured value as comparable text, or None.
-
-    Text, because a level configured as ``2`` is sent in ``acr_values`` as
-    "2" and comes back as the string "2". Never a bool, because Python treats
-    True as 1 and it would satisfy a level by accident. Never blank or with
-    whitespace, because ``acr_values`` separates levels with spaces.
-    """
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    text = str(value)
-    if not text or any(char.isspace() for char in text):
-        return None
-    return text
-
-
 def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
     """Any-of: a list-valued claim is satisfied by any accepted member.
 
@@ -623,35 +561,7 @@ def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
     text nor whole numbers, such as objects, never match.
     """
     presented = value if isinstance(value, (list, tuple, set)) else [value]
-    return any(_as_level(item) in accepted for item in presented)
-
-
-#: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
-#: flow, so a one-shot iterator is refused. A string is refused too, because
-#: it is iterated character by character, and ``"10"`` would accept ``"1"``.
-LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
-
-
-def parse_levels(value: Any) -> Tuple[str, ...]:
-    """``SATISFIED_BY`` as the level texts to request and to accept.
-
-    A set is sorted, so that every process sends ``acr_values`` in the same
-    order.
-
-    :raises ValueError: with the problem, when ``value`` is not a collection
-        of levels or one of its entries is not a level.
-    """
-    if not isinstance(value, LEVEL_COLLECTIONS):
-        raise ValueError("must be a list, tuple or set")
-    parsed = [_as_level(item) for item in value]
-    levels = [level for level in parsed if level is not None]
-    if not parsed:
-        raise ValueError("must list at least one level")
-    if len(levels) != len(parsed):
-        raise ValueError("must hold only ints, or non-blank text with no spaces")
-    if isinstance(value, (set, frozenset)):
-        return tuple(sorted(levels))
-    return tuple(levels)
+    return any(as_level(item) in accepted for item in presented)
 
 
 def _satisfied_by(config: dict) -> Tuple[str, ...]:
@@ -705,219 +615,6 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     if age > max_age or age < -AUTH_TIME_LEEWAY_SECONDS:
         return False, "auth_time_stale"
     return True, ""
-
-
-def _viewset_config() -> dict:
-    configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", {}) or {}
-    defaults = getattr(default_settings, "OPENID_CONNECT_VIEWSET_CONFIG", {})
-    return {**defaults, **configured}
-
-
-def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
-    """``(claim, user_field)`` step-up should compare to identify the user.
-
-    Defaults to the email field, read from whichever claim
-    ``MAP_CLAIM_TO_MODEL`` maps onto it, because that is how login resolves
-    accounts. A username is not safe to default to: login rewrites it, lets
-    the user pick another on a clash, and an identity provider may let anyone
-    choose theirs.
-
-    An email binding is only as safe as the application's control over email
-    changes. A session that can set the account's email to an address the
-    attacker holds at the provider then passes step-up with the attacker's own
-    factor, so changing the email must itself require a step-up.
-
-    ``SUBJECT_CLAIM`` and ``SUBJECT_FIELD`` on the STEP_UP block override this.
-    Given only one of them, the other is found through ``MAP_CLAIM_TO_MODEL``.
-    """
-    config = config or {}
-    mapping = _viewset_config().get("MAP_CLAIM_TO_MODEL", {}) or {}
-    claim = config.get("SUBJECT_CLAIM")
-    field = config.get("SUBJECT_FIELD")
-    if claim and not field:
-        # Login reads an unmapped ``emails`` list into the email field.
-        field = mapping.get(claim, "email" if claim == "emails" else claim)
-    if not claim:
-        field = field or "email"
-        mapped = [c for c, f in mapping.items() if f == field]
-        # ``email`` falls back to ``emails``, but not the other way round, so
-        # it serves providers that send either one.
-        if "email" in mapped:
-            mapped = [c for c in mapped if c != "emails"]
-        claim = mapped[-1] if mapped else field
-    return claim, field
-
-
-def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str]:
-    """``(satisfied, reason)`` for whether the token describes ``expected``.
-
-    :func:`verify_assurance` checks that a factor was proved. This checks who
-    proved it. Without it, signing in as anybody satisfies a step-up, because
-    nothing else ties the token to the caller.
-
-    ``expected`` is a plain value the caller reads off its own user record,
-    because this module does not know the user model. The match uses a
-    configured claim rather than ``sub`` because applications that resolve
-    accounts by username or email store no provider subject to compare.
-
-    Only the ID token is read. A provider that releases the claim only from
-    its UserInfo endpoint must be configured to put it in the ID token.
-    """
-    claim, _field = subject_binding(config)
-    presented = _presented(claims, claim)
-    if isinstance(expected, uuid.UUID):
-        # Only the canonical text matches. Another spelling that uuid.UUID
-        # reads, such as upper case, is a different value of the claim.
-        candidates = {value for value in presented if _is_uuid_text(value)}
-        wanted = str(expected)
-    else:
-        # Chosen by the claim, not the field. A ``sub`` read into the email
-        # field is still an opaque, case-sensitive identifier.
-        is_email = claim in ("email", "emails")
-        candidates = {_comparable(value, is_email) for value in presented} - {None}
-        wanted = _comparable(expected, is_email)
-
-    # Fail closed when either side is absent. A provider that omits the claim,
-    # or a record with no value, must not count as a match.
-    if not candidates or wanted is None:
-        logger.warning("step-up: cannot bind the token to a user (%r claim)", claim)
-        return False, "subject_unverifiable"
-
-    if wanted not in candidates:
-        logger.warning("step-up: token subject is not the signed-in user")
-        return False, "subject_mismatch"
-    return True, ""
-
-
-def _presented(claims: dict, claim: str) -> list:
-    """The values of ``claim`` that can name the user.
-
-    Blank addresses are dropped as login drops them, and ``email`` falls back
-    to ``emails`` as login does, for providers such as Azure AD B2C that send
-    only the list. Only the ``emails`` list names the user if any member
-    does. A list in another claim, such as a multivalued attribute, names
-    nobody.
-    """
-    if claim in ("email", "emails"):
-        cleaned = without_blank_emails(claims)
-        if claim == "email" and "email" in cleaned:
-            return [cleaned["email"]]
-        return cleaned.get("emails", [])
-    value = claims.get(claim)
-    return [] if isinstance(value, (list, tuple)) else [value]
-
-
-def _is_uuid_text(value: Any) -> bool:
-    """Whether ``value`` is text that ``uuid.UUID`` reads. Other values
-    cannot name a user that a UUIDField identifies."""
-    if not isinstance(value, str):
-        return False
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
-
-
-def _comparable(value: Any, is_email: bool) -> Optional[str]:
-    """``value`` as text to compare, or None when it cannot name a user.
-
-    Only email addresses are lowercased, because login looks them up without
-    regard to case. Login does not trim an address, so this does not trim
-    it. Other identifiers, such as ``sub``, can be case-sensitive, so they
-    must match exactly.
-    """
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    text = str(value)
-    if not text.strip():
-        return None
-    return text.lower() if is_email else text
-
-
-def verify_email_verified(
-    auth_server: str, claims: dict, expected: Any, config: dict
-) -> Tuple[bool, str]:
-    """``(satisfied, reason)`` for whether an email binding can be trusted.
-
-    ``expected`` is the value given to :func:`verify_subject`. For an
-    ``email`` or ``emails`` binding, by default ``expected`` must be the
-    token's ``email`` claim, and ``email_verified`` must be true.
-    ``email_verified`` covers only the ``email`` claim, so an address that
-    matched through the ``emails`` list is refused. Otherwise an identity
-    that holds the user's address unverified would pass
-    :func:`verify_subject` with its own factor.
-
-    Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
-    a provider that proves address ownership in a different way, or that
-    sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
-    ``REQUIRE_VERIFIED_EMAIL`` then apply. When they check, this refuses a
-    token whose ``email_verified`` covers an address other than
-    ``expected``. A token with no ``email_verified`` passes unless the server
-    sets ``REQUIRE_VERIFIED_EMAIL``.
-
-    For another claim read into the email field, such as ``upn``, only the
-    server settings apply, as login applies them. ``email_verified`` then
-    describes the ``email`` claim, not the claim that matched. A binding to
-    another field passes.
-    """
-    claim, field = subject_binding(config)
-    by_email_claim = claim in ("email", "emails")
-    if not by_email_claim and field != "email":
-        return True, ""
-    if not by_email_claim:
-        unverified = _login_refuses(OpenIDClient(auth_server), claims)
-    elif config.get("REQUIRE_VERIFIED_EMAIL") is False:
-        client = OpenIDClient(auth_server)
-        flag_covers_another = "email_verified" in claims and not (
-            _is_the_email_claim(claims, expected)
-        )
-        unverified = _login_refuses(client, claims) or (
-            client.check_email_verified and flag_covers_another
-        )
-    else:
-        matched_email = _is_the_email_claim(claims, expected)
-        unverified = not matched_email or email_claim_is_unverified(claims, True)
-    if unverified:
-        logger.warning("step-up: the address that matched is not verified")
-        return False, "email_unverified"
-    return True, ""
-
-
-def _login_refuses(client: OpenIDClient, claims: dict) -> bool:
-    """Whether login refuses ``claims`` for an address in the email field."""
-    return client.check_email_verified and email_claim_is_unverified(
-        claims, client.require_verified_email
-    )
-
-
-def _is_the_email_claim(claims: dict, expected: Any) -> bool:
-    """Whether ``expected`` is the address in the token's ``email`` claim."""
-    address = _comparable(without_blank_emails(claims).get("email"), True)
-    return address is not None and address == _comparable(expected, True)
-
-
-def origin_of(value: Any) -> Optional[str]:
-    """The ``scheme://host[:port]`` of an http or https URL, or None.
-
-    A path is dropped, as browsers drop it from a ``postMessage`` target.
-    """
-    if not isinstance(value, str):
-        return None
-    try:
-        parts = urlsplit(value.strip())
-        port = parts.port
-    except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None
-    bracketed = "[" in parts.netloc
-    if "@" in parts.netloc or port == 0:
-        return None
-    if not host_is_usable(parts.hostname, bracketed):
-        return None
-    host = f"[{parts.hostname}]" if bracketed else parts.hostname
-    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
 def render_step_up_popup(
