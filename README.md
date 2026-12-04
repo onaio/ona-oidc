@@ -539,8 +539,8 @@ way until you change the settings or the provider:
 - `step_up_unavailable`: no auth server has a `STEP_UP` block.
 - `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
 - `client_unconfigured`: `OpenIDClient` cannot read the login settings of
-  the server, such as `NONCE_CACHE_TIMEOUT`. The `oidc.E003` system check
-  reports them.
+  the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.
+  The `oidc.E003` system check reports them.
 - `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
   `auth_time` in the ID token.
 - `auth_time_invalid`: the provider sends an `auth_time` that is not a

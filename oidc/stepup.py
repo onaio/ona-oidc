@@ -47,6 +47,7 @@ from oidc.stepup_rules import (
     STEP_UP_STATE_TTL,
     as_level,
     endpoint_claims,
+    issuer_problem,
     origin_of,
     parse_levels,
     seconds_setting,
@@ -431,7 +432,12 @@ def _exchange(
     """``(claims, reason)`` from the code exchange, checked against the nonce
     that ``stashed`` holds. :func:`_state_is_well_formed` has checked
     ``stashed``. The settings can change after the flow starts, so a client
-    that cannot read them gives ``client_unconfigured``."""
+    that cannot read them gives ``client_unconfigured``. So does an
+    ``ISSUER`` that the builder refuses, because without it the ID token
+    check does not compare ``iss``."""
+    if issuer_problem(server_settings(auth_server)):
+        logger.error("step-up: ISSUER of %r is not usable", auth_server)
+        return None, "client_unconfigured"
     try:
         client = OpenIDClient(auth_server)
     except CLIENT_SETTING_ERRORS as error:
