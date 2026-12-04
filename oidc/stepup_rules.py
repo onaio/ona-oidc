@@ -20,6 +20,24 @@ STEP_UP_REQUEST_PARAMETERS = RESERVED_AUTHORIZE_PARAMS | {
     "id_token_hint",
 }
 
+#: The keys that a ``STEP_UP`` block can set.
+STEP_UP_KEYS = frozenset(
+    {
+        "AUTH_TIME_SKEW_SECONDS",
+        "CLAIM",
+        "MAX_AGE",
+        "MAX_AUTH_AGE_SECONDS",
+        "PROMPT",
+        "REDIRECT_URI",
+        "REQUIRE_AUTH_TIME",
+        "REQUIRE_VERIFIED_EMAIL",
+        "SATISFIED_BY",
+        "STATE_TTL_SECONDS",
+        "SUBJECT_CLAIM",
+        "SUBJECT_FIELD",
+    }
+)
+
 #: What ``OpenIDClient`` raises for a login setting that it cannot read.
 CLIENT_SETTING_ERRORS = (
     AttributeError,

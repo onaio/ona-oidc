@@ -18,7 +18,7 @@ from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
 )
-from oidc.stepup_rules import seconds_setting, text_problem
+from oidc.stepup_rules import STEP_UP_KEYS, seconds_setting, text_problem
 from oidc.stepup_settings import (
     default_cache_is,
     deployment_problems,
@@ -256,6 +256,36 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
                 "guarantees for this claim."
             ),
             id="oidc.W007",
+        )
+    ]
+
+
+def _unknown_keys(block) -> Optional[str]:
+    if not isinstance(block, Mapping):
+        return None
+    unknown = sorted((key for key in block if key not in STEP_UP_KEYS), key=str)
+    return ", ".join(repr(key) for key in unknown) or None
+
+
+def check_step_up_keys_are_known(app_configs=None, **kwargs):
+    """Step-up does not read a key that it does not know. A misspelled key,
+    such as ``REQUIRE_AUTH_TIM``, thus leaves the default in effect with no
+    error. Another part of the application can read a key of its own, so
+    this is a warning."""
+    unknown = {name: _unknown_keys(block) for name, block in _step_up_blocks().items()}
+    offenders = [f"{name} ({keys})" for name, keys in unknown.items() if keys]
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up does not read these STEP_UP keys, for: "
+            f"{_names(offenders)}. The default of a misspelled key applies.",
+            hint=(
+                "Correct or remove each key. The README lists the keys that "
+                "STEP_UP reads. Silence oidc.W010 only for a key that another "
+                "part of the application reads."
+            ),
+            id="oidc.W010",
         )
     ]
 

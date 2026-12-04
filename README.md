@@ -318,6 +318,10 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. `None` or `""` means unset. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns about such a binding. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
+Step-up reads only these keys. The `oidc.W010` system check warns about
+any other key in a `STEP_UP` block. For a misspelled key, the default of
+the correct key applies with no error.
+
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
 from 1 to 86400 seconds. The default is 300. A time setting may be an int
 or text of digits, such as `"300"`. `None` or `""` means the default.
