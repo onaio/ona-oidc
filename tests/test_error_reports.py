@@ -3,7 +3,7 @@
 import html
 import sys
 import uuid
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.functional import SimpleLazyObject
@@ -150,6 +150,25 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
                 self.assertIn("swahili", report)
+
+    def test_a_list_of_parameter_pairs_in_a_frame_is_redacted(self):
+        """Such as a ``parse_qsl`` result or ``list(request.GET.items())``.
+        Other parameters stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
+        query = f"code={self.code}&state={self.state}&lang={lang}"
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for source, pairs in (
+            ("parse_qsl", parse_qsl(query)),
+            ("GET.items", list(RequestFactory().get(f"/cb?{query}").GET.items())),
+        ):
+            with self.subTest(source=source):
+                self.assertIn(("code", self.code), pairs)
+
+                report = _rendered_report(request, CallbackExceptionReporter, pairs)
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn(lang, report)
 
     def test_a_hidden_name_in_a_meta_dict_in_a_frame_is_redacted(self):
         """Django hides a META value whose name contains TOKEN, such as the

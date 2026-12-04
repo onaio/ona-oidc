@@ -64,6 +64,12 @@ def _redact_meta_value(key, value):
     return value
 
 
+def _is_named_pair(value) -> bool:
+    """A ``(name, value)`` tuple, such as an item of a ``parse_qsl`` result
+    or of ``request.GET.items()``. It holds what a dict entry holds."""
+    return type(value) is tuple and len(value) == 2 and isinstance(value[0], str)
+
+
 class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     """Hides callback credentials in ``META`` and in traceback variables.
 
@@ -108,6 +114,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
                     key: self._cleanse_entry(request, key, item, depth + 1)
                     for key, item in value.items()
                 }
+            if _is_named_pair(value):
+                key, item = value
+                return (key, self._cleanse_entry(request, key, item, depth + 1))
             return type(value)(
                 self._cleanse(request, item, depth + 1) for item in value
             )
