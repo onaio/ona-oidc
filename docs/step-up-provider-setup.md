@@ -433,13 +433,15 @@ case, bind `oid` or `sub`, or list only tenants that you trust as much as
 your own. Task 7 tells how.
 
 Choose the claim that identifies the user. By default, step-up reads
-`email`. Entra ID sends `email` for a user of your tenant only when the app
-registration has `email` as an optional claim of the ID token. Without it,
-each step-up fails with `subject_unverifiable`. Use one of these:
+`email`. Entra ID can leave `email` out of the ID token. Without it, each
+step-up fails with `subject_unverifiable`. Use one of these:
 
-- Add `email` as an optional claim. Entra ID omits `email_verified`, so also
-  read about `REQUIRE_VERIFIED_EMAIL` in the README. The `oidc.W006` system
-  check then warns that step-up does not check the address.
+- Put `email` in `SCOPE`, or add `email` as an optional claim of the ID
+  token. The user must have an email address in Entra ID. Decode a token
+  to make sure that it has `email`. Entra ID omits `email_verified`, so set
+  `REQUIRE_VERIFIED_EMAIL: False` in the `STEP_UP` block, and read about it
+  in the README first. The `oidc.W006` system check then warns that
+  step-up does not check the address.
 - Bind `oid` or `sub` with `SUBJECT_CLAIM`, and set `SUBJECT_FIELD` to the
   user field that stores that value.
 
