@@ -98,7 +98,8 @@ Do these tasks for each provider:
    tell how.
 4. Put the assurance claim, `auth_time` and the subject claim in the ID token.
 5. Set the auth server's `SCOPE` to get the subject claim, for example
-   `openid email`. The default scope is `openid` only.
+   `openid email`. The default scope is `openid` only. For B2C, keep
+   `openid`, as its section tells.
 6. Put `email_verified` in the ID token. If the provider cannot, read about
    `REQUIRE_VERIFIED_EMAIL` in the README.
 7. Set the auth server's `ISSUER` to the `issuer` value of the discovery
@@ -283,14 +284,20 @@ login.
 
 ## Azure AD B2C
 
+The library has no tests with Azure AD B2C. Step-up always sends the
+`claims` and `max_age` parameters, and B2C does not document them. Before
+you use step-up with B2C, complete a step-up. Make sure that B2C accepts the
+request, and that the ID token has the flow name and `auth_time`.
+
 B2C puts the user-flow name in the token, in `tfp` or in `acr`. The name does
 not show that MFA ran. A flow with conditional MFA gives the same name with or
 without the second factor. Use a flow that gives its name only after MFA.
 
 1. Make a sign-in user flow only for step-up. Set its multifactor
    authentication to **Always on**.
-2. Give the flow the same identity providers and returned claims as the normal
-   sign-in flow. Include the email address.
+2. Give the flow the same identity providers and application claims as the
+   normal sign-in flow. In **Application claims**, select **Email
+   Addresses**.
 3. Use the same issuer format as the normal sign-in flow. Find which claim
    holds the flow name: `tfp` or `acr`.
 4. B2C names the user flow in its endpoint URLs. Add an auth server for the
@@ -325,7 +332,10 @@ Make sure the flow puts `auth_time` in the token. If it does not, set
 Only the SSO setting above then makes the sign-in fresh. Do the second
 step-up test before you set this opt-out.
 
-B2C sends the address only in the `emails` list. The default email check
+B2C sends the address only in the `emails` list, from the **Email
+Addresses** application claim of the user flow. The user flow, not the
+scope, selects this claim. Thus keep the auth server's `SCOPE` at `openid`.
+The default email check
 refuses this token with `email_unverified`. Set
 `REQUIRE_VERIFIED_EMAIL: False` only when each B2C flow proves that the user
 owns the address. B2C sends no `email_verified` claim, so the server's
