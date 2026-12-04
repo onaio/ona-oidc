@@ -645,9 +645,8 @@ def binds_to_email_field(config: Optional[dict] = None) -> bool:
     This says nothing about the claim. A claim other than ``email`` or
     ``emails`` mapped onto the email field may hold a value that the provider
     never verifies. :func:`verify_email_verified` applies only the server's
-    login settings to it.
-    Whatever the field, :func:`subject_binding` gives the condition that makes
-    a binding safe.
+    login settings to it. :func:`subject_binding` gives the claim and the
+    field.
     """
     _claim, field = subject_binding(config)
     return field == "email"

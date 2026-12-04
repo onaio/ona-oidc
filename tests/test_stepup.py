@@ -1561,7 +1561,9 @@ class TestSubjectBinding(TestCase):
         OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"emails": "email"}}
     )
     def test_emails_alone_is_read_when_only_it_maps_to_the_field(self):
-        """Login reads the list for providers such as Azure AD B2C."""
+        """Step-up follows the mapping. Login cannot use it: it puts the list
+        in the email field, then drops it because it is not a string. Login
+        reads an unmapped emails list instead."""
         self.assertEqual(subject_binding({}), ("emails", "email"))
 
     def test_verify_subject_reads_the_defaulted_claim(self):

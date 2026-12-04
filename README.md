@@ -188,7 +188,10 @@ Other claims, such as `sub` or a `upn` mapped onto `email`, must match
 exactly. When both `email` and `emails` map onto the field, step-up reads
 `email`, which falls back to `emails`. When another claim maps onto the
 field too, the last such entry in `MAP_CLAIM_TO_MODEL` wins. Set
-`SUBJECT_CLAIM` to choose the claim yourself.
+`SUBJECT_CLAIM` to choose the claim yourself. Do not map `emails` onto
+`email`. Login then puts the list in the `email` field and drops it,
+because it is not a string. Without a mapping, login and step-up read
+`email` and fall back to `emails`.
 
 A binding by email is only as safe as the app's control over email changes.
 A stolen session that can change the account's email to an address the
