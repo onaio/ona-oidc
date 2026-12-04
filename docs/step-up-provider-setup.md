@@ -206,12 +206,28 @@ authenticator scan a new QR code during login. The token then names the TOTP
 authenticator.
 Turn off progressive enrolment:
 
-- On Identity Server 7.x, clear **Enable TOTP Device Progressive Enrollment**
-  (`TOTP.EnrolUserInAuthenticationFlow`) for the organisation.
-- On 5.x and 6.x, set `enrolUserInAuthenticationFlow` to `false` in
-  `deployment.toml`.
+- On Identity Server 7.3, in the Console, go to **Connections** > **TOTP** >
+  **Settings**. Turn off **Enable TOTP progressive enrollment**, then click
+  **Update**. This setting applies to all applications of the organisation.
+- On Identity Server 7.2, the Console has no such setting. Use the
+  conditional authentication script of each application. Give the parameter
+  to the step that holds TOTP. With option B, change `executeStep(2)` to the
+  call below. With option A, add a script that calls `executeStep(1)` and
+  then this call:
+
+  ```js
+  executeStep(2, {
+      authenticatorParams: {
+          common: {'enrolUserInAuthenticationFlow': 'false'}
+      }
+  }, {});
+  ```
+
+- On 5.x, 6.x, 7.0 and 7.1, set `enrolUserInAuthenticationFlow = false`
+  under `[authentication.authenticator.totp.parameters]` in
+  `deployment.toml`. The default is `true`.
 - Make sure no adaptive script gives `enrolUserInAuthenticationFlow: true` to
-  the authenticator. That value overrides both settings.
+  the authenticator. A script value overrides the settings above.
 
 Do the same for each other step 2 authenticator that lets a user enrol during
 login.
