@@ -333,6 +333,28 @@ callback on `StepUpCallbackMixin`, which calls it.
 `STEP_UP` block `config`. Use it to find the user field that a change must
 gate with a step-up.
 
+These names are public too:
+
+- `oidc.stepup.find_step_up_auth_server()` returns the name of the first
+  auth server with a `STEP_UP` block, or `None` when there is none. It
+  does not raise.
+- `oidc.stepup.step_up_config(auth_server)` returns the `STEP_UP` block of
+  `auth_server`, or `{}` when the server is unknown or the block is not a
+  dict. It does not raise, and it does not check the block.
+- `oidc.stepup.verify_email_verified(auth_server, claims, expected,
+  config)` returns `(True, "")` when the address that matched can be
+  trusted. Else it returns `(False, "email_unverified")`, or
+  `(False, "client_unconfigured")` when `OpenIDClient` cannot read the
+  settings. It does not check the subject or the assurance level. See
+  [Verified email addresses](#verified-email-addresses).
+- `oidc.utils.CacheWriteFailed`, which `oidc.stepup.CacheWriteFailed`
+  also gives, is a `RuntimeError`. `build_step_up_url` and `issue_grant`
+  raise it when the cache does not store the entry.
+- `oidc.checks.check_step_up_configuration()` returns a list with one
+  `oidc.E003` error for each problem in the step-up settings. The list is
+  empty when no server has a `STEP_UP` block. It does not raise for a bad
+  setting.
+
 Add a `STEP_UP` block to the auth server:
 
 ```python
@@ -433,6 +455,24 @@ user must do the step-up again. Size the cache as
    variables. A list of names hides only those variables, in the view and
    in each function it calls that has no decorator of its own. The
    decorator with no names also hides a `result` that holds the grant.
+
+   These methods of `StepUpCallbackMixin` are public:
+
+   - `complete_step_up(request, code, state, auth_server=None)` returns
+     `(result, reason)`. With `auth_server`, the flow completes against
+     that server. Without it, the server that the state names is used,
+     else `step_up_auth_server()`.
+   - `step_up_popup_callback(request, code, state, auth_server=None)`
+     calls `complete_step_up` with `auth_server`, and returns the popup
+     page as an `HttpResponse`.
+   - `step_up_popup_response(result, reason=None, request=None)` returns
+     the popup page for a result that you have, as an `HttpResponse`.
+     When the popup origin is not usable, it returns a response with
+     status 500.
+   - `step_up_auth_server()` returns the server to complete against when
+     the caller and the state name none. The default is
+     `find_step_up_auth_server()`, or `""` when it gives `None`. Override
+     it to use another server for one view.
 4. Send the grant with the gated request in a header whose name contains
    `TOKEN`, for example `X-Step-Up-Token`. The header arrives in `META` as
    `HTTP_X_STEP_UP_TOKEN`, and Django error reports hide a `META` value

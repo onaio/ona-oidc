@@ -643,6 +643,8 @@ def render_step_up_popup(
 __all__ = [
     "CacheWriteFailed",
     "build_step_up_url",
+    "find_step_up_auth_server",
+    "step_up_config",
     "subject_binding",
     "verify_email_verified",
 ]
