@@ -2,6 +2,7 @@
 
 import math
 import time
+import traceback
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -357,14 +358,20 @@ class TestAddToCache(TestCase):
         state."""
         with self.assertLogs("oidc.utils", "ERROR") as logs:
             with self.assertRaises(CacheWriteFailed) as raised:
-                add_to_cache("secret-key", True, 60, "step-up grant")
+                add_to_cache("secret-key", True, 60, "step-up state")
 
         self.assertEqual(
             logs.output,
-            ["ERROR:oidc.utils:could not store the step-up grant (ConnectionError)"],
+            ["ERROR:oidc.utils:could not store the step-up state (ConnectionError)"],
         )
+        self.assertEqual([record.exc_info for record in logs.records], [None])
         self.assertNotIn("secret-key", str(raised.exception))
-        self.assertIsNone(raised.exception.__cause__)
+        # Python always keeps the backend error as the context. Only
+        # "from None" stops a traceback from printing it.
+        self.assertIsInstance(raised.exception.__context__, ConnectionError)
+        self.assertTrue(raised.exception.__suppress_context__)
+        printed = "".join(traceback.format_exception(raised.exception))
+        self.assertNotIn("secret-key", printed)
 
 
 class TestHasPassed(TestCase):
