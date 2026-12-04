@@ -368,6 +368,13 @@ complete. `start_step_up` stores the binding only after
 `build_step_up_url` returns. A start that fails thus leaves the open flow
 able to complete.
 
+The provider sends the user back to the callback with a cross-site,
+top-level GET. The callback reads the binding from the session, so the
+browser must send the session cookie with that request.
+`SESSION_COOKIE_SAMESITE = "Lax"`, which is Django's default, sends it.
+With `"Strict"`, the browser does not send it, and every callback fails
+with `state_unbound`.
+
 #### Callback refusal reasons
 
 These reasons tell the user to start a new flow:
