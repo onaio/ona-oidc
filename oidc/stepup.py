@@ -7,9 +7,10 @@ identity-provider knowledge, not application policy:
 
 * No two providers answer the same way. Keycloak emits ``acr``, WSO2 answers
   with ``amr`` (an array of authenticator names, not RFC 8176 values), and
-  Azure AD B2C with ``tfp`` (a user-flow name). The WSO2 names depend on the
-  version and the authenticator, so read them from a decoded token. The claim
-  is configuration for that reason.
+  Azure AD B2C with ``tfp`` (a user-flow name). Measured on WSO2 Identity
+  Server 7.3.0, a TOTP sign-in gives ``["BasicAuthenticator", "totp"]``.
+  Other versions and authenticators can differ, so read the names from a
+  decoded token. The claim is configuration for that reason.
 * ``acr`` on its own is session state. Measured on Keycloak 26: once a session
   has reached a level, every later authorization request for that level
   returns the claim with the ORIGINAL ``auth_time`` and prompts the user for

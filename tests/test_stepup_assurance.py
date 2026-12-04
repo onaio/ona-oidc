@@ -186,17 +186,16 @@ class TestVerifyAssurance(TestCase):
 
     def test_wso2_answers_with_amr_as_authenticator_names(self):
         """Not RFC 8176 values, which is why the claim is configuration
-        rather than a constant. The names are examples. The real names depend
-        on the WSO2 version and authenticator, and come from a decoded
-        token."""
+        rather than a constant. ``stepped_up`` is the value that WSO2
+        Identity Server 7.3.0 sent after a TOTP sign-in."""
         config = {
             "CLAIM": "amr",
-            "SATISFIED_BY": ["TOTPAuthenticator"],
+            "SATISFIED_BY": ["totp"],
             "REQUIRE_AUTH_TIME": False,
         }
 
-        stepped_up = {"amr": ["BasicAuthenticator", "TOTPAuthenticator"]}
-        password_only = {"amr": ["IdentifierExecutor", "BasicAuthenticator"]}
+        stepped_up = {"amr": ["BasicAuthenticator", "totp"]}
+        password_only = {"amr": ["BasicAuthenticator"]}
 
         self.assertTrue(verify_assurance(stepped_up, config)[0])
         self.assertFalse(verify_assurance(password_only, config)[0])
