@@ -211,8 +211,10 @@ such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
 address ownership in a different way. Step-up then applies the server's
 `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. Both
 are off by default. With the defaults, the opt-out turns off all checks of
-the address, and an unverified address at the provider passes step-up. The
-`oidc.W006` system check warns about this. An app that builds its own
+the address, and an unverified address at the provider passes step-up.
+`CHECK_EMAIL_VERIFIED` alone passes a token with no `email_verified`
+claim. The `oidc.W006` system check warns when the opt-out is set and the
+server does not set `REQUIRE_VERIFIED_EMAIL`. An app that builds its own
 step-up callback must call `verify_email_verified` itself.
 
 ### Step-up authentication

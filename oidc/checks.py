@@ -177,18 +177,21 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     ]
 
 
-def _server_checks_email_verified(server) -> bool:
-    """Whether login's ``email_verified`` check is on, as OpenIDClient reads
-    it."""
+def _server_requires_email_verified(server) -> bool:
+    """Whether the server's settings refuse every token that does not mark
+    the address verified, as ``verify_email_verified`` applies them after
+    the opt-out. CHECK_EMAIL_VERIFIED alone passes a token with no
+    ``email_verified`` claim."""
     defaults = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
     try:
-        return any(
+        _check, require = (
             str_to_bool(server.get(key, defaults[key]))
             for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL")
         )
     except ImproperlyConfigured:
         # OpenIDClient refuses this value, so no step-up completes.
         return True
+    return bool(require)
 
 
 def _verifies_no_email(block, server) -> bool:
@@ -201,7 +204,7 @@ def _verifies_no_email(block, server) -> bool:
     return bool(
         binding
         and binding[0] in ("email", "emails")
-        and not _server_checks_email_verified(server)
+        and not _server_requires_email_verified(server)
     )
 
 
@@ -221,13 +224,14 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
         Warning(
             "Step-up does not check that the address is verified, for: "
             f"{', '.join(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
-            "False and the server does not check email_verified, so an "
+            "False and the server does not require email_verified, so an "
             "unverified address at the provider passes step-up.",
             hint=(
-                "Remove the opt-out, or set CHECK_EMAIL_VERIFIED to True on a "
-                "server whose provider sends email_verified. Silence oidc.W006 "
-                "only when the provider proves address ownership in a "
-                "different way."
+                "Remove the opt-out, or set REQUIRE_VERIFIED_EMAIL to True on "
+                "a server whose provider sends email_verified. "
+                "CHECK_EMAIL_VERIFIED alone passes a token with no "
+                "email_verified claim. Silence oidc.W006 only when the "
+                "provider proves address ownership in a different way."
             ),
             id="oidc.W006",
         )

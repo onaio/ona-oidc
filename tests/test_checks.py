@@ -601,15 +601,52 @@ class TestEmailVerificationCheck(TestCase):
 
                 self.assertEqual(ids, ["oidc.W006"])
 
+    def test_a_server_check_that_passes_a_missing_claim_is_reported(self):
+        """With CHECK_EMAIL_VERIFIED alone, a token with no email_verified
+        claim passes. Entra ID and Azure AD B2C omit the claim."""
+        opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
+        for server in (
+            {"CHECK_EMAIL_VERIFIED": True},
+            {"CHECK_EMAIL_VERIFIED": "true", "REQUIRE_VERIFIED_EMAIL": False},
+        ):
+            servers = {"kc": {**opted_out["kc"], **server}}
+            with (
+                self.subTest(server=server),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                [warning] = check_step_up_email_is_verified()
+
+                self.assertEqual(warning.id, "oidc.W006")
+                self.assertIn("set REQUIRE_VERIFIED_EMAIL to True", warning.hint)
+
+    def test_a_server_value_that_login_refuses_is_silent(self):
+        """OpenIDClient raises ImproperlyConfigured for it, so no step-up
+        completes on that server."""
+        opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
+        for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL"):
+            servers = {"kc": {**opted_out["kc"], key: "maybe"}}
+            with (
+                self.subTest(key=key),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_email_is_verified(), [])
+
     def test_a_check_that_still_applies_is_silent(self):
-        """The step-up check, a server check, or a binding that is not by
-        email."""
+        """The step-up check, a server that requires the claim, or a binding
+        that is not by email."""
         opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
         for servers in (
             _with_step_up(),
             _with_step_up(REQUIRE_VERIFIED_EMAIL=True),
-            {"kc": {**opted_out["kc"], "CHECK_EMAIL_VERIFIED": True}},
+            {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": True}},
             {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": "true"}},
+            {
+                "kc": {
+                    **opted_out["kc"],
+                    "CHECK_EMAIL_VERIFIED": True,
+                    "REQUIRE_VERIFIED_EMAIL": True,
+                }
+            },
             _with_step_up(
                 SUBJECT_CLAIM="preferred_username", REQUIRE_VERIFIED_EMAIL=False
             ),
