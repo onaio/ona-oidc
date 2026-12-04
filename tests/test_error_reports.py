@@ -203,6 +203,27 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(grant, report)
         self.assertIn(trace, report)
 
+    def test_a_hidden_name_outside_the_request_headers_shows_its_value(self):
+        """Only a key that starts with HTTP_ gets Django's rule. These keys
+        match it, so a rule for every key hides their values on every
+        page."""
+        hidden_names = SafeExceptionReporterFilter.hidden_settings
+        values = {
+            name: f"{name}-{uuid.uuid4().hex}"
+            for name in ("auth_server", "author", "cache_key")
+        }
+        self.assertTrue(all(hidden_names.search(name) for name in values))
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for shape, local in (
+            ("dict", values),
+            ("pairs", list(values.items())),
+        ):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                for value in values.values():
+                    self.assertIn(value, report)
+
     def test_a_lazy_object_that_raises_does_not_stop_the_report(self):
         """Such as ``request.user`` when the session store is down. A type
         check on it runs its setup again, which raises in the reporter, and

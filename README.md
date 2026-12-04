@@ -702,8 +702,12 @@ only when `DEBUG` is off, as Django's filter does.
 
 The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
-every page, for example `state` in `/orders?state=pending`. It also hides
-them in a dict in the traceback variables that has one of these keys.
+every page, for example `state` in `/orders?state=pending`. In the
+traceback variables, they also hide the value of each of these keys in a
+dict or in a `(name, value)` pair. They hide the value of a key that starts
+with `HTTP_` there too, if Django hides that name in its `META` table, for
+example `HTTP_AUTHORIZATION` or `HTTP_X_STEP_UP_TOKEN`. Other keys, such as
+`auth_server`, show their values.
 
 The `oidc.W008` system check warns when step-up is configured and a
 setting does not name one of these classes or a subclass of it. A
