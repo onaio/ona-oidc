@@ -654,8 +654,8 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
 
     # Freshness is checked apart from strength. A level can be satisfied by an
     # authentication from hours ago, which defeats step-up for revealing a
-    # credential. Deployments whose provider will not return auth_time may
-    # keep the prompt and forfeit the proof.
+    # credential. A deployment whose provider will not return auth_time can
+    # opt out. Freshness then depends only on the provider's policy.
     if config.get("REQUIRE_AUTH_TIME") is False:
         return True, ""
 

@@ -74,3 +74,12 @@ class TestChecksAreRegistered(TestCase):
         ids = {message.id for message in run_checks(tags=[Tags.security])}
 
         self.assertIn("oidc.W008", ids)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(REQUIRE_AUTH_TIME=False)
+    )
+    def test_the_app_registers_its_auth_time_opt_out_check(self):
+        """Through run_checks, so removing a register call fails this test."""
+        ids = {message.id for message in run_checks(tags=[Tags.security])}
+
+        self.assertIn("oidc.W009", ids)

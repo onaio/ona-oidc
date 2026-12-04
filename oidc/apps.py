@@ -23,6 +23,7 @@ class oidcConfig(AppConfig):
         """
         from oidc.checks import (
             check_request_mode,
+            check_step_up_accepts_no_auth_time,
             check_step_up_configuration,
             check_step_up_demands_fresh_authentication,
             check_step_up_email_is_verified,
@@ -43,4 +44,5 @@ class oidcConfig(AppConfig):
         register(check_step_up_email_is_verified, Tags.security)
         register(check_step_up_subject_is_not_a_username, Tags.security)
         register(check_step_up_error_reports_hide_the_callback, Tags.security)
+        register(check_step_up_accepts_no_auth_time, Tags.security)
         check_login_binding_cache()

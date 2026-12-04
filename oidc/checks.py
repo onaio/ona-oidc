@@ -94,6 +94,35 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     ]
 
 
+def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
+    """``REQUIRE_AUTH_TIME: False`` accepts a token with no ``auth_time``.
+    The browser can change ``max_age`` and ``prompt`` in the request, so only
+    the provider's policy can force a new sign-in. A deployment whose
+    provider policy does that can silence this."""
+    offenders = sorted(
+        name
+        for name, block in _step_up_blocks().items()
+        if isinstance(block, Mapping) and block.get("REQUIRE_AUTH_TIME") is False
+    )
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up accepts a token with no auth_time, for: "
+            f"{', '.join(offenders)}. For such a token, step-up cannot show "
+            "that the user signed in again.",
+            hint=(
+                "The browser can change max_age and prompt in the request. "
+                "Freshness then depends only on the policy of the provider. "
+                "That policy must force a new sign-in with the factor at each "
+                "step-up. If it does, silence oidc.W009. Else make the provider "
+                "send auth_time and remove the opt-out."
+            ),
+            id="oidc.W009",
+        )
+    ]
+
+
 def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     """A local-memory cache is per-process, and a file-based cache is per
     host, so a step-up grant or state created on one worker can be unknown
