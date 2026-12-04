@@ -1728,10 +1728,17 @@ class TestProviderMisbehaviour(TestCase):
                 }
                 self.assertEqual(verify_assurance({"acr": "gold"}, config), (True, ""))
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"broken": {"CLIENT_ID": "x"}})
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "broken": {
+                k: v for k, v in KEYCLOAK.items() if k != "AUTHORIZATION_ENDPOINT"
+            }
+        }
+    )
     def test_a_server_with_no_authorization_endpoint_fails_loudly(self):
-        """Otherwise the browser is sent to "None?client_id=..."."""
-        with self.assertRaises(ValueError):
+        """Otherwise the browser is sent to "None?client_id=...". The server
+        has a STEP_UP block, so only the endpoint check can refuse it."""
+        with self.assertRaisesMessage(ValueError, "AUTHORIZATION_ENDPOINT"):
             build_step_up_url("broken")
 
 
