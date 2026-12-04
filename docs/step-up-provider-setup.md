@@ -239,14 +239,16 @@ stop this. Use one of these methods:
 
 ## Microsoft Entra ID
 
-The library has no tests with Entra ID. This section tells what the library
-sends.
+The library has no tests with Entra ID. Before you use step-up with Entra ID,
+complete two step-ups and decode each ID token. Make sure that each token has
+a new `auth_time`.
 
 Entra ID does not use `acr_values` for step-up. It uses Conditional Access
 authentication contexts:
 
 1. Define an authentication context, for example `c1`.
-2. Attach a Conditional Access policy that requires MFA to that context.
+2. Attach a Conditional Access policy that requires MFA to that context. In
+   the policy, set the sign-in frequency to **Every time**.
 3. The client asks for `c1` in the `acrs` claim, through the `claims` request
    parameter.
 4. The ID token gives the satisfied contexts in the `acrs` claim, which is an
@@ -260,9 +262,18 @@ value:
 {"id_token":{"acrs":{"essential":true,"value":"c1"}}}
 ```
 
-Step-up keeps this request and adds `auth_time` to it, as
-[The request](#the-request) tells. Do not add the query to the endpoint of the
-login auth server, because login does not merge a query in the endpoint.
+Do not add the query to the endpoint of the login auth server, because login
+does not merge a query in the endpoint.
+
+Step-up adds `auth_time` to this `claims` request. Entra ID does not use the
+request for `auth_time`. In the app registration, add `auth_time` as an
+optional claim of the ID token. Without it, each step-up fails with
+`auth_time_absent`.
+
+Set `PROMPT: "login"`. Without a new sign-in, the token has the `auth_time`
+of the earlier sign-in, and step-up fails with `auth_time_stale`. Do not set
+`REQUIRE_AUTH_TIME: False`. With it, the MFA of the earlier session can
+satisfy `c1` with no new prompt.
 
 Relying-party values: `CLAIM: "acrs"` and `SATISFIED_BY: ["c1"]`. One member
 of `acrs` that matches is enough. Step-up sends no `acr_values`, because
