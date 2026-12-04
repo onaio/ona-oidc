@@ -346,8 +346,10 @@ class TestBuildStepUpUrl(TestCase):
             },
         )
 
-    def test_unusable_endpoint_claims_are_replaced(self):
-        """A value that is not a JSON object cannot be merged."""
+    def test_unusable_endpoint_claims_are_refused(self):
+        """A value that is not a JSON object cannot be merged. Replaced, it
+        would drop a claim that the subject check needs, and the step-up
+        would fail after the user proves a factor."""
         for value in ("not json", "[1]", '{"id_token": "x"}'):
             endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
             with (
@@ -357,11 +359,12 @@ class TestBuildStepUpUrl(TestCase):
                         "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
                     }
                 ),
+                patch("oidc.stepup.add_to_cache") as store,
             ):
-                url, _ = build_step_up_url("kc")
+                with self.assertRaisesMessage(ValueError, "claims"):
+                    build_step_up_url("kc")
 
-                claims = json.loads(parse_qs(urlparse(url).query)["claims"][0])
-                self.assertEqual(claims["id_token"], {"auth_time": {"essential": True}})
+                store.assert_not_called()
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={

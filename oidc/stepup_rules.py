@@ -2,6 +2,7 @@
 builder."""
 
 import ipaddress
+import json
 import re
 from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
@@ -146,7 +147,7 @@ def prompt_problem(block) -> Optional[str]:
             "STEP_UP['PROMPT'] must be text of values with one space between "
             "each, and no other space or hidden character"
         )
-    if "none" in prompt.split(" "):
+    if "none" in prompt.lower().split(" "):
         return "STEP_UP['PROMPT'] must not include none"
     return None
 
@@ -156,13 +157,35 @@ def endpoint_query_problem(endpoint: str) -> Optional[str]:
     ``AUTHORIZATION_ENDPOINT``, or None. Step-up sends no ``prompt`` unless
     ``PROMPT`` is set, so a ``prompt=none`` there applies. With ``request``
     or ``request_uri``, the provider ignores the parameters that step-up
-    sends."""
-    query = urlsplit(endpoint).query
-    names = {name for name, _ in parse_qsl(query, keep_blank_values=True)}
+    sends. Names are compared in any case, because a provider can read
+    ``Prompt`` as ``prompt``."""
+    pairs = parse_qsl(urlsplit(endpoint).query, keep_blank_values=True)
+    names = {name.lower() for name, _ in pairs}
     reserved = sorted(names & STEP_UP_REQUEST_PARAMETERS)
     if reserved:
         return f"AUTHORIZATION_ENDPOINT must not set {', '.join(reserved)} in its query"
-    return None
+    return _claims_query_problem(
+        [pair for pair in pairs if pair[0].lower() == "claims"]
+    )
+
+
+def _claims_query_problem(pairs: list) -> Optional[str]:
+    """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
+    value that it cannot merge would be lost, with a claim that the subject
+    check can need."""
+    if not pairs:
+        return None
+    try:
+        claims = json.loads(pairs[0][1])
+    except ValueError:
+        claims = None
+    usable = isinstance(claims, dict) and isinstance(claims.get("id_token", {}), dict)
+    if pairs == [("claims", pairs[0][1])] and usable:
+        return None
+    return (
+        "AUTHORIZATION_ENDPOINT must set claims at most once in its query, in "
+        "lower case, as a JSON object whose id_token, if any, is an object"
+    )
 
 
 def pkce_length_problem(server) -> Optional[str]:

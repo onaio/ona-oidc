@@ -264,8 +264,7 @@ def _claims_request(endpoint: str) -> str:
     WSO2 Identity Server leaves auth_time out of the ID token for max_age=0
     unless it is requested as an essential claim. The claims that the endpoint
     requests are kept, because a provider can release a subject claim only on
-    request. A value that is not a JSON object cannot be merged, and is
-    replaced.
+    request. :func:`_checked_settings` refuses a value that cannot be merged.
     """
     configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
     try:

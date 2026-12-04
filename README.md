@@ -288,8 +288,10 @@ not blank, because the state stores it.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
-`claims` parameter. The query must not set a parameter that step-up sends,
-or one that makes the provider ignore them: `client_id`, `redirect_uri`,
+`claims` parameter. It must occur only once, in lower case, as a JSON
+object. Its `id_token` member, if any, must be an object. The query must
+not set a parameter that step-up sends, or one that makes the provider
+ignore them, in any case: `client_id`, `redirect_uri`,
 `scope`, `response_type`, `response_mode`, `state`, `nonce`,
 `code_challenge`, `code_challenge_method`, `prompt`, `max_age`,
 `acr_values`, `id_token_hint`, `request`, `request_uri`, `registration`,
@@ -328,7 +330,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no space or hidden character. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
-| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. Text of values with one space between each and no other space or hidden character. It must not include `none`. `None` or `""` sends no `prompt`. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. Text of values with one space between each and no other space or hidden character. It must not include `none` in any case. `None` or `""` sends no `prompt`. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |

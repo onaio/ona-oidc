@@ -1,6 +1,7 @@
 """Tests for module oidc.stepup_settings"""
 
 import enum
+import json
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
@@ -27,6 +28,9 @@ def _case(servers=None, **other):
         "CACHES": _LOCMEM,
         **other,
     }
+
+
+_KC_AUTH = KEYCLOAK["AUTHORIZATION_ENDPOINT"]
 
 
 class _Url(str, enum.Enum):
@@ -196,6 +200,30 @@ BROKEN = {
         _with_server(PKCE_CODE_VERIFIER_LENGTH=" 64")
     ),
     "a step-up server whose name is not text": _case({"kc": KEYCLOAK, 7: KEYCLOAK}),
+    "an endpoint claims query that is not JSON": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=not%20json")
+    ),
+    "an endpoint claims query that is a JSON list": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%5B1%5D")
+    ),
+    "an endpoint claims query whose id_token is not an object": _case(
+        _with_server(
+            AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%7B%22id_token%22%3A%22x%22%7D"
+        )
+    ),
+    "a blank endpoint claims query": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=")
+    ),
+    "an endpoint with two claims queries": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%7B%7D&claims=%7B%7D")
+    ),
+    "an endpoint query that sets Prompt in another case": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?Prompt=none")
+    ),
+    "a PROMPT of none in capitals": _case(_with_step_up(PROMPT="login NONE")),
+    "an endpoint claims query in another case": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?Claims=%7B%7D")
+    ),
 }
 
 
@@ -375,6 +403,23 @@ class TestOneRuleList(TestCase):
                 override_settings(**_case(_with_server(REQUESTS_TIMEOUT=timeout))),
             ):
                 self.assertEqual(step_up_problems("kc"), [])
+
+    def test_an_endpoint_claims_query_without_id_token_is_accepted(self):
+        """Step-up adds the id_token member. The positive half of the claims
+        rows."""
+        endpoint = f"{_KC_AUTH}?claims=%7B%22userinfo%22%3A%7B%22email%22%3Anull%7D%7D"
+        with override_settings(**_case(_with_server(AUTHORIZATION_ENDPOINT=endpoint))):
+            self.assertEqual(step_up_problems("kc"), [])
+            url, _ = build_step_up_url("kc")
+
+        claims = parse_qs(urlparse(url).query)["claims"]
+        self.assertEqual(
+            json.loads(claims[0]),
+            {
+                "userinfo": {"email": None},
+                "id_token": {"auth_time": {"essential": True}},
+            },
+        )
 
     def test_a_list_of_issuers_is_accepted(self):
         """A multi-tenant Microsoft Entra ID app accepts the issuer of each
