@@ -296,6 +296,8 @@ share, or a file-based cache, which hosts do not share. `oidc.W004` warns when
 is not a field of the user model. `oidc.W006` warns when the
 `REQUIRE_VERIFIED_EMAIL` opt-out leaves the address unchecked. `oidc.W007`
 warns when the subject is `preferred_username` or the username field.
+`oidc.W008` warns when error reports can show the callback query (see
+[Credentials in error reports](#credentials-in-error-reports)).
 
 To make the provider ask for the second factor, see
 [Identity provider setup for step-up](docs/step-up-provider-setup.md).
