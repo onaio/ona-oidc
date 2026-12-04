@@ -140,7 +140,9 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
+    )
     def test_the_documented_callback_view_hides_the_code_and_state(self):
         """The view keeps both in locals, and the context check raises
         before the code exchange."""
