@@ -252,6 +252,16 @@ are. The server needs an `AUTHORIZATION_ENDPOINT` and a `TOKEN_ENDPOINT`
 that are absolute http or https URLs, and the provider client must allow
 the code flow.
 
+The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
+the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
+`claims` parameter. The query must not set a parameter that step-up sends,
+or one that makes the provider ignore them: `client_id`, `redirect_uri`,
+`scope`, `response_type`, `response_mode`, `state`, `nonce`,
+`code_challenge`, `code_challenge_method`, `prompt`, `max_age`,
+`acr_values`, `id_token_hint`, `request`, `request_uri`, `registration`,
+`client_metadata` or `client_metadata_uri`. The `oidc.E003` system check
+and `build_step_up_url` refuse such a query.
+
 Step-up makes its own `OpenIDClient` for the auth server. It does not call
 the `_get_client` method of `BaseOpenIDConnectViewset`. Thus a client
 subclass that a viewset gives through `_get_client` does not apply to

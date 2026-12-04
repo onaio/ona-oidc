@@ -550,25 +550,50 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": (
-                    "https://b2c.example/authorize"
-                    "?p=B2C_1_mfa&max_age=600&response_mode=form_post"
+                    "https://b2c.example/authorize?p=B2C_1_mfa&ui_locales=sw"
                 ),
             }
         }
     )
     def test_the_authorization_endpoint_keeps_its_query(self):
         """A second "?" folds client_id into the last configured value, and
-        the provider gets no client_id. A form_post response would be a
-        cross-site POST to a GET callback, without the session cookie."""
+        the provider gets no client_id."""
         url, _ = build_step_up_url("kc")
         parts = urlparse(url)
         query = parse_qs(parts.query)
 
         self.assertEqual(parts.path, "/authorize")
         self.assertEqual(query["p"], ["B2C_1_mfa"])
+        self.assertEqual(query["ui_locales"], ["sw"])
         self.assertEqual(query["client_id"], ["app"])
         self.assertEqual(query["max_age"], ["0"])
         self.assertEqual(query["response_mode"], ["query"])
+
+    def test_an_endpoint_query_that_sets_a_request_parameter_is_refused(self):
+        """With prompt=none from the query, the provider shows no prompt,
+        so every step-up fails. With request_uri, the provider reads a
+        request object and ignores the max_age, nonce and state that
+        step-up sends. A response_mode=form_post would be a cross-site POST
+        to a GET callback, without the session cookie."""
+        base = "https://b2c.example/authorize"
+        for query in (
+            "prompt=none",
+            "request_uri=x",
+            "p=B2C_1_mfa&max_age=600",
+            "response_mode=form_post",
+        ):
+            name = query.split("&")[-1].split("=")[0]
+            servers = {"kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": f"{base}?{query}"}}
+            with (
+                self.subTest(query=query),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, name) as raised:
+                    build_step_up_url("kc")
+
+                self.assertIn("AUTHORIZATION_ENDPOINT", str(raised.exception))
+                store.assert_not_called()
 
     def test_a_server_without_step_up_is_a_value_error(self):
         """Not a KeyError: callers catch ValueError for setup problems."""

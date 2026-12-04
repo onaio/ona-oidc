@@ -447,6 +447,38 @@ class TestStepUpConfigurationCheck(TestCase):
                     [e.id for e in check_step_up_configuration()], ["oidc.E003"]
                 )
 
+    def test_an_endpoint_query_that_sets_a_request_parameter_is_an_error(self):
+        """The provider would apply prompt=none from the query and refuse
+        every step-up, or read a request object and ignore the parameters
+        that step-up sends. The error names the parameter. A query of other
+        parameters, such as a B2C user flow and the claims that step-up
+        merges, is accepted."""
+        base = "https://b2c.example/authorize"
+        for query, refused in (
+            ("p=B2C_1_mfa&claims=%7B%22id_token%22%3A%7B%7D%7D", None),
+            ("prompt=none", "prompt"),
+            ("request_uri=x", "request_uri"),
+            ("p=B2C_1_mfa&client_id=app", "client_id"),
+        ):
+            servers = {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": f"{base}?{query}",
+                }
+            }
+            with (
+                self.subTest(query=query),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                errors = check_step_up_configuration()
+
+                self.assertEqual(
+                    [e.id for e in errors], ["oidc.E003"] if refused else []
+                )
+                if refused:
+                    self.assertIn(refused, errors[0].msg)
+                    self.assertIn("AUTHORIZATION_ENDPOINT", errors[0].msg)
+
     @override_settings(
         ROOT_URLCONF="tests.step_up_route_urls",
         OPENID_CONNECT_AUTH_SERVERS=_with_step_up(

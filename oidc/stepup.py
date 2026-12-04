@@ -44,7 +44,7 @@ from django.views.decorators.debug import sensitive_variables
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
-from oidc.stepup_rules import prompt_problem, text_problem
+from oidc.stepup_rules import endpoint_query_problem, prompt_problem, text_problem
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
@@ -179,10 +179,10 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` dict, has no absolute http or https authorization or
-        token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM``,
-        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
-        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or no
-        valid ``SATISFIED_BY``.
+        token endpoint, has an authorization endpoint query, a step-up
+        ``REDIRECT_URI``, ``CLAIM``, ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``,
+        ``PROMPT`` or ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check
+        refuses, or has no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -241,6 +241,7 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
         )
     problems = (
         redirect_uri_problem(config, _server_config(auth_server)),
+        endpoint_query_problem(client.authorization_endpoint),
         text_problem(config, "CLAIM"),
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),
@@ -271,9 +272,9 @@ def _authorization_url(
     params = {
         "client_id": client.client_id,
         "response_type": "code",
-        # Overrides a response_mode in the endpoint's query. The callback
-        # takes GET, and a cross-site form_post can arrive without the
-        # SameSite=Lax session cookie that the context check reads.
+        # The callback takes GET, and a cross-site form_post can arrive
+        # without the SameSite=Lax session cookie that the context check
+        # reads.
         "response_mode": "query",
         # The provider's own scope, not a bare ``openid``. The subject check
         # needs the claim that identifies the user, and a narrower scope than
@@ -369,8 +370,9 @@ def _max_age(config: dict) -> int:
 def _with_query(endpoint: str, params: dict) -> str:
     """``endpoint`` with ``params`` added to the query that it has.
 
-    Azure AD B2C, for example, names the user flow in that query. A parameter
-    in both keeps the value from ``params``, so ``max_age=0`` always applies.
+    Azure AD B2C, for example, names the user flow in that query.
+    :func:`_checked_settings` refuses a query that sets a step-up parameter.
+    A parameter in both keeps the value from ``params``.
     """
     parts = urlsplit(endpoint)
     kept = [
