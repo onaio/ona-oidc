@@ -142,14 +142,13 @@ literal `common`, so a multi-tenant app on the `common` endpoint
 cannot use a single exact-match `ISSUER`. Set it to the list of the
 issuers of the tenants that you accept. For login only, you can leave it
 unset. A server with a `STEP_UP` block must set `ISSUER`, as one issuer
-URL or a list of them. Each must be an http or https URL with a valid host,
-no user name or password, no query, no fragment, no brace and no space or
-hidden character. A brace shows a template, such as `{tenantid}`, that no
-token carries. Use the `issuer` value of the discovery document, not the
-URL of the document: a URL whose path ends with
-`/.well-known/openid-configuration` is refused. The
-`oidc.E003` system check
-and `build_step_up_url` refuse a server without it. Without the `iss`
+URL or a list of them. Each must be an http or https URL with a valid
+ASCII host, no user name or password, no query, no fragment, no brace and
+no space or hidden character. A brace shows a template, such as
+`{tenantid}`, that no token carries. Use the `issuer` value of the
+discovery document, not the URL of the document. Step-up refuses a URL
+whose path ends with `/.well-known/openid-configuration`. The `oidc.E003`
+system check and `build_step_up_url` refuse a server without it. Without the `iss`
 check, a user of another tenant who holds the user's address could pass
 step-up with their own factor. A list of issuers does not bind a user to
 one tenant. Each listed tenant can issue a token for any address that its
@@ -282,9 +281,10 @@ URLs, and the provider client must allow the code flow. The server must
 also set `ISSUER` (see [ID token validation](#id-token-validation)). The
 callback gets the keys that verify the ID token from `JWKS_ENDPOINT`.
 Each URL must have a valid host, no user name or password, and no space
-or hidden character anywhere. A hidden character is one that does not
-print, such as a control character, a zero-width space or a byte order
-mark. The `oidc.E003` system check and
+or hidden character anywhere. A hidden character is one that shows as
+nothing, such as a control character, a zero-width space, a byte order
+mark, a variation selector or a Hangul filler. The `oidc.E003` system
+check and
 `build_step_up_url` refuse a URL that does not.
 
 The code exchange sends the login settings of the server, so step-up

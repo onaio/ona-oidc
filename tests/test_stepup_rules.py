@@ -17,6 +17,28 @@ SPACES_AND_CONTROLS = ("\x00", "\t", "\n", "\r", " ", "\x0b", "\x1f", "\x7f", "\
 #: text that the provider gets.
 HIDDEN = ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad", "\x85", "\x9f")
 
+#: Characters that Python prints but that show as nothing: a combining
+#: grapheme joiner, Hangul and Khitan fillers, Khmer vowels, Mongolian and
+#: other variation selectors, and the braille blank.
+PRINTED_BLANK = (
+    "\u034f",
+    "\u115f",
+    "\u1160",
+    "\u17b4",
+    "\u17b5",
+    "\u180b",
+    "\u180d",
+    "\u180f",
+    "\u2800",
+    "\u3164",
+    "\ufe00",
+    "\ufe0f",
+    "\uffa0",
+    "\U00016fe4",
+    "\U000e0100",
+    "\U000e01ef",
+)
+
 
 def _with_char_at_each_place(url: str, char: str):
     """``url`` with ``char`` at the start, at the end, in the host, in the
@@ -55,6 +77,15 @@ class TestIsHttpUrl(SimpleTestCase):
                 with self.subTest(url=url):
                     self.assertFalse(is_http_url(url))
 
+    def test_a_character_that_prints_blank_is_refused_anywhere(self):
+        """Python prints these, so a rule that reads only isprintable()
+        passes them. The positive half is the first test of this class."""
+        for char in PRINTED_BLANK:
+            self.assertTrue(char.isprintable(), repr(char))
+            for url in _with_char_at_each_place(GOOD_URL, char):
+                with self.subTest(url=url):
+                    self.assertFalse(is_http_url(url))
+
     def test_an_enum_member_is_refused(self):
         """str() and urlencode give "Url.KC" for a member of an enum that
         mixes in str, so the provider would not get the URL."""
@@ -74,7 +105,7 @@ class TestAsLevel(SimpleTestCase):
         """The provider does not send the hidden character back, so such a
         level never matches."""
         self.assertEqual(as_level("gold"), "gold")
-        for char in HIDDEN:
+        for char in HIDDEN + PRINTED_BLANK:
             with self.subTest(char=char):
                 self.assertIsNone(as_level(f"go{char}ld"))
 

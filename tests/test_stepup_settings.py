@@ -195,6 +195,16 @@ BROKEN = {
         _with_server(ISSUER="https://login.microsoftonline.com/{tenantid}/v2.0")
     ),
     "a CLAIM with a soft hyphen": _case(_with_step_up(CLAIM="ac\u00adr")),
+    "a CLAIM with a variation selector": _case(_with_step_up(CLAIM="acr\ufe0f")),
+    "a SATISFIED_BY level with a Hangul filler": _case(
+        _with_step_up(SATISFIED_BY=["gold\u3164"])
+    ),
+    "an ISSUER with a combining grapheme joiner": _case(
+        _with_server(ISSUER="https://kc.example/realms/r\u034f")
+    ),
+    "an ISSUER with a host that is not ASCII": _case(
+        _with_server(ISSUER="https://kc.ex\u00e4mple/realms/r")
+    ),
     "a SUBJECT_CLAIM with a zero-width joiner": _case(
         _with_step_up(SUBJECT_CLAIM="em\u200dail")
     ),
