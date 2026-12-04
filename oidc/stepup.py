@@ -44,7 +44,12 @@ from django.views.decorators.debug import sensitive_variables
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
-from oidc.stepup_rules import endpoint_query_problem, prompt_problem, text_problem
+from oidc.stepup_rules import (
+    endpoint_query_problem,
+    pkce_length_problem,
+    prompt_problem,
+    text_problem,
+)
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
@@ -179,10 +184,11 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` dict, has no absolute http or https authorization or
-        token endpoint, has an authorization endpoint query, a step-up
-        ``REDIRECT_URI``, ``CLAIM``, ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``,
-        ``PROMPT`` or ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check
-        refuses, or has no valid ``SATISFIED_BY``.
+        token endpoint, has an authorization endpoint query,
+        ``PKCE_CODE_VERIFIER_LENGTH``, a step-up ``REDIRECT_URI``, ``CLAIM``,
+        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
+        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or has no
+        valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -242,6 +248,7 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
     problems = (
         redirect_uri_problem(config, _server_config(auth_server)),
         endpoint_query_problem(client.authorization_endpoint),
+        pkce_length_problem(_server_config(auth_server)),
         text_problem(config, "CLAIM"),
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),

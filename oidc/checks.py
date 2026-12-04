@@ -32,7 +32,12 @@ from oidc.stepup import (
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
-from oidc.stepup_rules import endpoint_query_problem, prompt_problem, text_problem
+from oidc.stepup_rules import (
+    endpoint_query_problem,
+    pkce_length_problem,
+    prompt_problem,
+    text_problem,
+)
 from oidc.utils import parse_seconds, str_to_bool
 
 
@@ -463,6 +468,7 @@ def _step_up_problems(block, server) -> list:
         redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
+        pkce_length_problem(server),
         text_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),
         text_problem(block, "SUBJECT_FIELD", optional=True),

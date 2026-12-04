@@ -492,6 +492,42 @@ class TestBuildStepUpUrl(TestCase):
             parse_qs(urlparse(url).query)["code_challenge_method"], ["S256"]
         )
 
+    def test_a_pkce_verifier_length_outside_the_rfc_range_is_refused(self):
+        """RFC 7636 4.1 allows 43 to 128 characters. Login uses the length
+        only with USE_PKCE, but step-up always does, so a bad length would
+        fail the exchange after the user proves a factor. An accepted
+        length is the length of the verifier that the flow stores."""
+        self.assertNotIn("PKCE_CODE_VERIFIER_LENGTH", KEYCLOAK)
+        for length, accepted in (
+            (None, True),
+            (42, False),
+            (43, True),
+            (128, True),
+            (129, False),
+            (0, False),
+            (32, False),
+            (True, False),
+        ):
+            server = {**KEYCLOAK}
+            if length is not None:
+                server["PKCE_CODE_VERIFIER_LENGTH"] = length
+            with (
+                self.subTest(length=length),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+            ):
+                if accepted:
+                    _, state = build_step_up_url("kc")
+                    verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+                    self.assertEqual(len(verifier), length or 64)
+                    continue
+                with patch("oidc.stepup.add_to_cache") as store:
+                    with self.assertRaisesMessage(
+                        ValueError, "PKCE_CODE_VERIFIER_LENGTH"
+                    ):
+                        build_step_up_url("kc")
+
+                store.assert_not_called()
+
     def test_the_state_carries_the_callers_context(self):
         """The provider returns to a URL, not to the control the user
         clicked, so intent has to survive the round trip."""

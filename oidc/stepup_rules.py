@@ -55,3 +55,19 @@ def endpoint_query_problem(endpoint: str) -> Optional[str]:
     if reserved:
         return f"AUTHORIZATION_ENDPOINT must not set {', '.join(reserved)} in its query"
     return None
+
+
+def pkce_length_problem(server) -> Optional[str]:
+    """RFC 7636 section 4.1 allows a code verifier of 43 to 128 characters.
+    Login uses the length only with ``USE_PKCE``, but step-up always uses
+    PKCE. An unset length gives the default."""
+    if "PKCE_CODE_VERIFIER_LENGTH" not in server:
+        return None
+    length = server["PKCE_CODE_VERIFIER_LENGTH"]
+    is_int = isinstance(length, int) and not isinstance(length, bool)
+    if is_int and 43 <= length <= 128:
+        return None
+    return (
+        "PKCE_CODE_VERIFIER_LENGTH must be an int from 43 to 128, because "
+        "step-up always uses PKCE"
+    )
