@@ -103,7 +103,8 @@ credentials to `TOKEN_ENDPOINT`. The default, `form_post`, sends them in the
 request body. `query` puts them in the URL, where proxy and provider logs keep
 them. Use it only for a provider that requires it. `manage.py check` warns
 (`oidc.W003`) for each auth server in query mode. To keep query mode, add
-`"oidc.W003"` to `SILENCED_SYSTEM_CHECKS`.
+`"oidc.W003"` to `SILENCED_SYSTEM_CHECKS`. The step-up code exchange always
+sends them in the request body, whatever `REQUEST_MODE` is.
 
 ### Request timeouts
 

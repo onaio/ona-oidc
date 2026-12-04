@@ -436,10 +436,13 @@ def _exchange(
         # Inside the try because OpenIDClient raises for an unknown auth
         # server, and that is a refusal like any other exchange failure.
         client = OpenIDClient(auth_server)
+        # In the body whatever REQUEST_MODE login uses, because access logs
+        # keep the URL, with the code, the verifier and the secret.
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
             redirect_uri=stashed["redirect_uri"],
+            request_mode="form_post",
         )
         id_token = tokens.get("id_token")
         claims = client.verify_and_decode_id_token(

@@ -2,7 +2,7 @@
 
 import math
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
@@ -48,6 +48,37 @@ class TestRedeemStepUp(ClearsCache, TestCase):
         ):
             redeem_step_up("kc", "code", state, check_context=_any_session)
         return exchange.call_args.kwargs["redirect_uri"]
+
+    def test_the_exchange_sends_its_secrets_in_the_body_in_query_mode(self):
+        """With REQUEST_MODE "query", login sends the token request in the
+        URL, and access logs keep it. The step-up exchange sends the code,
+        the verifier and the client secret in the body in every mode. The
+        login exchange keeps the query, as tests/test_client.py shows."""
+        servers = {**SERVERS, "kc": {**KEYCLOAK, "REQUEST_MODE": "query"}}
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"id_token": "h.p.s"}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(OpenIDClient("kc").request_mode, "query")
+            _, state = build_step_up_url("kc")
+            verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+            claims = {"nonce": flow_nonce(state), "acr": "gold"}
+            with (
+                patch("oidc.client.requests.post", return_value=response) as post,
+                patch.object(
+                    OpenIDClient, "verify_and_decode_id_token", return_value=claims
+                ),
+            ):
+                redeemed, _, reason = redeem_step_up(
+                    "kc", "the-code", state, check_context=_any_session
+                )
+
+        self.assertIsNone(reason)
+        self.assertEqual(redeemed["acr"], "gold")
+        sent = post.call_args.kwargs
+        self.assertIsNone(sent["params"])
+        self.assertEqual(sent["data"]["code"], "the-code")
+        self.assertEqual(sent["data"]["code_verifier"], verifier)
+        self.assertEqual(sent["data"]["client_secret"], KEYCLOAK["CLIENT_SECRET"])
 
     def test_the_exchange_sends_the_uri_the_flow_started_with(self):
         """RFC 6749 4.1.3: a URI changed by a rollout while the user is at

@@ -790,6 +790,8 @@ class OpenIDClient:
         code: str,
         code_verifier: Optional[str] = None,
         redirect_uri: Optional[str] = None,
+        *,
+        request_mode: Optional[str] = None,
     ) -> dict:
         """
         Obtain an ID Token using the Authorization Code flow
@@ -800,6 +802,8 @@ class OpenIDClient:
             requires it to match the value sent on the authorize request, so
             a flow that used a different callback, such as step-up, must pass
             it here or the provider rejects the exchange.
+        :param request_mode: Overrides ``REQUEST_MODE``, for this request
+            only.
         :return: ID Token as a string
         :raises TokenVerificationFailed: If the token retrieval fails
         """
@@ -814,13 +818,14 @@ class OpenIDClient:
 
         if code_verifier is not None:
             data["code_verifier"] = code_verifier
+        mode = request_mode or self.request_mode
         response = None
         failure_type = None
         try:
             response = requests.post(
                 self.token_endpoint,
-                data=data if self.request_mode == "form_post" else None,
-                params=data if self.request_mode == "query" else None,
+                data=data if mode == "form_post" else None,
+                params=data if mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
             )
