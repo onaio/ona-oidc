@@ -1371,15 +1371,22 @@ class TestVerifySubject(TestCase):
                     (False, "subject_unverifiable"),
                 )
 
-    def test_a_padded_email_address_matches(self):
-        """Login trims addresses, so a padded one is the same user."""
+    def test_a_padded_email_address_does_not_match(self):
+        """Login looks up the address as the token gives it, without regard
+        to case. It does not trim the address, so a padded address does not
+        resolve to the user."""
+        self.assertEqual(
+            verify_subject({"email": "Ana@Example.org"}, "ana@example.org", {}),
+            (True, ""),
+        )
         for claim, expected in (
             ("  Ana@Example.org ", "ana@example.org"),
             ("ana@example.org", " ana@example.org "),
         ):
             with self.subTest(claim=claim, expected=expected):
                 self.assertEqual(
-                    verify_subject({"email": claim}, expected, {}), (True, "")
+                    verify_subject({"email": claim}, expected, {}),
+                    (False, "subject_mismatch"),
                 )
 
     def test_a_boolean_never_matches(self):
@@ -1966,6 +1973,22 @@ class TestVerifyEmailVerified(TestCase):
             (False, "email_unverified"),
         )
 
+    def test_a_flag_for_a_padded_email_claim_is_refused(self):
+        """Login does not trim the address, so a padded ``email`` claim is
+        another address. Its flag does not vouch for the user's address."""
+        claims = {
+            "email": " Ana@Example.org ",
+            "emails": [self.ADDRESS],
+            "email_verified": True,
+        }
+        config = {"SUBJECT_CLAIM": "emails"}
+
+        self.assertEqual(verify_subject(claims, self.ADDRESS, config), (True, ""))
+        self.assertEqual(
+            verify_email_verified("kc", claims, self.ADDRESS, config),
+            (False, "email_unverified"),
+        )
+
     def test_a_binding_to_another_claim_is_not_checked(self):
         """``email_verified`` says nothing about ``preferred_username``."""
         config = {"SUBJECT_CLAIM": "preferred_username"}
@@ -2012,6 +2035,30 @@ class TestEmailOptOutWithServerChecks(TestCase):
                 with self.subTest(config=config, server=server):
                     self.assertEqual(
                         verify_subject(claims, self.VICTIM, config), (True, "")
+                    )
+                    self.assertEqual(
+                        self._verify(server, claims, config),
+                        (False, "email_unverified"),
+                    )
+
+    def test_a_flag_for_another_email_claim_is_refused(self):
+        """The token marks its own email claim verified and lists the user's
+        address in emails. An emails binding matches the user, but the flag
+        vouches for the other address. The email binding does not match the
+        user, and the flag still does not vouch for the user's address."""
+        claims = {
+            "email": "mallory@evil.example",
+            "email_verified": True,
+            "emails": [self.VICTIM],
+        }
+        for config, subject in (
+            (_BY_EMAILS_OPTED_OUT, (True, "")),
+            (_OPTED_OUT, (False, "subject_mismatch")),
+        ):
+            for server in _SERVER_CHECKS:
+                with self.subTest(config=config, server=server):
+                    self.assertEqual(
+                        verify_subject(claims, self.VICTIM, config), subject
                     )
                     self.assertEqual(
                         self._verify(server, claims, config),
