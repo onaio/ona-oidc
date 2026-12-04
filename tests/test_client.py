@@ -9,7 +9,6 @@ import sys
 import threading
 import time
 import traceback
-import unittest
 import warnings
 from itertools import product
 from unittest.mock import MagicMock, patch
@@ -48,6 +47,7 @@ from oidc.client import (
     state_cache_key,
 )
 from oidc.stepup import _step_up_state_key, build_step_up_url
+from tests.caches import needs_test_redis
 from tests.error_reports import escaped_frames, reported_locals
 from tests.test_stepup import KEYCLOAK
 
@@ -2334,9 +2334,7 @@ class DatabaseConcurrentClaimLoginBindingTestCase(
         cache.clear()
 
 
-@unittest.skipUnless(
-    os.environ.get("OIDC_TEST_REDIS_URL"), "OIDC_TEST_REDIS_URL is not set"
-)
+@needs_test_redis
 class RedisConcurrentClaimLoginBindingTestCase(_ConcurrentClaimsMixin, TestCase):
     """Tests for method claim_login_binding"""
 

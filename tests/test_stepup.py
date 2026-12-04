@@ -37,7 +37,7 @@ from oidc.stepup import (
     verify_email_verified,
     verify_subject,
 )
-from tests.caches import TEST_REDIS_URL, use_test_redis
+from tests.caches import needs_test_redis, use_test_redis
 from tests.error_reports import escaped_frames, reported_locals
 
 README_PATH = Path(__file__).resolve().parent.parent / "README.md"
@@ -1326,7 +1326,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(cache.get(shared), record)
 
 
-@unittest.skipUnless(TEST_REDIS_URL, "OIDC_TEST_REDIS_URL is not set")
+@needs_test_redis
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestRedeemStepUpOnRedis(TestCase):
     """Single use of the state on a cache that other processes share."""

@@ -1,7 +1,6 @@
 """Tests for module oidc.stepup_grants"""
 
 import time
-import unittest
 import uuid
 from unittest.mock import patch
 
@@ -11,7 +10,7 @@ from django.test.utils import override_settings
 
 from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
 from oidc.utils import CacheWriteFailed
-from tests.caches import TEST_REDIS_URL, use_test_redis
+from tests.caches import needs_test_redis, use_test_redis
 
 
 class TestGrants(TestCase):
@@ -256,7 +255,7 @@ class TestGrants(TestCase):
         self.assertGreaterEqual(len(issue_grant(1, "reveal-key")), 32)
 
 
-@unittest.skipUnless(TEST_REDIS_URL, "OIDC_TEST_REDIS_URL is not set")
+@needs_test_redis
 class TestGrantsOnRedis(TestCase):
     """Single use and expiry on a cache that other processes share."""
 
