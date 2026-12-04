@@ -5,7 +5,7 @@ import uuid
 from collections import UserList, deque
 from collections.abc import Mapping
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, quote
+from urllib.parse import parse_qsl, quote, urlencode
 
 from django.core.cache import cache
 from django.http import HttpResponseRedirect, QueryDict
@@ -242,6 +242,31 @@ class TestErrorReportRedaction(SimpleTestCase):
 
                 self.assertNotIn(csrf, report)
                 self.assertIn(trace, report)
+
+    def test_the_csrf_form_field_is_hidden(self):
+        """``csrfmiddlewaretoken`` gives the CSRF secret, as the cookie does.
+        It is hidden in the POST section and in a variable that holds the
+        parameters or the body. Other fields stay."""
+        token = f"csrf-{uuid.uuid4().hex}"
+        request = RequestFactory().post(
+            "/form",
+            urlencode({"csrfmiddlewaretoken": token, "lang": self.lang}),
+            content_type="application/x-www-form-urlencoded",
+        )
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        body = request.body
+        self.assertEqual(request.POST["csrfmiddlewaretoken"], token)
+        for shape, local in (
+            ("the POST table", None),
+            ("request.POST", request.POST),
+            ("dict", request.POST.dict()),
+            ("body", body),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                self.assertNotIn(token, report)
+                self.assertIn(self.lang, report)
 
     def test_a_header_whose_name_contains_grant_is_hidden(self):
         """Such as ``X-Step-Up-Grant``. Django hides a name that contains

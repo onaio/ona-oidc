@@ -26,6 +26,10 @@ HIDDEN_NAMES = frozenset(
         "id_token_hint",
     }
 )
+#: :data:`HIDDEN_NAMES` and the CSRF form field, which gives the CSRF secret.
+#: These names are hidden in a query, in the GET and POST parameters and in
+#: a dict key, but not in a traceback variable.
+PARAMETER_NAMES = HIDDEN_NAMES | {"csrfmiddlewaretoken"}
 
 SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # The SSO header carries the library's bearer JWT, and the CSRF middleware
@@ -34,7 +38,7 @@ _HIDDEN_META_KEYS = frozenset({"HTTP_SSO", "CSRF_COOKIE"})
 # A hidden name at the start of a query or after a separator. A fragment
 # starts with "#". HTML writes "&" as "&amp;", which ends with ";".
 _ASSIGNMENT = re.compile(
-    "(?:^|[?&#;])(?:%s)=" % "|".join(map(re.escape, sorted(HIDDEN_NAMES)))
+    "(?:^|[?&#;])(?:%s)=" % "|".join(map(re.escape, sorted(PARAMETER_NAMES)))
 )
 # How many times text can be percent-encoded and still be found.
 _DECODE_LIMIT = 3
@@ -46,7 +50,7 @@ _HEADER_NAME = re.compile(r"[A-Z0-9][A-Za-z0-9]*(?:-[A-Z0-9][A-Za-z0-9]*)*")
 
 def holds_secret(text: str) -> bool:
     """True when ``text``, or a percent-decoded copy of it, assigns a value
-    to one of :data:`HIDDEN_NAMES`."""
+    to one of :data:`PARAMETER_NAMES`."""
     for _ in range(_DECODE_LIMIT):
         if _ASSIGNMENT.search(text):
             return True
@@ -59,7 +63,7 @@ def holds_secret(text: str) -> bool:
 
 def redact_query(query: str) -> str:
     """``query`` with each value hidden that holds a credential. A value
-    holds one when its name is in :data:`HIDDEN_NAMES`, or when it holds a
+    holds one when its name is in :data:`PARAMETER_NAMES`, or when it holds a
     query with such a name, such as ``next=%2Fcb%3Fcode%3D...``."""
     pairs = parse_qsl(query, keep_blank_values=True)
     if any(holds_secret(name) for name, _ in pairs):
@@ -106,13 +110,13 @@ def _redact_parameter(value):
 
 
 def redact_parameters(parameters: MultiValueDict, redact_value=_redact_parameter):
-    """A copy of ``parameters``. A name in :data:`HIDDEN_NAMES` gets the
+    """A copy of ``parameters``. A name in :data:`PARAMETER_NAMES` gets the
     substitute. Each other value goes through ``redact_value``."""
     return MultiValueDict(
         {
             name: (
                 [SUBSTITUTE]
-                if text_of(name) in HIDDEN_NAMES
+                if text_of(name) in PARAMETER_NAMES
                 else [redact_value(value) for value in values]
             )
             for name, values in parameters.lists()

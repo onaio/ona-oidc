@@ -16,6 +16,7 @@ from rest_framework.request import Request
 
 from oidc.error_report_redaction import (
     HIDDEN_NAMES,
+    PARAMETER_NAMES,
     SUBSTITUTE,
     is_hidden_cookie,
     is_hidden_meta_name,
@@ -169,7 +170,11 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         or a ``parse_qs`` result, ``request.META`` or a copy of
         ``request.COOKIES``. A bytes key gets the rule for its text."""
         name = text_of(key)
-        if name in HIDDEN_NAMES or is_hidden_cookie(name) or self._is_hidden_name(name):
+        if (
+            name in PARAMETER_NAMES
+            or is_hidden_cookie(name)
+            or self._is_hidden_name(name)
+        ):
             return SUBSTITUTE
         return self._cleanse(request, item, depth)
 
