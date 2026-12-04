@@ -167,37 +167,8 @@ def build_step_up_url(
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
     """
-    config = step_up_config(auth_server)
-    if not config:
-        raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
-    if not isinstance(config, Mapping):
-        raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
-    client = OpenIDClient(auth_server)
-    if not is_http_url(client.authorization_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https AUTHORIZATION_ENDPOINT"
-        )
-    # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
-    if not is_http_url(client.token_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
-        )
-    problems = (
-        redirect_uri_problem(config, _server_config(auth_server)),
-        text_problem(config, "CLAIM"),
-        text_problem(config, "SUBJECT_CLAIM", optional=True),
-        text_problem(config, "SUBJECT_FIELD", optional=True),
-        prompt_problem(config),
-    )
-    problem = next((problem for problem in problems if problem), None)
-    if problem:
-        raise ValueError(f"auth server {auth_server!r}: {problem}")
+    config, client, satisfied_by = _checked_settings(auth_server)
     redirect_uri = step_up_redirect_uri(auth_server)
-    # Without valid levels the callback refuses every token, so the user would
-    # prove a factor for nothing.
-    satisfied_by = _satisfied_by(config)
-    if not satisfied_by:
-        raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
 
     verifier = client.generate_pkce_code_verifier()
     challenge = client.generate_pkce_code_challenge(verifier)
@@ -225,6 +196,44 @@ def build_step_up_url(
     )
 
     return url, state
+
+
+def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, ...]]:
+    """``(config, client, satisfied_by)`` for a server that can start a step-up.
+
+    :raises ValueError: for the problems that :func:`build_step_up_url` lists.
+    """
+    config = step_up_config(auth_server)
+    if not config:
+        raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
+    if not isinstance(config, Mapping):
+        raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
+    client = OpenIDClient(auth_server)
+    if not is_http_url(client.authorization_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https AUTHORIZATION_ENDPOINT"
+        )
+    # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
+    if not is_http_url(client.token_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
+        )
+    problems = (
+        redirect_uri_problem(config, _server_config(auth_server)),
+        text_problem(config, "CLAIM"),
+        text_problem(config, "SUBJECT_CLAIM", optional=True),
+        text_problem(config, "SUBJECT_FIELD", optional=True),
+        prompt_problem(config),
+    )
+    problem = next((problem for problem in problems if problem), None)
+    if problem:
+        raise ValueError(f"auth server {auth_server!r}: {problem}")
+    # Without valid levels the callback refuses every token, so the user would
+    # prove a factor for nothing.
+    satisfied_by = _satisfied_by(config)
+    if not satisfied_by:
+        raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
+    return config, client, satisfied_by
 
 
 def _authorization_url(
@@ -352,8 +361,8 @@ def redeem_step_up(
     ``check_context`` gets the stored context before the state is burned, and
     returns None to accept or a refusal reason. Any other value, such as
     ``False`` or ``""``, refuses with ``state_unbound``. It binds the flow to
-    the session that started it, so it is required. A refused callback leaves the state, so a
-    callback from another session cannot cancel the flow.
+    the session that started it, so it is required. A refused callback leaves
+    the state, so a callback from another session cannot cancel the flow.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
     :func:`verify_email_verified` and :func:`verify_assurance` on them, as
