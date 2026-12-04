@@ -22,12 +22,13 @@ CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
 _SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # How deep a filter looks into plain dicts, lists and tuples for a request.
 _CONTAINER_DEPTH = 3
-_QUERY_META_KEYS = frozenset({"QUERY_STRING"})
-# Servers that copy the raw request line into the environ.
-_URI_META_KEYS = frozenset({"REQUEST_URI", "RAW_URI"})
 # The SSO header carries the library's bearer JWT. Django's rule does not
 # match its name.
 _HIDDEN_META_KEYS = frozenset({"HTTP_SSO"})
+# A callback parameter at the start of a query or after a separator.
+_CALLBACK_ASSIGNMENT = re.compile(
+    "(?:^|[?&])(?:%s)=" % "|".join(map(re.escape, sorted(CALLBACK_PARAMETERS)))
+)
 #: A header name as ``request.headers`` gives it, such as ``Cookie`` or
 #: ``X-Step-Up-Token``.
 _HEADER_NAME = re.compile(r"[A-Z0-9][a-z0-9]*(?:-[A-Z0-9][a-z0-9]*)*")
@@ -53,6 +54,18 @@ def redact_uri(uri: str) -> str:
     return f"{path}{separator}{redact_query(query)}" if separator else uri
 
 
+def _redact_text(text: str) -> str:
+    """``text`` as a URI or as a query. Servers and proxies copy the request
+    line into many headers and variables, such as ``REQUEST_URI``,
+    ``X-Original-URI`` or ``Referer``."""
+    if not _CALLBACK_ASSIGNMENT.search(text):
+        return text
+    head, separator, _ = text.partition("?")
+    if separator and not _CALLBACK_ASSIGNMENT.search(head):
+        return redact_uri(text)
+    return redact_query(text)
+
+
 def redact_parameters(parameters: MultiValueDict) -> MultiValueDict:
     """A copy of ``parameters`` with :data:`CALLBACK_PARAMETERS` replaced."""
     if not any(name in parameters for name in CALLBACK_PARAMETERS):
@@ -66,13 +79,7 @@ def redact_parameters(parameters: MultiValueDict) -> MultiValueDict:
 def _redact_meta_value(key, value):
     if key in _HIDDEN_META_KEYS:
         return _SUBSTITUTE
-    if not isinstance(value, str):
-        return value
-    if key in _QUERY_META_KEYS:
-        return redact_query(value)
-    if key in _URI_META_KEYS:
-        return redact_uri(value)
-    return value
+    return _redact_text(value) if isinstance(value, str) else value
 
 
 def _meta_header_name(key) -> Optional[str]:

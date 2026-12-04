@@ -426,3 +426,31 @@ class TestCallbackErrorReports(SimpleTestCase):
                 for value in values.values():
                     self.assertNotIn(value, report)
                 self.assertIn(shown, report)
+
+    def test_proxy_copies_of_the_request_uri_are_redacted(self):
+        """Proxies and servers copy the request line into other headers and
+        variables, and the browser sends the page URL as ``Referer``. Each is
+        redacted in the META table and in a local that holds the headers or
+        META. Other values stay."""
+        trace = f"trace-{uuid.uuid4().hex}"
+        request = RequestFactory().get(
+            self.uri,
+            HTTP_X_ORIGINAL_URI=self.uri,
+            HTTP_REFERER=f"https://app.example{self.uri}",
+            REDIRECT_QUERY_STRING=urlsplit(self.uri).query,
+            HTTP_X_TRACE_ID=trace,
+        )
+        self.assertIn(self.code, request.headers["Referer"])
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        for shape, local in (
+            ("the request", None),
+            ("request.headers", request.headers),
+            ("request.META", request.META),
+        ):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn(trace, report)
+                self.assertIn("app.example/stepup/callback?code=", report)
