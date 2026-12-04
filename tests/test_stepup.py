@@ -3,6 +3,7 @@
 import json
 import math
 import time
+import unittest
 import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -33,6 +34,7 @@ from oidc.stepup import (
     verify_email_verified,
     verify_subject,
 )
+from tests.caches import TEST_REDIS_URL, use_test_redis
 from tests.error_reports import escaped_frames, reported_locals
 
 
@@ -1289,6 +1291,20 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(reason, "state_unknown")
         self.assertEqual(cache.get(state_cache_key(shared)), record)
         self.assertEqual(cache.get(shared), record)
+
+
+@unittest.skipUnless(TEST_REDIS_URL, "OIDC_TEST_REDIS_URL is not set")
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+class TestRedeemStepUpOnRedis(TestCase):
+    """Single use of the state on a cache that other processes share."""
+
+    def setUp(self):
+        use_test_redis(self)
+
+    test_the_state_is_single_use = TestRedeemStepUp.test_the_state_is_single_use
+    test_two_racing_callbacks_cannot_both_exchange = (
+        TestRedeemStepUp.test_two_racing_callbacks_cannot_both_exchange
+    )
 
 
 class TestVerifyAssurance(TestCase):
