@@ -263,6 +263,35 @@ class TestStepUpConfigurationCheck(TestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertEqual(check_step_up_configuration(), [])
 
+    def test_a_callback_with_a_bad_host_or_credentials_is_an_error(self):
+        """The rules for the endpoints apply to the callback too. A host with
+        a space is not a host, and a user name or password in the callback
+        goes to the provider and into logs. A port and a path are part of a
+        valid callback."""
+        good = KEYCLOAK["STEP_UP"]["REDIRECT_URI"]
+        for uri in (
+            good.replace("app.example", "app .example"),
+            good.replace("https://", "https://user:pass@"),
+            good.replace("https://", "https://user@"),
+            f" {good}",
+            f"{good} ",
+        ):
+            with (
+                self.subTest(uri=uri),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=_with_step_up(REDIRECT_URI=uri)
+                ),
+            ):
+                errors = check_step_up_configuration()
+
+                self.assertEqual([e.id for e in errors], ["oidc.E003"])
+                self.assertIn("REDIRECT_URI", errors[0].msg)
+        accepted = "https://app.example:8443/app/stepup/callback"
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=_with_step_up(REDIRECT_URI=accepted)
+        ):
+            self.assertEqual(check_step_up_configuration(), [])
+
     def test_a_jwks_endpoint_that_is_not_an_http_url_is_an_error(self):
         """The callback verifies the ID token with keys from this URL, so it
         would fail after the user proves a factor. Only a server with a

@@ -1,7 +1,9 @@
 """Rules for STEP_UP settings, shared by the system check and the URL
 builder."""
 
-from typing import Optional
+import ipaddress
+import re
+from typing import Any, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 from oidc.client import RESERVED_AUTHORIZE_PARAMS
@@ -71,3 +73,39 @@ def pkce_length_problem(server) -> Optional[str]:
         "PKCE_CODE_VERIFIER_LENGTH must be an int from 43 to 128, because "
         "step-up always uses PKCE"
     )
+
+
+#: An ASCII host name. A browser converts an international name to this form.
+_HOST_NAME = re.compile(r"[a-z0-9._-]+")
+
+
+def host_is_usable(hostname: str, bracketed: bool) -> bool:
+    """False for a host that is clearly not valid. It is not a full URL
+    parser, so a browser can still refuse a host that passes."""
+    try:
+        if bracketed:
+            return ipaddress.IPv6Address(hostname).scope_id is None
+        if hostname.rsplit(".", 1)[-1].isdigit():
+            ipaddress.IPv4Address(hostname)
+            return True
+        ascii_name = hostname.encode("idna").decode("ascii")
+    except (ValueError, UnicodeError):
+        return False
+    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
+
+
+def is_http_url(value: Any) -> bool:
+    """Whether ``value`` is an absolute http or https URL with no space at
+    either end, no credentials and no host that is clearly invalid."""
+    if not isinstance(value, str) or value != value.strip():
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return False
+    if "@" in parts.netloc or port == 0:
+        return False
+    return host_is_usable(parts.hostname, "[" in parts.netloc)

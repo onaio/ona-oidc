@@ -150,6 +150,9 @@ class TestBuildStepUpUrl(TestCase):
             "https://app.example/stepup/callback#done",
             KEYCLOAK["REDIRECT_URI"],
             "https://app.example/oidc/kc/callback/step-up",
+            "https://app .example/stepup/callback",
+            "https://user:pass@app.example/stepup/callback",
+            " https://app.example/stepup/callback",
         ):
             with (
                 self.subTest(uri=uri),
@@ -163,6 +166,15 @@ class TestBuildStepUpUrl(TestCase):
 
         _, state = build_step_up_url("kc")
         self.assertEqual(step_up_state_auth_server(state), "kc")
+
+    def test_a_callback_with_a_port_and_a_path_is_sent(self):
+        """The counterpart of the test above. The provider gets the callback
+        as it is configured."""
+        uri = "https://app.example:8443/app/stepup/callback"
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=_with_redirect_uri(uri)):
+            url, _ = build_step_up_url("kc")
+
+        self.assertEqual(parse_qs(urlparse(url).query)["redirect_uri"], [uri])
 
     def test_a_claim_or_prompt_the_system_check_refuses_is_refused(self):
         """System checks may not have run. The callback would refuse every

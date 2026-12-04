@@ -7,6 +7,8 @@ from urllib.parse import unquote, urlsplit
 from django.conf import settings
 from django.urls import Resolver404, resolve
 
+from oidc.stepup_rules import is_http_url
+
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -71,11 +73,14 @@ def redirect_uri_problem(block, server) -> Optional[str]:
     if "#" in uri:
         return "STEP_UP['REDIRECT_URI'] must have no fragment"
     try:
-        scheme, host, _port, path = target = _comparable_uri(uri)
+        _scheme, _host, _port, path = target = _comparable_uri(uri)
     except ValueError:
         return "STEP_UP['REDIRECT_URI'] is not a valid URL"
-    if scheme not in _DEFAULT_PORTS or not host:
-        return "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL"
+    if not is_http_url(uri):
+        return (
+            "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL "
+            "with a valid host and no credentials"
+        )
     if _is_uri(server.get("REDIRECT_URI"), target) or _routes_to_login_callback(path):
         return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
     return None

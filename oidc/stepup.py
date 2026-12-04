@@ -26,11 +26,9 @@ Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
 """
 
-import ipaddress
 import json
 import logging
 import math
-import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -47,6 +45,8 @@ from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
     endpoint_query_problem,
+    host_is_usable,
+    is_http_url,
     pkce_length_problem,
     prompt_problem,
     text_problem,
@@ -906,42 +906,6 @@ def _is_the_email_claim(claims: dict, expected: Any) -> bool:
     return address is not None and address == _comparable(expected, True)
 
 
-#: An ASCII host name. A browser converts an international name to this form.
-_HOST_NAME = re.compile(r"[a-z0-9._-]+")
-
-
-def _host_is_usable(hostname: str, bracketed: bool) -> bool:
-    """False for a host that is clearly not valid. It is not a full URL
-    parser, so a browser can still refuse a host that passes."""
-    try:
-        if bracketed:
-            return ipaddress.IPv6Address(hostname).scope_id is None
-        if hostname.rsplit(".", 1)[-1].isdigit():
-            ipaddress.IPv4Address(hostname)
-            return True
-        ascii_name = hostname.encode("idna").decode("ascii")
-    except (ValueError, UnicodeError):
-        return False
-    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
-
-
-def is_http_url(value: Any) -> bool:
-    """Whether ``value`` is an absolute http or https URL with no space at
-    either end, no credentials and no host that is clearly invalid."""
-    if not isinstance(value, str) or value != value.strip():
-        return False
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-    except ValueError:
-        return False
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        return False
-    if "@" in parts.netloc or port == 0:
-        return False
-    return _host_is_usable(parts.hostname, "[" in parts.netloc)
-
-
 def origin_of(value: Any) -> Optional[str]:
     """The ``scheme://host[:port]`` of an http or https URL, or None.
 
@@ -959,7 +923,7 @@ def origin_of(value: Any) -> Optional[str]:
     bracketed = "[" in parts.netloc
     if "@" in parts.netloc or port == 0:
         return None
-    if not _host_is_usable(parts.hostname, bracketed):
+    if not host_is_usable(parts.hostname, bracketed):
         return None
     host = f"[{parts.hostname}]" if bracketed else parts.hostname
     return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
