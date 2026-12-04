@@ -200,8 +200,8 @@ By default, step-up identifies the user by the claim that
 `MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
 `emails`. Step-up compares an address without regard to case, as login
 does. This applies to `email` and `emails`, and to any other claim that
-it reads into the email field of the user model, such as `upn`. The user
-model names that field in `EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the claim must
+it reads into the `email` field, such as `upn`. As login does, step-up
+ignores the user model's `EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the claim must
 be the canonical text of the UUID: lower case, with hyphens, such as
 `0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
 as upper case, braces, a `urn:uuid:` prefix or no hyphens. `sub` and
@@ -256,9 +256,7 @@ does not make the other checks.
 
 When another claim maps onto the `email` field, such as `upn`, step-up
 applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
-as login does. The same applies to the field that the user model names
-in `EMAIL_FIELD`, because step-up compares it as an address, in any
-case. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
+as login does. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
 block has no effect on it. `email_verified` covers only the `email` claim,
 so it does not prove that the user holds the address in the other claim.
 Bind such a claim only when the provider assigns it and users cannot

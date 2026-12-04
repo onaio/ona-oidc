@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from typing import Any, Optional, Tuple
 
 from django.conf import settings
-from django.contrib.auth import get_user_model
 
 from oidc import settings as default_settings
 from oidc.client import OpenIDClient
@@ -128,11 +127,9 @@ OPAQUE_CLAIMS = ("sub", "oid")
 
 
 def is_email_field(field: Any) -> bool:
-    """Whether ``field`` is ``email``, or the field that the user model
-    names in ``EMAIL_FIELD``."""
-    user_model = get_user_model()
-    email_field = getattr(user_model, "get_email_field_name", lambda: "email")()
-    return field in (email_field, "email")
+    """Whether ``field`` is the ``email`` field, which login reads and looks
+    up as an address. Login ignores the user model's ``EMAIL_FIELD``."""
+    return field == "email"
 
 
 def _folds_case(claim: str, field: str) -> bool:
@@ -216,8 +213,7 @@ def verify_email_verified(
     sets ``REQUIRE_VERIFIED_EMAIL``.
 
     For another claim read into the email field, such as ``upn``, only the
-    server settings apply, as login applies them. The email field is
-    ``email``, or the field that the user model names in ``EMAIL_FIELD``. ``email_verified`` then
+    server settings apply, as login applies them. ``email_verified`` then
     describes the ``email`` claim, not the claim that matched. A binding to
     another field passes.
 

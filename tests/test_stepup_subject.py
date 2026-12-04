@@ -2,8 +2,6 @@
 
 import enum
 import uuid
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from django.test import TestCase
 from django.test.utils import override_settings
@@ -83,20 +81,31 @@ class TestVerifySubject(TestCase):
                     (False, "subject_mismatch"),
                 )
 
-    def test_the_email_field_of_a_custom_user_model_matches_in_any_case(self):
-        """The user model names its email field in ``EMAIL_FIELD``. Another
-        field still matches exactly."""
-        config = {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "mail"}
+    def test_only_the_email_field_matches_in_any_case(self):
+        """Login looks up only the ``email`` field without regard to case,
+        whatever the user model names in ``EMAIL_FIELD``. So another field,
+        such as ``mail``, matches exactly."""
         claims = {"upn": "ana@example.org"}
         self.assertEqual(
-            verify_subject(claims, "Ana@Example.org", config),
+            verify_subject(claims, "Ana@Example.org", {"SUBJECT_CLAIM": "upn"}),
             (False, "subject_mismatch"),
         )
-        user_model = SimpleNamespace(get_email_field_name=lambda: "mail")
-        with patch("oidc.stepup_subject.get_user_model", return_value=user_model):
-            self.assertEqual(
-                verify_subject(claims, "Ana@Example.org", config), (True, "")
-            )
+        self.assertEqual(
+            verify_subject(
+                claims,
+                "Ana@Example.org",
+                {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
+            ),
+            (True, ""),
+        )
+        self.assertEqual(
+            verify_subject(
+                claims,
+                "Ana@Example.org",
+                {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "mail"},
+            ),
+            (False, "subject_mismatch"),
+        )
 
     def test_a_uuid_field_matches_only_the_canonical_text(self):
         """A UUIDField user attribute is a UUID object. The claim must be its
@@ -633,28 +642,31 @@ class TestClaimMappedOntoTheEmailField(TestCase):
             with self.subTest(server=server):
                 self.assertEqual(self._verify(server, claims, {}), (True, ""))
 
-    def test_the_email_field_of_a_custom_user_model_follows_the_server_settings(
-        self,
-    ):
-        """The subject check compares that field as an address, in any
-        case. So the address check must cover it too. The default user model
-        has no such field, so the same binding passes there."""
+    def test_a_custom_email_field_ignores_the_server_settings(self):
+        """Login applies the server settings only to the ``email`` field,
+        whatever the user model names in ``EMAIL_FIELD``. Step-up does the
+        same, so it does not refuse a user that login accepts."""
         servers = {"kc": {**KEYCLOAK, "REQUIRE_VERIFIED_EMAIL": True}}
-        config = {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "mail"}
         claims = {"upn": self.ADDRESS, "email_verified": False}
-        user_model = SimpleNamespace(get_email_field_name=lambda: "mail")
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertEqual(
-                verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
+                verify_email_verified(
+                    "kc",
+                    claims,
+                    self.ADDRESS,
+                    {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
+                ),
+                (False, "email_unverified"),
             )
-            with patch("oidc.stepup_subject.get_user_model", return_value=user_model):
-                self.assertEqual(
-                    verify_subject(claims, self.ADDRESS.upper(), config), (True, "")
-                )
-                self.assertEqual(
-                    verify_email_verified("kc", claims, self.ADDRESS, config),
-                    (False, "email_unverified"),
-                )
+            self.assertEqual(
+                verify_email_verified(
+                    "kc",
+                    claims,
+                    self.ADDRESS,
+                    {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "mail"},
+                ),
+                (True, ""),
+            )
 
     def test_a_binding_to_another_field_ignores_the_server_settings(self):
         """Login applies them only to the email field."""
