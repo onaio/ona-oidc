@@ -761,7 +761,10 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 
 They replace the values of `code`, `state`, `id_token` and `access_token`
 in those fields, in `REQUEST_URI`, `RAW_URI` and the POST parameters, and
-only when `DEBUG` is off, as Django's filter does.
+only when `DEBUG` is off, as Django's filter does. They also hide each cookie
+value and the `SSO` header, which holds the library's bearer token. The
+report shows only the cookie names. A local that holds `request.COOKIES`
+also shows only the names.
 
 The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on

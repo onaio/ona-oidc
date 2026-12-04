@@ -25,6 +25,9 @@ _CONTAINER_DEPTH = 3
 _QUERY_META_KEYS = frozenset({"QUERY_STRING"})
 # Servers that copy the raw request line into the environ.
 _URI_META_KEYS = frozenset({"REQUEST_URI", "RAW_URI"})
+# The SSO header carries the library's bearer JWT. Django's rule does not
+# match its name.
+_HIDDEN_META_KEYS = frozenset({"HTTP_SSO"})
 #: A header name as ``request.headers`` gives it, such as ``Cookie`` or
 #: ``X-Step-Up-Token``.
 _HEADER_NAME = re.compile(r"[A-Z0-9][a-z0-9]*(?:-[A-Z0-9][a-z0-9]*)*")
@@ -61,6 +64,8 @@ def redact_parameters(parameters: MultiValueDict) -> MultiValueDict:
 
 
 def _redact_meta_value(key, value):
+    if key in _HIDDEN_META_KEYS:
+        return _SUBSTITUTE
     if not isinstance(value, str):
         return value
     if key in _QUERY_META_KEYS:
@@ -107,6 +112,13 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return parameters
         return redact_parameters(parameters)
 
+    def get_safe_cookies(self, request):
+        """Hides every value. Django's rule misses names such as ``SSO``."""
+        cookies = super().get_safe_cookies(request)
+        if not self.is_active(request):
+            return cookies
+        return dict.fromkeys(cookies, _SUBSTITUTE)
+
     def cleanse_special_types(self, request, value):
         return self._cleanse(request, value, depth=0)
 
@@ -124,6 +136,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return f"<{type(value).__name__}: {value.method} {path!r}>"
         if isinstance(value, MultiValueDict):
             return redact_parameters(value)
+        cookies = getattr(request, "COOKIES", None)
+        if cookies is not None and value is cookies:
+            return dict.fromkeys(value, _SUBSTITUTE)
         if depth >= _CONTAINER_DEPTH:
             return value
         # A local can hold the request in a container, as the context dict
@@ -164,7 +179,11 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         page. ``cleanse_setting`` also applies the rule, but it makes a plain
         dict of a ``QueryDict``."""
         meta_name = _meta_header_name(key)
-        return meta_name is not None and bool(self.hidden_settings.search(meta_name))
+        if meta_name is None:
+            return False
+        return meta_name in _HIDDEN_META_KEYS or bool(
+            self.hidden_settings.search(meta_name)
+        )
 
 
 class CallbackExceptionReporter(ExceptionReporter):

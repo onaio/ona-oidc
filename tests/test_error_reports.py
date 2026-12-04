@@ -368,3 +368,61 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertIn("verify_step_up_context", report)
         self.assertNotIn(self.code, report)
         self.assertNotIn(state, report)
+
+    def _get_with_cookies(self, filter_class, **extra):
+        """A callback request with the session cookie, the library's ``SSO``
+        cookie and its ``SSO`` header. Returns the request and the values."""
+        values = {
+            name: f"{name}-{uuid.uuid4().hex}" for name in ("session", "sso", "header")
+        }
+        request = RequestFactory().get(
+            self.uri,
+            HTTP_COOKIE=f"sessionid={values['session']}; SSO={values['sso']}",
+            HTTP_SSO=values["header"],
+            **extra,
+        )
+        request.exception_reporter_filter = filter_class()
+        return request, values
+
+    def test_a_report_hides_every_cookie_value_and_the_sso_header(self):
+        """Django's rule hides only the session cookie and names such as
+        ``csrftoken``. The ``SSO`` cookie and header carry a bearer JWT. The
+        cookie names stay in the text and the HTML report."""
+        request, values = self._get_with_cookies(SafeExceptionReporterFilter)
+        default = _rendered_report(request, ExceptionReporter)
+        self.assertIn(values["sso"], default)
+        self.assertIn(values["header"], default)
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+
+        report = html.unescape(_rendered_report(request, CallbackExceptionReporter))
+
+        for value in values.values():
+            self.assertNotIn(value, report)
+        substitute = SafeExceptionReporterFilter.cleansed_substitute
+        for name in ("sessionid", "SSO"):
+            self.assertIn(f"\n{name} = {substitute!r}", report)
+            self.assertIn(f"<td>{name}</td>", report)
+
+    def test_the_cookies_and_the_sso_header_in_a_frame_are_hidden(self):
+        """A local can hold ``request.COOKIES``, ``request.headers`` or
+        ``request.META``. The cookie names and other headers stay."""
+        trace = f"trace-{uuid.uuid4().hex}"
+        request, values = self._get_with_cookies(
+            CallbackExceptionReporterFilter, HTTP_X_TRACE_ID=trace
+        )
+        self.assertEqual(request.COOKIES["SSO"], values["sso"])
+        self.assertEqual(request.headers["Sso"], values["header"])
+        substitute = SafeExceptionReporterFilter.cleansed_substitute
+        for shape, local, shown in (
+            ("request.COOKIES", request.COOKIES, f"'sessionid': {substitute!r}"),
+            ("request.headers", request.headers, trace),
+            ("request.META", request.META, trace),
+        ):
+            with self.subTest(shape=shape):
+                report = html.unescape(
+                    _rendered_report(request, CallbackExceptionReporter, local)
+                )
+
+                for value in values.values():
+                    self.assertNotIn(value, report)
+                self.assertIn(shown, report)
