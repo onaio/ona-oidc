@@ -19,6 +19,7 @@ from django.test.utils import override_settings
 from oidc import stepup
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
+    AUTH_TIME_LEEWAY_SECONDS,
     STEP_UP_STATE_TTL,
     CacheWriteFailed,
     _step_up_state_key,
@@ -1469,6 +1470,26 @@ class TestVerifyAssurance(TestCase):
         """A time past the clock leeway cannot be a real sign-in."""
         satisfied, reason = verify_assurance(
             {"acr": "gold", "auth_time": time.time() + 600}, KEYCLOAK["STEP_UP"]
+        )
+
+        self.assertFalse(satisfied)
+        self.assertEqual(reason, "auth_time_stale")
+
+    def test_an_auth_time_within_the_clock_leeway_satisfies(self):
+        """A provider clock that runs a little ahead is not a refusal."""
+        satisfied, reason = verify_assurance(
+            {"acr": "gold", "auth_time": time.time() + AUTH_TIME_LEEWAY_SECONDS / 2},
+            KEYCLOAK["STEP_UP"],
+        )
+
+        self.assertEqual((satisfied, reason), (True, ""))
+
+    def test_an_auth_time_just_past_the_clock_leeway_does_not_satisfy(self):
+        """One second past the leeway is refused, so the leeway is the
+        limit and not a larger value."""
+        satisfied, reason = verify_assurance(
+            {"acr": "gold", "auth_time": time.time() + AUTH_TIME_LEEWAY_SECONDS + 1},
+            KEYCLOAK["STEP_UP"],
         )
 
         self.assertFalse(satisfied)
