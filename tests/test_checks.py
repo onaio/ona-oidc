@@ -1,5 +1,8 @@
 """Tests for module oidc.checks"""
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from django.core.checks import run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
@@ -12,6 +15,7 @@ from oidc.checks import (
     check_step_up_grants_use_a_shared_cache,
     check_step_up_popup_origin_is_set,
     check_step_up_subject_field_exists,
+    check_step_up_subject_is_not_a_username,
 )
 from oidc.stepup import subject_binding
 from tests.test_stepup import KEYCLOAK, SERVERS
@@ -680,6 +684,65 @@ class TestEmailVerificationCheck(TestCase):
                 self.assertEqual(check_step_up_email_is_verified(), [])
 
 
+class TestUsernameBindingCheck(TestCase):
+    """Login can give the user an app username that differs from the
+    provider's, and a provider can let users choose theirs. Another provider
+    account can then hold the bound value and pass step-up."""
+
+    def test_a_username_binding_is_reported(self):
+        """By the claim, or by the user model's USERNAME_FIELD."""
+        for overrides in (
+            {"SUBJECT_CLAIM": "preferred_username"},
+            {"SUBJECT_CLAIM": None, "SUBJECT_FIELD": "username"},
+            {"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"},
+            {"SUBJECT_CLAIM": "preferred_username", "SUBJECT_FIELD": "email"},
+        ):
+            servers = _with_step_up(**overrides)
+            with (
+                self.subTest(overrides=overrides),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                [warning] = check_step_up_subject_is_not_a_username()
+
+                self.assertEqual(warning.id, "oidc.W007")
+                self.assertIn("such as sub", warning.hint)
+
+    def test_a_provider_assigned_or_email_binding_is_silent(self):
+        """sub is assigned by the provider. oidc.W006 covers email."""
+        for overrides in (
+            {},
+            {"SUBJECT_CLAIM": None},
+            {"SUBJECT_CLAIM": "emails"},
+            {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"},
+            {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
+            {"SUBJECT_CLAIM": ["preferred_username"]},
+        ):
+            servers = _with_step_up(**overrides)
+            with (
+                self.subTest(overrides=overrides),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_subject_is_not_a_username(), [])
+
+    def test_the_user_models_username_field_is_read(self):
+        """Not the name "username". Email bindings stay with oidc.W006."""
+        model = SimpleNamespace(USERNAME_FIELD="email")
+        for overrides, expected in (
+            ({"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"}, ["oidc.W007"]),
+            ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, []),
+            ({"SUBJECT_CLAIM": "email"}, []),
+        ):
+            servers = _with_step_up(**overrides)
+            with (
+                self.subTest(overrides=overrides),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.checks.get_user_model", return_value=model),
+            ):
+                ids = [w.id for w in check_step_up_subject_is_not_a_username()]
+
+                self.assertEqual(ids, expected)
+
+
 class TestChecksSurviveBadServers(TestCase):
     """A check that raises takes every other check down with it."""
 
@@ -692,3 +755,4 @@ class TestChecksSurviveBadServers(TestCase):
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
         self.assertEqual(check_step_up_subject_field_exists(), [])
         self.assertEqual(check_step_up_email_is_verified(), [])
+        self.assertEqual(check_step_up_subject_is_not_a_username(), [])

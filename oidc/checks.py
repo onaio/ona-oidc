@@ -177,6 +177,52 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     ]
 
 
+def _binds_a_username(block, user_model) -> Optional[str]:
+    """``claim -> field`` for a binding to a username, or None."""
+    binding = _subject_binding(block) if isinstance(block, Mapping) else None
+    if not binding:
+        return None
+    claim, field = binding
+    username_field = getattr(user_model, "USERNAME_FIELD", "username")
+    # oidc.W006 covers an email binding.
+    not_sub_or_email = claim not in ("sub", "email", "emails")
+    by_username_field = field == username_field and not_sub_or_email
+    if claim == "preferred_username" or by_username_field:
+        return f"{claim!r} -> {field!r}"
+    return None
+
+
+def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
+    """Login can give a user an app username that differs from the
+    provider's value, for example after a clash or from the username form.
+    A provider can also let users choose or change their username."""
+    blocks = _step_up_blocks()
+    if not blocks:
+        return []
+    user_model = get_user_model()
+    bindings = {
+        name: _binds_a_username(block, user_model)
+        for name, block in sorted(blocks.items())
+    }
+    offenders = [f"{name} ({binding})" for name, binding in bindings.items() if binding]
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up identifies the user by a username, for: "
+            f"{', '.join(offenders)}. Another provider account can hold the "
+            "same value and pass step-up with its own factor.",
+            hint=(
+                "Bind a claim that the provider assigns, that is unique, and "
+                "that users cannot change, such as sub or a verified email. "
+                "Silence oidc.W007 only when the provider gives these "
+                "guarantees for this claim."
+            ),
+            id="oidc.W007",
+        )
+    ]
+
+
 def _server_requires_email_verified(server) -> bool:
     """Whether the server's settings refuse every token that does not mark
     the address verified, as ``verify_email_verified`` applies them after

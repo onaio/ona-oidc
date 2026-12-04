@@ -55,3 +55,12 @@ class TestChecksAreRegistered(TestCase):
         ids = {message.id for message in run_checks(tags=[Tags.security])}
 
         self.assertTrue({"oidc.W005", "oidc.W006"} <= ids)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(SUBJECT_CLAIM="preferred_username")
+    )
+    def test_the_app_registers_its_username_binding_check(self):
+        """Through run_checks, so removing a register call fails this test."""
+        ids = {message.id for message in run_checks(tags=[Tags.security])}
+
+        self.assertIn("oidc.W007", ids)
