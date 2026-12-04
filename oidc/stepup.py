@@ -748,19 +748,6 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     return claim, field
 
 
-def binds_to_email_field(config: Optional[dict] = None) -> bool:
-    """Whether the binding reads into the user's email field.
-
-    This says nothing about the claim. A claim other than ``email`` or
-    ``emails`` mapped onto the email field may hold a value that the provider
-    never verifies. :func:`verify_email_verified` applies only the server's
-    login settings to it. :func:`subject_binding` gives the claim and the
-    field.
-    """
-    _claim, field = subject_binding(config)
-    return field == "email"
-
-
 def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether the token describes ``expected``.
 

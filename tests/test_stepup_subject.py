@@ -6,7 +6,6 @@ from django.test import TestCase
 from django.test.utils import override_settings
 
 from oidc.stepup import (
-    binds_to_email_field,
     subject_binding,
     verify_email_verified,
     verify_subject,
@@ -300,25 +299,6 @@ class TestSubjectBinding(TestCase):
 
         self.assertTrue(verify_subject(claims, "ana@example.org", {})[0])
         self.assertFalse(verify_subject(claims, "bo", {})[0])
-
-
-class TestBindsToEmailField(TestCase):
-    """Whether the binding reads into the email field, whatever the claim."""
-
-    def test_the_default_binding_reads_into_the_email_field(self):
-        """Login resolves accounts by email, so step-up does too."""
-        self.assertTrue(binds_to_email_field({}))
-
-    @override_settings(
-        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
-    )
-    def test_a_claim_remapped_onto_the_email_field_reads_into_it(self):
-        """True although the provider may never verify ``upn``."""
-        self.assertTrue(binds_to_email_field({"SUBJECT_CLAIM": "upn"}))
-
-    def test_a_username_field_is_not_the_email_field(self):
-        """An application can warn about a binding it cannot protect."""
-        self.assertFalse(binds_to_email_field({"SUBJECT_FIELD": "username"}))
 
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
