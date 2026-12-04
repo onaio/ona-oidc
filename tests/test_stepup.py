@@ -1991,3 +1991,60 @@ class TestEmailOptOutWithServerChecks(TestCase):
         for config in (_OPTED_OUT, _BY_EMAILS_OPTED_OUT):
             with self.subTest(config=config):
                 self.assertEqual(self._verify({}, claims, config), (True, ""))
+
+
+class TestClaimMappedOntoTheEmailField(TestCase):
+    """Login applies the server's email settings to each claim that it reads
+    into the email field. Step-up must apply them in the same way."""
+
+    ADDRESS = "ana@example.org"
+    MAPPING = {"MAP_CLAIM_TO_MODEL": {"mail": "email"}}
+
+    def _verify(self, server, claims, config):
+        servers = {"kc": {**KEYCLOAK, **server}}
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=servers,
+            OPENID_CONNECT_VIEWSET_CONFIG=self.MAPPING,
+        ):
+            self.assertEqual(subject_binding(config), ("mail", "email"))
+            return verify_email_verified("kc", claims, self.ADDRESS, config)
+
+    def test_an_unverified_address_is_refused_where_login_refuses_it(self):
+        """With or without the step-up opt-out, which covers only the email
+        and emails claims."""
+        claims = {"mail": self.ADDRESS, "email_verified": False}
+        for config in ({}, {"REQUIRE_VERIFIED_EMAIL": False}):
+            for server in _SERVER_CHECKS:
+                with self.subTest(config=config, server=server):
+                    self.assertEqual(
+                        self._verify(server, claims, config),
+                        (False, "email_unverified"),
+                    )
+
+    def test_a_missing_flag_follows_the_server_settings(self):
+        """REQUIRE_VERIFIED_EMAIL refuses it. CHECK_EMAIL_VERIFIED alone
+        passes it, as login does."""
+        claims = {"mail": self.ADDRESS}
+        for server, expected in (
+            ({"REQUIRE_VERIFIED_EMAIL": True}, (False, "email_unverified")),
+            ({"CHECK_EMAIL_VERIFIED": True}, (True, "")),
+        ):
+            with self.subTest(server=server):
+                self.assertEqual(self._verify(server, claims, {}), expected)
+
+    def test_a_verified_flag_or_no_server_check_passes(self):
+        """As login passes them."""
+        for server, verified in (({"REQUIRE_VERIFIED_EMAIL": True}, True), ({}, False)):
+            claims = {"mail": self.ADDRESS, "email_verified": verified}
+            with self.subTest(server=server):
+                self.assertEqual(self._verify(server, claims, {}), (True, ""))
+
+    def test_a_binding_to_another_field_ignores_the_server_settings(self):
+        """Login applies them only to the email field."""
+        servers = {"kc": {**KEYCLOAK, "REQUIRE_VERIFIED_EMAIL": True}}
+        config = {"SUBJECT_CLAIM": "preferred_username"}
+        claims = {"preferred_username": "ana", "email_verified": False}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(
+                verify_email_verified("kc", claims, "ana", config), (True, "")
+            )

@@ -185,11 +185,10 @@ By default, step-up identifies the user by the claim that
 `MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
 `emails`. Only `email` and `emails` are compared without regard to case.
 Other claims, such as `sub` or a `upn` mapped onto `email`, must match
-exactly, and the check below does not apply to them. When both `email` and
-`emails` map onto the field, step-up reads `email`, which falls back to
-`emails`. When another claim maps onto the field too, the last such entry
-in `MAP_CLAIM_TO_MODEL` wins. Set `SUBJECT_CLAIM` to choose the claim
-yourself.
+exactly. When both `email` and `emails` map onto the field, step-up reads
+`email`, which falls back to `emails`. When another claim maps onto the
+field too, the last such entry in `MAP_CLAIM_TO_MODEL` wins. Set
+`SUBJECT_CLAIM` to choose the claim yourself.
 
 A binding by email is only as safe as the app's control over email changes.
 A stolen session that can change the account's email to an address the
@@ -223,6 +222,14 @@ Azure AD B2C, fails step-up. The `oidc.W006` system check warns when the
 opt-out is set and the server does not set `REQUIRE_VERIFIED_EMAIL`. An
 app that builds its own step-up callback must call `verify_email_verified`
 itself.
+
+When another claim maps onto the `email` field, such as `upn`, step-up
+applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
+as login does. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
+block has no effect on it. `email_verified` covers only the `email` claim,
+so it does not prove that the user holds the address in the other claim.
+Bind such a claim only when the provider assigns it and users cannot
+change it.
 
 ### Step-up authentication
 
