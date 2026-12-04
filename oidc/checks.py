@@ -15,6 +15,10 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 from oidc import settings as default_settings
+from oidc.error_reports import (
+    CallbackExceptionReporter,
+    CallbackExceptionReporterFilter,
+)
 from oidc.stepup import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
@@ -223,6 +227,52 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
                 "guarantees for this claim."
             ),
             id="oidc.W007",
+        )
+    ]
+
+
+_ERROR_REPORT_CLASSES = {
+    "DEFAULT_EXCEPTION_REPORTER": CallbackExceptionReporter,
+    "DEFAULT_EXCEPTION_REPORTER_FILTER": CallbackExceptionReporterFilter,
+}
+
+
+def _names_a_subclass(setting: str, required: type) -> bool:
+    try:
+        return issubclass(import_string(getattr(settings, setting)), required)
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Such a setting also fails each report. A warning lets the other
+        # checks run.
+        return False
+
+
+def check_step_up_error_reports_hide_the_callback(app_configs=None, **kwargs):
+    """A step-up callback gets the code and the state in its query, and
+    Django's reporter and filter show the query in each error report. A
+    deployment that sends no report to a person can silence this."""
+    if not _step_up_blocks():
+        return []
+    unset = [
+        setting
+        for setting, required in _ERROR_REPORT_CLASSES.items()
+        if not _names_a_subclass(setting, required)
+    ]
+    if not unset:
+        return []
+    return [
+        Warning(
+            "Error reports can show the code and the state of a step-up "
+            "callback. These settings do not name a class from "
+            f"oidc.error_reports: {', '.join(unset)}.",
+            hint=(
+                "Set DEFAULT_EXCEPTION_REPORTER to "
+                "oidc.error_reports.CallbackExceptionReporter and "
+                "DEFAULT_EXCEPTION_REPORTER_FILTER to "
+                "oidc.error_reports.CallbackExceptionReporterFilter, or to "
+                "subclasses of them. If no error report goes to a person, "
+                "silence oidc.W008."
+            ),
+            id="oidc.W008",
         )
     ]
 
