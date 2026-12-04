@@ -29,6 +29,7 @@ class oidcConfig(AppConfig):
             check_step_up_grants_use_a_shared_cache,
             check_step_up_popup_origin_is_set,
             check_step_up_subject_field_exists,
+            check_step_up_subject_is_not_a_username,
         )
         from oidc.client import check_login_binding_cache
 
@@ -39,4 +40,5 @@ class oidcConfig(AppConfig):
         register(check_step_up_popup_origin_is_set, Tags.security)
         register(check_step_up_subject_field_exists, Tags.security)
         register(check_step_up_email_is_verified, Tags.security)
+        register(check_step_up_subject_is_not_a_username, Tags.security)
         check_login_binding_cache()

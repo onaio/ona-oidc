@@ -318,7 +318,7 @@ class TestStepUpCallbackMixin(TestCase):
         OPENID_CONNECT_AUTH_SERVERS={
             "kc": {
                 **KEYCLOAK,
-                "CHECK_EMAIL_VERIFIED": True,
+                "REQUIRE_VERIFIED_EMAIL": True,
                 "STEP_UP": {
                     **KEYCLOAK["STEP_UP"],
                     "SUBJECT_CLAIM": "upn",
@@ -327,17 +327,19 @@ class TestStepUpCallbackMixin(TestCase):
             }
         }
     )
-    def test_a_claim_mapped_onto_the_email_field_ignores_the_email_flag(self):
-        """``email_verified`` describes the ``email`` claim, not ``upn``."""
-        _, state = build_step_up_url("kc", context={"audience": "reveal"})
-        result, reason = self._complete(
-            self._view(),
-            self._fresh(acr="gold", upn="ana@example.org", email_verified=False),
-            state,
-        )
-
-        self.assertIsNone(reason)
-        self.assertEqual(result, "granted:reveal")
+    def test_a_claim_mapped_onto_the_email_field_follows_the_login_settings(self):
+        """Login refuses this token, so step-up refuses it too. A verified
+        flag passes, as it does for login."""
+        for verified, expected in (
+            (False, (None, "email_unverified")),
+            (True, ("granted:reveal", None)),
+        ):
+            _, state = build_step_up_url("kc", context={"audience": "reveal"})
+            claims = self._fresh(
+                acr="gold", upn="ana@example.org", email_verified=verified
+            )
+            with self.subTest(verified=verified):
+                self.assertEqual(self._complete(self._view(), claims, state), expected)
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={**SERVERS, "by-username": BY_USERNAME}

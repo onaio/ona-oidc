@@ -644,9 +644,9 @@ def binds_to_email_field(config: Optional[dict] = None) -> bool:
 
     This says nothing about the claim. A claim other than ``email`` or
     ``emails`` mapped onto the email field may hold a value that the provider
-    never verifies, and :func:`verify_email_verified` does not check it.
-    Whatever the field, :func:`subject_binding` gives the condition that makes
-    a binding safe.
+    never verifies. :func:`verify_email_verified` applies only the server's
+    login settings to it. :func:`subject_binding` gives the claim and the
+    field.
     """
     _claim, field = subject_binding(config)
     return field == "email"
@@ -668,16 +668,16 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     its UserInfo endpoint must be configured to put it in the ID token.
     """
     claim, _field = subject_binding(config)
-    # Chosen by the claim, not the field. A ``sub`` read into the email field
-    # is still an opaque, case-sensitive identifier.
-    is_email = claim in ("email", "emails")
-    candidates = {
-        _comparable(value, is_email) for value in _presented(claims, claim)
-    } - {None}
-    # A UUIDField gives a UUID object, which a token claim never is.
-    wanted = _comparable(
-        str(expected) if isinstance(expected, uuid.UUID) else expected, is_email
-    )
+    presented = _presented(claims, claim)
+    if isinstance(expected, uuid.UUID):
+        candidates = {_as_uuid(value) for value in presented} - {None}
+        wanted = expected
+    else:
+        # Chosen by the claim, not the field. A ``sub`` read into the email
+        # field is still an opaque, case-sensitive identifier.
+        is_email = claim in ("email", "emails")
+        candidates = {_comparable(value, is_email) for value in presented} - {None}
+        wanted = _comparable(expected, is_email)
 
     # Fail closed when either side is absent. A provider that omits the claim,
     # or a record with no value, must not count as a match.
@@ -696,7 +696,9 @@ def _presented(claims: dict, claim: str) -> list:
 
     Blank addresses are dropped as login drops them, and ``email`` falls back
     to ``emails`` as login does, for providers such as Azure AD B2C that send
-    only the list. A list-valued claim names the user if any member does.
+    only the list. Only the ``emails`` list names the user if any member
+    does. A list in another claim, such as a multivalued attribute, names
+    nobody.
     """
     if claim in ("email", "emails"):
         cleaned = without_blank_emails(claims)
@@ -704,7 +706,21 @@ def _presented(claims: dict, claim: str) -> list:
             return [cleaned["email"]]
         return cleaned.get("emails", [])
     value = claims.get(claim)
-    return list(value) if isinstance(value, (list, tuple)) else [value]
+    return [] if isinstance(value, (list, tuple)) else [value]
+
+
+def _as_uuid(value: Any) -> Optional[uuid.UUID]:
+    """``value`` as a UUID, or None when it is not the text of one.
+
+    A UUIDField gives a UUID object, which a token claim never is. The text
+    form of a UUID ignores case.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
 
 
 def _comparable(value: Any, is_email: bool) -> Optional[str]:
@@ -726,8 +742,9 @@ def verify_email_verified(
 ) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether an email binding can be trusted.
 
-    ``expected`` is the value given to :func:`verify_subject`. By default it
-    must be the token's ``email`` claim, and ``email_verified`` must be true.
+    ``expected`` is the value given to :func:`verify_subject`. For an
+    ``email`` or ``emails`` binding, by default ``expected`` must be the
+    token's ``email`` claim, and ``email_verified`` must be true.
     ``email_verified`` covers only the ``email`` claim, so an address that
     matched through the ``emails`` list is refused. Otherwise an identity
     that holds the user's address unverified would pass
@@ -736,19 +753,29 @@ def verify_email_verified(
     Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
     a provider that proves address ownership in a different way, or that
     sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
-    ``REQUIRE_VERIFIED_EMAIL`` then apply, as they do for login.
+    ``REQUIRE_VERIFIED_EMAIL`` then apply. When they check, this refuses a
+    token whose ``email_verified`` covers an address other than
+    ``expected``. A token with no ``email_verified`` passes unless the server
+    sets ``REQUIRE_VERIFIED_EMAIL``.
 
-    It applies only when the bound claim is ``email`` or ``emails``.
-    ``email_verified`` says nothing about another claim mapped onto the email
-    field.
+    For another claim read into the email field, such as ``upn``, only the
+    server settings apply, as login applies them. ``email_verified`` then
+    describes the ``email`` claim, not the claim that matched. A binding to
+    another field passes.
     """
-    claim, _field = subject_binding(config)
-    if claim not in ("email", "emails"):
+    claim, field = subject_binding(config)
+    by_email_claim = claim in ("email", "emails")
+    if not by_email_claim and field != "email":
         return True, ""
-    if config.get("REQUIRE_VERIFIED_EMAIL") is False:
+    if not by_email_claim:
+        unverified = _login_refuses(OpenIDClient(auth_server), claims)
+    elif config.get("REQUIRE_VERIFIED_EMAIL") is False:
         client = OpenIDClient(auth_server)
-        unverified = client.check_email_verified and email_claim_is_unverified(
-            claims, client.require_verified_email
+        flag_covers_another = "email_verified" in claims and not (
+            _is_the_email_claim(claims, expected)
+        )
+        unverified = _login_refuses(client, claims) or (
+            client.check_email_verified and flag_covers_another
         )
     else:
         matched_email = _is_the_email_claim(claims, expected)
@@ -757,6 +784,13 @@ def verify_email_verified(
         logger.warning("step-up: the address that matched is not verified")
         return False, "email_unverified"
     return True, ""
+
+
+def _login_refuses(client: OpenIDClient, claims: dict) -> bool:
+    """Whether login refuses ``claims`` for an address in the email field."""
+    return client.check_email_verified and email_claim_is_unverified(
+        claims, client.require_verified_email
+    )
 
 
 def _is_the_email_claim(claims: dict, expected: Any) -> bool:

@@ -177,6 +177,52 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     ]
 
 
+def _binds_a_username(block, user_model) -> Optional[str]:
+    """``claim -> field`` for a binding to a username, or None."""
+    binding = _subject_binding(block) if isinstance(block, Mapping) else None
+    if not binding:
+        return None
+    claim, field = binding
+    username_field = getattr(user_model, "USERNAME_FIELD", "username")
+    # oidc.W006 covers an email binding.
+    not_sub_or_email = claim not in ("sub", "email", "emails")
+    by_username_field = field == username_field and not_sub_or_email
+    if claim == "preferred_username" or by_username_field:
+        return f"{claim!r} -> {field!r}"
+    return None
+
+
+def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
+    """Login can give a user an app username that differs from the
+    provider's value, for example after a clash or from the username form.
+    A provider can also let users choose or change their username."""
+    blocks = _step_up_blocks()
+    if not blocks:
+        return []
+    user_model = get_user_model()
+    bindings = {
+        name: _binds_a_username(block, user_model)
+        for name, block in sorted(blocks.items())
+    }
+    offenders = [f"{name} ({binding})" for name, binding in bindings.items() if binding]
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up identifies the user by a username, for: "
+            f"{', '.join(offenders)}. Another provider account can hold the "
+            "same value and pass step-up with its own factor.",
+            hint=(
+                "Bind a claim that the provider assigns, that is unique, and "
+                "that users cannot change, such as sub or a verified email. "
+                "Silence oidc.W007 only when the provider gives these "
+                "guarantees for this claim."
+            ),
+            id="oidc.W007",
+        )
+    ]
+
+
 def _server_requires_email_verified(server) -> bool:
     """Whether the server's settings refuse every token that does not mark
     the address verified, as ``verify_email_verified`` applies them after
@@ -201,19 +247,16 @@ def _verifies_no_email(block, server) -> bool:
     ):
         return False
     binding = _subject_binding(block)
-    if not binding:
+    if not binding or binding[0] not in ("email", "emails"):
         return False
-    # email_verified covers only the email claim, not the emails list.
-    if binding[0] == "emails":
-        return True
-    return binding[0] == "email" and not _server_requires_email_verified(server)
+    return not _server_requires_email_verified(server)
 
 
 def check_step_up_email_is_verified(app_configs=None, **kwargs):
     """With the opt-out and the server defaults, no check covers the address.
-    The server settings never cover an ``emails`` binding. An identity that
-    holds the user's address unverified then passes step-up with its own
-    factor."""
+    An identity that holds the user's address unverified then passes step-up
+    with its own factor. Only the server's REQUIRE_VERIFIED_EMAIL makes step-up
+    verify the address that matched."""
     servers = _auth_servers()
     offenders = sorted(
         name
@@ -226,16 +269,15 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
         Warning(
             "Step-up does not check that the address is verified, for: "
             f"{', '.join(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
-            "False, and the server does not require email_verified or the "
-            "binding is by the emails list. An unverified address at the "
-            "provider then passes step-up.",
+            "False, and the server does not require email_verified. An "
+            "unverified address at the provider then passes step-up.",
             hint=(
                 "Remove the opt-out, or set REQUIRE_VERIFIED_EMAIL to True on "
                 "a server whose provider sends email_verified. "
                 "CHECK_EMAIL_VERIFIED alone passes a token with no "
-                "email_verified claim. For an emails binding, the server "
-                "setting does not help: email_verified covers only the email "
-                "claim, so remove the opt-out. Silence oidc.W006 only when "
+                "email_verified claim. email_verified covers only the email "
+                "claim, so step-up then refuses a match in the emails list "
+                "unless it is the email claim. Silence oidc.W006 only when "
                 "the provider proves address ownership in a different way."
             ),
             id="oidc.W006",
