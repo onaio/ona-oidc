@@ -866,8 +866,8 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 ```
 
 They replace the values of `code`, `state`, `id_token`, `access_token`,
-`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret` and
-`session_state` in those fields and in the POST parameters. They also hide
+`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret`,
+`session_state` and `id_token_hint` in those fields and in the POST parameters. They also hide
 a parameter whose value holds a query with one of these names, such as
 `next=%2Fcb%3Fcode%3D...`. They also replace them in each `META` value and
 request header that holds the URL or the query, such as `REQUEST_URI`,

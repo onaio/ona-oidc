@@ -23,6 +23,7 @@ HIDDEN_NAMES = frozenset(
         "grant",
         "client_secret",
         "session_state",
+        "id_token_hint",
     }
 )
 
