@@ -92,14 +92,17 @@ def _is_nonblank_str(value: object) -> bool:
 def without_blank_emails(claims: dict) -> dict:
     """
     Drop an ``email`` that is blank or not a string, and ``emails`` entries
-    that are, or the whole ``emails`` claim if it is not a list.
+    that are, or the whole ``emails`` claim if it is not a list. Remove
+    spaces around the addresses that stay.
     """
     cleaned = {k: v for k, v in claims.items() if k not in ("email", "emails")}
     if _is_nonblank_str(claims.get("email")):
-        cleaned["email"] = claims["email"]
+        cleaned["email"] = claims["email"].strip()
     emails = claims.get("emails")
     addresses = (
-        [e for e in emails if _is_nonblank_str(e)] if isinstance(emails, list) else []
+        [e.strip() for e in emails if _is_nonblank_str(e)]
+        if isinstance(emails, list)
+        else []
     )
     if addresses:
         cleaned["emails"] = addresses
