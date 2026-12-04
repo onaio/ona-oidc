@@ -2018,6 +2018,30 @@ class TestEmailOptOutWithServerChecks(TestCase):
                         (False, "email_unverified"),
                     )
 
+    def test_a_flag_for_another_email_claim_is_refused(self):
+        """The token marks its own email claim verified and lists the user's
+        address in emails. An emails binding matches the user, but the flag
+        vouches for the other address. The email binding does not match the
+        user, and the flag still does not vouch for the user's address."""
+        claims = {
+            "email": "mallory@evil.example",
+            "email_verified": True,
+            "emails": [self.VICTIM],
+        }
+        for config, subject in (
+            (_BY_EMAILS_OPTED_OUT, (True, "")),
+            (_OPTED_OUT, (False, "subject_mismatch")),
+        ):
+            for server in _SERVER_CHECKS:
+                with self.subTest(config=config, server=server):
+                    self.assertEqual(
+                        verify_subject(claims, self.VICTIM, config), subject
+                    )
+                    self.assertEqual(
+                        self._verify(server, claims, config),
+                        (False, "email_unverified"),
+                    )
+
     def test_a_flag_for_the_email_claim_that_matched_is_accepted(self):
         """The flag covers the email claim, and that claim is the address
         that matched."""
