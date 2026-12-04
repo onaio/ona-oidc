@@ -15,12 +15,13 @@ the callback mixin hands over, for example by setting a session flag.
 import hashlib
 import json
 import logging
+import time
 from typing import Any, Optional
 
 from django.conf import settings
 from django.core.cache import cache
 
-from oidc.utils import add_to_cache, is_token, new_token, parse_seconds
+from oidc.utils import add_to_cache, has_passed, is_token, new_token, parse_seconds
 
 #: Long enough to fill in the next form, short enough that a grant left behind
 #: on a shared machine is worthless. Set ``STEP_UP_GRANT_TTL`` to change it,
@@ -79,8 +80,12 @@ def issue_grant(subject: Any, audience: str) -> str:
     if not _scope_is_valid(subject, audience):
         raise ValueError("a grant needs a subject and an audience")
     grant = new_token()
+    ttl = grant_ttl()
     add_to_cache(
-        _grant_key(subject, audience, grant), True, grant_ttl(), "step-up grant"
+        _grant_key(subject, audience, grant),
+        {"expires_at": time.time() + ttl},
+        ttl,
+        "step-up grant",
     )
     return grant
 
@@ -92,19 +97,20 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     minted for another subject or audience, and when the cache cannot be
     reached.
 
-    The read enforces expiry. Django's database, file and local-memory caches
-    all delete an expired key and report success. The delete is what makes
-    the grant single-use. ``cache.delete`` reports whether it removed
-    anything, so of two requests racing on one grant exactly one gets True.
+    The delete is what makes the grant single-use. ``cache.delete`` reports
+    whether it removed anything, so of two requests racing on one grant
+    exactly one gets True. The stored expiry is checked after the delete,
+    because some caches acknowledge the delete of an expired key.
     """
     if not is_token(grant) or not _scope_is_valid(subject, audience):
         return False
     key = _grant_key(subject, audience, grant)
     try:
-        if cache.get(key) is None:
+        record = cache.get(key)
+        if record is None or not cache.delete(key):
             return False
-        return bool(cache.delete(key))
     except Exception as error:  # pylint: disable=broad-exception-caught
         # Only the type, because the message can contain the key.
         logger.error("step-up: could not spend a grant (%s)", type(error).__name__)
         return False
+    return isinstance(record, dict) and not has_passed(record.get("expires_at"))

@@ -6,7 +6,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from django.core.cache import cache
 from django.core.cache.backends.base import InvalidCacheKey
@@ -15,6 +15,7 @@ from django.test.utils import override_settings
 
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
+    STEP_UP_STATE_TTL,
     CacheWriteFailed,
     _step_up_state_key,
     binds_to_email_field,
@@ -127,6 +128,28 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_a_callback_uri_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. The provider would refuse the
+        request, or send the user where the state cannot be redeemed."""
+        for uri in (
+            "/stepup/callback",
+            "https://app.example/stepup/callback#done",
+            KEYCLOAK["REDIRECT_URI"],
+            "https://app.example/oidc/kc/callback/step-up",
+        ):
+            with (
+                self.subTest(uri=uri),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=_with_redirect_uri(uri)),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "REDIRECT_URI"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""
@@ -162,6 +185,53 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(
             json.loads(claims[0]), {"id_token": {"auth_time": {"essential": True}}}
         )
+
+    def test_it_keeps_the_claims_the_endpoint_requests(self):
+        """A subject claim released only on request would be left out of the
+        ID token, and the subject check would refuse."""
+        configured = {
+            "id_token": {"employee_id": {"essential": True}},
+            "userinfo": {"name": None},
+        }
+        claims_query = quote(json.dumps(configured))
+        endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={claims_query}"
+
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            url, _ = build_step_up_url("kc")
+
+        claims = parse_qs(urlparse(url).query)["claims"]
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(
+            json.loads(claims[0]),
+            {
+                "id_token": {
+                    "employee_id": {"essential": True},
+                    "auth_time": {"essential": True},
+                },
+                "userinfo": {"name": None},
+            },
+        )
+
+    def test_unusable_endpoint_claims_are_replaced(self):
+        """A value that is not a JSON object cannot be merged."""
+        for value in ("not json", "[1]", '{"id_token": "x"}'):
+            endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
+            with (
+                self.subTest(value=value),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={
+                        "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
+                    }
+                ),
+            ):
+                url, _ = build_step_up_url("kc")
+
+                claims = json.loads(parse_qs(urlparse(url).query)["claims"][0])
+                self.assertEqual(claims["id_token"], {"auth_time": {"essential": True}})
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -597,6 +667,49 @@ class TestRedeemStepUp(TestCase):
                 self.assertEqual(reason, "state_unknown")
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
+
+    def test_a_state_that_expires_during_the_context_check_is_refused(self):
+        """Database, file and local-memory caches acknowledge the delete of an
+        expired entry, so the delete alone would let the code be exchanged
+        after the state's deadline."""
+        _, state = build_step_up_url("kc")
+        clock = patch("time.time", return_value=time.time() + STEP_UP_STATE_TTL + 1)
+        self.addCleanup(clock.stop)
+        acknowledged = []
+        real_delete = cache.delete
+
+        def late_context_check(context):
+            clock.start()
+            return None
+
+        def recording_delete(key, *args, **kwargs):
+            acknowledged.append(real_delete(key, *args, **kwargs))
+            return acknowledged[-1]
+
+        with (
+            patch.object(cache, "delete", side_effect=recording_delete),
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as exchange,
+        ):
+            claims, _, reason = redeem_step_up(
+                "kc", "code", state, check_context=late_context_check
+            )
+
+        self.assertEqual(acknowledged, [True])
+        self.assertEqual((claims, reason), (None, "state_unknown"))
+        exchange.assert_not_called()
+
+    def test_a_state_stored_without_a_deadline_is_refused(self):
+        """A record with no expiry cannot show that it is still valid."""
+        _, state = build_step_up_url("kc")
+        key = _step_up_state_key(state)
+        entry = {k: v for k, v in cache.get(key).items() if k != "expires_at"}
+        cache.set(key, entry, 300)
+
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+
+        self.assertEqual((claims, reason), (None, "state_unknown"))
 
     def test_the_state_is_single_use(self):
         """An outstanding state is a live authorisation; spending it twice

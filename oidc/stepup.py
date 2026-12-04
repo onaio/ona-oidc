@@ -41,10 +41,12 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
+from oidc.stepup_redirect import redirect_uri_problem
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
     email_claim_is_unverified,
+    has_passed,
     is_token,
     new_token,
     parse_seconds,
@@ -89,10 +91,14 @@ def _step_up_state_key(state: str) -> str:
     return f"{_STEP_UP_STATE_PREFIX}{state}"
 
 
+def _server_config(auth_server: str) -> dict:
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
+    return servers.get(auth_server) or {}
+
+
 def step_up_config(auth_server: str) -> dict:
     """The ``STEP_UP`` block for ``auth_server``, or ``{}``."""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
-    return (servers.get(auth_server) or {}).get("STEP_UP") or {}
+    return _server_config(auth_server).get("STEP_UP") or {}
 
 
 def step_up_redirect_uri(auth_server: str) -> Optional[str]:
@@ -152,8 +158,8 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` block, has no absolute http or https authorization or
-        token endpoint, no step-up ``REDIRECT_URI`` or no valid
-        ``SATISFIED_BY``.
+        token endpoint, a step-up ``REDIRECT_URI`` that the ``oidc.E003``
+        check refuses, or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -171,9 +177,10 @@ def build_step_up_url(
         raise ValueError(
             f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
         )
+    problem = redirect_uri_problem(config, _server_config(auth_server))
+    if problem:
+        raise ValueError(f"auth server {auth_server!r}: {problem}")
     redirect_uri = step_up_redirect_uri(auth_server)
-    if not redirect_uri:
-        raise ValueError(f"auth server {auth_server!r} has no step-up REDIRECT_URI")
     # Without valid levels the callback refuses every token, so the user would
     # prove a factor for nothing.
     satisfied_by = _satisfied_by(config)
@@ -184,6 +191,7 @@ def build_step_up_url(
     challenge = client.generate_pkce_code_challenge(verifier)
     state = new_token()
     nonce = new_token()
+    started_at = time.time()
     url = _authorization_url(
         client, config, satisfied_by, redirect_uri, state, nonce, challenge
     )
@@ -194,7 +202,8 @@ def build_step_up_url(
             "code_verifier": verifier,
             "context": context or {},
             _STATE_SERVER: auth_server,
-            "started_at": time.time(),
+            "started_at": started_at,
+            "expires_at": started_at + STEP_UP_STATE_TTL,
             "nonce": nonce,
             # The token request must send the URI that this request sent.
             "redirect_uri": redirect_uri,
@@ -234,11 +243,7 @@ def _authorization_url(
         "code_challenge_method": "S256",
         # Not optional. See the module docstring.
         "max_age": _max_age(config),
-        # WSO2 Identity Server leaves auth_time out of the ID token for
-        # max_age=0 unless it is requested as an essential claim.
-        "claims": json.dumps(
-            {"id_token": {"auth_time": {"essential": True}}}, separators=(",", ":")
-        ),
+        "claims": _claims_request(client.authorization_endpoint),
     }
 
     # acr_values (OIDC Core 3.1.2.1) only means something when acr is the
@@ -254,6 +259,29 @@ def _authorization_url(
         params["prompt"] = prompt
 
     return _with_query(client.authorization_endpoint, params)
+
+
+def _claims_request(endpoint: str) -> str:
+    """The endpoint's ``claims`` request, with ``auth_time`` made essential.
+
+    WSO2 Identity Server leaves auth_time out of the ID token for max_age=0
+    unless it is requested as an essential claim. The claims that the endpoint
+    requests are kept, because a provider can release a subject claim only on
+    request. A value that is not a JSON object cannot be merged, and is
+    replaced.
+    """
+    configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
+    try:
+        claims = json.loads(configured) if configured else {}
+    except ValueError:
+        claims = {}
+    if not isinstance(claims, dict):
+        claims = {}
+    id_token = claims.get("id_token")
+    if not isinstance(id_token, dict):
+        id_token = {}
+    merged = {**claims, "id_token": {**id_token, "auth_time": {"essential": True}}}
+    return json.dumps(merged, separators=(",", ":"))
 
 
 def seconds_setting(
@@ -344,6 +372,9 @@ def redeem_step_up(
     # state, only one goes on to exchange.
     if not _delete_state(key):
         logger.warning("step-up: state already consumed")
+        return None, context, "state_unknown"
+    if has_passed(stashed.get("expires_at")):
+        logger.warning("step-up: the state expired before it was spent")
         return None, context, "state_unknown"
     # A provider that refuses or a user who cancels returns ``error`` and no
     # code. The flow is over, so the state is spent, but no token request is

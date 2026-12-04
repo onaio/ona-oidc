@@ -1,15 +1,19 @@
 """Tests for module oidc.stepup_viewsets"""
 
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
 
 from oidc.stepup import build_step_up_url
+from oidc.stepup_grants import spend_grant
+from oidc.utils import new_token
 from tests.error_reports import escaped_frames, reported_locals
+from tests.readme_views import StepUpCallback
 from tests.test_stepup import BY_USERNAME, KEYCLOAK, SERVERS, flow_nonce
 
 BY_EMAILS = {
@@ -518,3 +522,52 @@ class TestStepUpCallbackMixin(TestCase):
         reported = str(reported_locals(frames[0]))
         for value in (state, "ana@example.org"):
             self.assertNotIn(value, reported)
+
+
+@override_settings(
+    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
+)
+class TestReadmeCallback(TestCase):
+    """The callback view that README.md shows, copied in tests/readme_views.py"""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_it_issues_a_grant_for_the_user_and_the_action(self):
+        """A copy of the example must complete. The inherited success hook
+        raises NotImplementedError after the code exchange."""
+        binding = new_token()
+        context = {"user": 1, "action": "reveal-key", "binding": binding}
+        _, state = build_step_up_url("kc", context)
+        request = RequestFactory().get(
+            "/stepup/callback", {"code": "code", "state": state}
+        )
+        request.user = SimpleNamespace(pk=1, email="ana@example.org")
+        request.session = {"step_up_binding": binding}
+        claims = {
+            "acr": "gold",
+            "auth_time": time.time(),
+            "email": "ana@example.org",
+            "email_verified": True,
+            "nonce": flow_nonce(state),
+        }
+
+        with (
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code",
+                return_value={"id_token": "t"},
+            ),
+            patch(
+                "oidc.stepup.OpenIDClient.verify_and_decode_id_token",
+                return_value=claims,
+            ),
+        ):
+            response = StepUpCallback.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        sent = re.search(r'"grant": "([^"]+)"', response.content.decode())
+        self.assertIsNotNone(sent, response.content)
+        grant = sent.group(1)
+        self.assertFalse(spend_grant(1, "disable-2fa", grant))
+        self.assertFalse(spend_grant(2, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", grant))

@@ -3,13 +3,11 @@ System checks for the oidc app
 """
 
 from collections.abc import Mapping
-from urllib.parse import unquote, urlsplit
 
 from django.conf import settings
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
-from django.urls import Resolver404, resolve
 from django.utils.module_loading import import_string
 
 from oidc.stepup import (
@@ -22,6 +20,7 @@ from oidc.stepup import (
     seconds_setting,
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
+from oidc.stepup_redirect import redirect_uri_problem
 from oidc.utils import parse_seconds
 
 
@@ -166,68 +165,6 @@ def _seconds_problems(block) -> list:
     return problems
 
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-
-def _comparable_uri(uri: str) -> tuple:
-    """``(scheme, host, port, path)``.
-
-    :raises ValueError: when ``uri`` cannot be parsed, for example for an
-        unclosed IPv6 bracket or a port out of range.
-    """
-    parts = urlsplit(uri)
-    scheme = parts.scheme.lower()
-    port = parts.port or _DEFAULT_PORTS.get(scheme)
-    return scheme, (parts.hostname or ""), port, parts.path or "/"
-
-
-def _routes_to_login_callback(path: str) -> bool:
-    """Whether this project sends ``path`` to the login callback.
-
-    The login route has no end anchor, so it also serves longer paths, such
-    as ``callback/step-up`` or ``callbackfoo``. A query does not change the
-    route.
-    """
-    path = unquote(path) or "/"
-    # Only FORCE_SCRIPT_NAME is known when a management command runs. A
-    # prefix that the server sends as SCRIPT_NAME is not seen here.
-    prefix = getattr(settings, "FORCE_SCRIPT_NAME", None) or "/"
-    if not prefix.endswith("/"):
-        prefix += "/"
-    if prefix != "/" and path.startswith(prefix):
-        path = "/" + path[len(prefix) :]
-    try:
-        match = resolve(path)
-    except Resolver404:
-        return False
-    return match.url_name == "openid_connect_callback"
-
-
-def _redirect_uri_problem(block, server):
-    """The step-up callback must be its own absolute URL.
-
-    The login callback cannot redeem a step-up state, so a step-up sent there
-    fails after the user proves a factor.
-    """
-    uri = block.get("REDIRECT_URI")
-    if not isinstance(uri, str) or not uri.strip():
-        return "STEP_UP['REDIRECT_URI'] must be a URL"
-    if uri != uri.strip():
-        return "STEP_UP['REDIRECT_URI'] must have no space at either end"
-    # RFC 6749 section 3.1.2 forbids a fragment, even an empty one.
-    if "#" in uri:
-        return "STEP_UP['REDIRECT_URI'] must have no fragment"
-    try:
-        scheme, host, _port, path = target = _comparable_uri(uri)
-    except ValueError:
-        return "STEP_UP['REDIRECT_URI'] is not a valid URL"
-    if scheme not in _DEFAULT_PORTS or not host:
-        return "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL"
-    if _is_uri(server.get("REDIRECT_URI"), target) or _routes_to_login_callback(path):
-        return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
-    return None
-
-
 def _authorization_endpoint_problem(server):
     """The popup would resolve a relative URL against the application."""
     if is_http_url(server.get("AUTHORIZATION_ENDPOINT")):
@@ -243,17 +180,6 @@ def _token_endpoint_problem(server):
         "TOKEN_ENDPOINT must be an absolute http or https URL, because step-up "
         "uses the code flow"
     )
-
-
-def _is_uri(candidate, target: tuple) -> bool:
-    """Whether ``candidate`` is the URI ``target`` came from. A login URI that
-    cannot be parsed is not the step-up one, and its own check reports it."""
-    if not isinstance(candidate, str):
-        return False
-    try:
-        return _comparable_uri(candidate.strip()) == target
-    except ValueError:
-        return False
 
 
 def _prompt_problem(block):
@@ -282,7 +208,7 @@ def _step_up_problems(block, server) -> list:
     if not isinstance(block, Mapping):
         return ["STEP_UP must be a dict"]
     problems = [
-        _redirect_uri_problem(block, server),
+        redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
         _text_problem(block, "CLAIM"),
