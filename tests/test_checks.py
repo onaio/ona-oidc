@@ -9,6 +9,7 @@ from oidc.checks import (
     check_step_up_demands_fresh_authentication,
     check_step_up_grants_use_a_shared_cache,
     check_step_up_popup_origin_is_set,
+    check_step_up_subject_field_exists,
 )
 from tests.test_stepup import KEYCLOAK, SERVERS
 
@@ -505,6 +506,43 @@ class TestStepUpConfigurationCheck(TestCase):
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
 
 
+class TestSubjectFieldCheck(TestCase):
+    """A field that the user model does not have fails every step-up after
+    the user proves a factor. An override of ``expected_subject`` can read
+    another value, so this is a warning."""
+
+    def test_a_field_the_user_model_does_not_have_is_reported(self):
+        """The field is the one the binding resolves, also when only the
+        claim is set."""
+        for servers in (
+            _with_step_up(SUBJECT_FIELD="e_mail"),
+            _with_step_up(SUBJECT_CLAIM="upn"),
+        ):
+            with (
+                self.subTest(servers=servers["kc"]["STEP_UP"]),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_subject_field_exists()]
+
+                self.assertEqual(ids, ["oidc.W005"])
+
+    def test_a_field_of_the_user_model_is_silent(self):
+        """A binding that the oidc.E003 check refuses is left to it."""
+        for servers in (
+            _with_step_up(),
+            _with_step_up(SUBJECT_CLAIM=None),
+            _with_step_up(SUBJECT_CLAIM="preferred_username"),
+            _with_step_up(SUBJECT_FIELD="username"),
+            _with_step_up(SUBJECT_CLAIM=["upn"]),
+            _with_step_up(SUBJECT_FIELD=["e_mail"]),
+        ):
+            with (
+                self.subTest(servers=servers["kc"]["STEP_UP"]),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_subject_field_exists(), [])
+
+
 class TestChecksSurviveBadServers(TestCase):
     """A check that raises takes every other check down with it."""
 
@@ -515,3 +553,4 @@ class TestChecksSurviveBadServers(TestCase):
         self.assertEqual(check_step_up_configuration(), [])
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+        self.assertEqual(check_step_up_subject_field_exists(), [])

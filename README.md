@@ -254,7 +254,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token without a numeric `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. A numeric `auth_time` must still not be before the flow started. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model. See [Verified email addresses](#verified-email-addresses). |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,

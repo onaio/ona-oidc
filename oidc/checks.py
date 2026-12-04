@@ -3,8 +3,10 @@ System checks for the oidc app
 """
 
 from collections.abc import Mapping
+from typing import Optional, Tuple
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
@@ -18,6 +20,7 @@ from oidc.stepup import (
     origin_of,
     parse_levels,
     seconds_setting,
+    subject_binding,
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
@@ -117,6 +120,54 @@ def check_step_up_popup_origin_is_set(app_configs=None, **kwargs):
                 "opens the step-up popup, such as https://app.example."
             ),
             id="oidc.W004",
+        )
+    ]
+
+
+def _subject_binding(block) -> Optional[Tuple[str, str]]:
+    """``(claim, field)``, or None for a binding that oidc.E003 reports."""
+    if text_problem(block, "SUBJECT_CLAIM", optional=True) or text_problem(
+        block, "SUBJECT_FIELD", optional=True
+    ):
+        return None
+    claim, field = subject_binding(block)
+    if not isinstance(claim, str) or not isinstance(field, str) or not field:
+        return None
+    return claim, field
+
+
+def _missing_user_field(block, user_model) -> Optional[str]:
+    binding = _subject_binding(block) if isinstance(block, Mapping) else None
+    if binding and not hasattr(user_model, binding[1]):
+        return binding[1]
+    return None
+
+
+def check_step_up_subject_field_exists(app_configs=None, **kwargs):
+    """A user field that does not exist fails every step-up after the user
+    proves a factor. An override of ``expected_subject`` can read another
+    value, so this is a warning."""
+    blocks = _step_up_blocks()
+    if not blocks:
+        return []
+    user_model = get_user_model()
+    missing = {
+        name: _missing_user_field(block, user_model)
+        for name, block in sorted(blocks.items())
+    }
+    offenders = [f"{name} ({field!r})" for name, field in missing.items() if field]
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up compares a field that the user model does not have, for: "
+            f"{', '.join(offenders)}. Every step-up then fails after the user "
+            "proves a factor.",
+            hint=(
+                "Set STEP_UP['SUBJECT_FIELD'] to a field of the user model. If "
+                "expected_subject reads another value, silence oidc.W005."
+            ),
+            id="oidc.W005",
         )
     ]
 
