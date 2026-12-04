@@ -1,12 +1,12 @@
-"""Tests for module oidc.stepup: subject and email binding"""
+"""Tests for module oidc.stepup_subject"""
 
+import enum
 import uuid
 
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup import (
-    binds_to_email_field,
+from oidc.stepup_subject import (
     subject_binding,
     verify_email_verified,
     verify_subject,
@@ -143,6 +143,22 @@ class TestVerifySubject(TestCase):
                 self.assertEqual(
                     verify_subject({"sub": claim}, expected, config), (True, "")
                 )
+
+    def test_an_enum_value_matches_its_value(self):
+        """str() gives "Address.ANA" for a member of an enum that mixes in
+        str, though the member equals the address. Another address still
+        does not match."""
+
+        class Address(str, enum.Enum):
+            ANA = "Ana@Example.org"
+
+        claims = {"email": "ana@example.org"}
+
+        self.assertEqual(verify_subject(claims, Address.ANA, {}), (True, ""))
+        self.assertEqual(
+            verify_subject({"email": "bo@example.org"}, Address.ANA, {})[1],
+            "subject_mismatch",
+        )
 
     def test_a_blank_email_falls_back_to_the_emails_list(self):
         """As login does. Otherwise a user who can sign in fails step-up."""
@@ -294,31 +310,29 @@ class TestSubjectBinding(TestCase):
         reads an unmapped emails list instead."""
         self.assertEqual(subject_binding({}), ("emails", "email"))
 
+    def test_a_claim_map_that_is_not_a_dict_is_read_as_empty(self):
+        """It must not raise in the callback after the state is spent.
+        oidc.E003 and build_step_up_url refuse it. A dict map is followed,
+        as the tests above show."""
+        for viewset_config in (
+            ["MAP_CLAIM_TO_MODEL"],
+            {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]},
+        ):
+            with (
+                self.subTest(viewset_config=viewset_config),
+                override_settings(OPENID_CONNECT_VIEWSET_CONFIG=viewset_config),
+            ):
+                self.assertEqual(subject_binding({}), ("email", "email"))
+                self.assertEqual(
+                    subject_binding({"SUBJECT_CLAIM": "upn"}), ("upn", "upn")
+                )
+
     def test_verify_subject_reads_the_defaulted_claim(self):
         """With no settings, the email claim names the user."""
         claims = {"email": "ana@example.org", "preferred_username": "bo"}
 
         self.assertTrue(verify_subject(claims, "ana@example.org", {})[0])
         self.assertFalse(verify_subject(claims, "bo", {})[0])
-
-
-class TestBindsToEmailField(TestCase):
-    """Whether the binding reads into the email field, whatever the claim."""
-
-    def test_the_default_binding_reads_into_the_email_field(self):
-        """Login resolves accounts by email, so step-up does too."""
-        self.assertTrue(binds_to_email_field({}))
-
-    @override_settings(
-        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
-    )
-    def test_a_claim_remapped_onto_the_email_field_reads_into_it(self):
-        """True although the provider may never verify ``upn``."""
-        self.assertTrue(binds_to_email_field({"SUBJECT_CLAIM": "upn"}))
-
-    def test_a_username_field_is_not_the_email_field(self):
-        """An application can warn about a binding it cannot protect."""
-        self.assertFalse(binds_to_email_field({"SUBJECT_FIELD": "username"}))
 
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
@@ -391,6 +405,37 @@ class TestVerifyEmailVerified(TestCase):
         self.assertEqual(
             verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
         )
+
+    def test_server_settings_the_client_cannot_read_are_a_refusal(self):
+        """Not an error after the state is spent. A claim mapped onto the
+        email field and the opt-out read the server settings through a
+        client. With good settings both pass. The default check needs no
+        client, so it still answers."""
+        claims = {"email": self.ADDRESS, "email_verified": True, "upn": self.ADDRESS}
+        configs = (
+            {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
+            {"REQUIRE_VERIFIED_EMAIL": False},
+        )
+        for config in configs:
+            with self.subTest(config=config):
+                self.assertEqual(
+                    verify_email_verified("kc", claims, self.ADDRESS, config),
+                    (True, ""),
+                )
+        servers = {"kc": {**KEYCLOAK, "NONCE_CACHE_TIMEOUT": None}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            for config in configs:
+                with (
+                    self.subTest(config=config, server="broken"),
+                    self.assertLogs("oidc.stepup_subject", "ERROR"),
+                ):
+                    self.assertEqual(
+                        verify_email_verified("kc", claims, self.ADDRESS, config),
+                        (False, "client_unconfigured"),
+                    )
+            self.assertEqual(
+                verify_email_verified("kc", claims, self.ADDRESS, {}), (True, "")
+            )
 
 
 _OPTED_OUT = {"REQUIRE_VERIFIED_EMAIL": False}

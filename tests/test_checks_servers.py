@@ -79,6 +79,47 @@ class TestChecksSurviveBadServers(TestCase):
         self.assertEqual(check_step_up_subject_is_not_a_username(), [])
         self.assertEqual(check_step_up_accepts_no_auth_time(), [])
 
+    def test_a_server_name_that_is_not_text_does_not_crash_the_checks(self):
+        """Python cannot sort an int with text or join an int. The messages
+        of each check name both servers, so the check still ran on them. The cases are
+        two, because an email binding and a username binding fire different
+        checks."""
+        by_email = {
+            **KEYCLOAK,
+            "STEP_UP": {
+                **KEYCLOAK["STEP_UP"],
+                "CLAIM": "",
+                "MAX_AGE": 600,
+                "REQUIRE_AUTH_TIME": False,
+                "REQUIRE_VERIFIED_EMAIL": False,
+            },
+        }
+        by_username = {
+            **KEYCLOAK,
+            "STEP_UP": {
+                **KEYCLOAK["STEP_UP"],
+                "SUBJECT_CLAIM": "preferred_username",
+                "SUBJECT_FIELD": "nickname",
+            },
+        }
+        for server, expected in (
+            (by_email, {"oidc.E003", "oidc.W001", "oidc.W006", "oidc.W009"}),
+            (by_username, {"oidc.W005", "oidc.W007"}),
+        ):
+            with (
+                self.subTest(expected=expected),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={1: server, "kc": server}
+                ),
+            ):
+                messages = [m for m in run_checks() if m.id in expected]
+
+                self.assertEqual({m.id for m in messages}, expected)
+                for check_id in expected:
+                    text = " ".join(m.msg for m in messages if m.id == check_id)
+                    self.assertRegex(text, r"\b1\b")
+                    self.assertIn("kc", text)
+
 
 def _oidc_message_ids():
     """The ids of the oidc messages that all registered checks give"""

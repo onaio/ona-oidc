@@ -178,7 +178,6 @@ class TestStepUpConfigurationCheck(TestCase):
             "no CLAIM": _with_step_up(CLAIM=""),
             "a list CLAIM": _with_step_up(CLAIM=["acr"]),
             "a list SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=["email"]),
-            "an empty SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM=""),
             "a list SUBJECT_FIELD": _with_step_up(SUBJECT_FIELD=["email"]),
             "a padded CLAIM": _with_step_up(CLAIM="acr "),
             "a blank SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM="  "),

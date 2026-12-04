@@ -10,7 +10,7 @@ from oidc.checks import (
     check_step_up_subject_field_exists,
     check_step_up_subject_is_not_a_username,
 )
-from oidc.stepup import subject_binding
+from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
 
@@ -50,6 +50,41 @@ class TestSubjectFieldCheck(TestCase):
                 override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
             ):
                 self.assertEqual(check_step_up_subject_field_exists(), [])
+
+
+class TestOddClaimMaps(TestCase):
+    """oidc.E003 reports a claim map that is not a dict. A check that
+    raises takes every other check down with it."""
+
+    def test_a_claim_map_that_is_not_a_dict_does_not_crash_the_checks(self):
+        """The binding then reads no map, so the warnings still run, and a
+        missing field is still reported."""
+        servers = _with_step_up(SUBJECT_FIELD="e_mail")
+        for viewset_config in (
+            ["MAP_CLAIM_TO_MODEL"],
+            {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]},
+        ):
+            with (
+                self.subTest(viewset_config=viewset_config),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=servers,
+                    OPENID_CONNECT_VIEWSET_CONFIG=viewset_config,
+                ),
+            ):
+                ids = [w.id for w in check_step_up_subject_field_exists()]
+
+                self.assertEqual(ids, ["oidc.W005"])
+                self.assertEqual(check_step_up_subject_is_not_a_username(), [])
+                self.assertEqual(check_step_up_email_is_verified(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(SUBJECT_CLAIM="upn"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": None}},
+    )
+    def test_a_field_that_is_not_text_is_left_to_the_error(self):
+        """oidc.E003 reports it, so oidc.W005 does not report it again."""
+        self.assertEqual(subject_binding({"SUBJECT_CLAIM": "upn"}), ("upn", None))
+        self.assertEqual(check_step_up_subject_field_exists(), [])
 
 
 class TestEmailVerificationCheck(TestCase):
@@ -134,8 +169,8 @@ class TestEmailVerificationCheck(TestCase):
                 self.assertEqual(check_step_up_email_is_verified(), [])
 
     def test_a_server_value_that_login_refuses_is_silent(self):
-        """OpenIDClient raises ImproperlyConfigured for it, so no step-up
-        completes on that server."""
+        """OpenIDClient raises ImproperlyConfigured for it, so oidc.E003
+        reports it and no step-up starts on that server."""
         opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
         for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL"):
             servers = {"kc": {**opted_out["kc"], key: "maybe"}}

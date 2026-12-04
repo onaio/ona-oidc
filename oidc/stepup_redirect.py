@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from django.conf import settings
 from django.urls import Resolver404, resolve
 
-from oidc.stepup_rules import is_http_url
+from oidc.stepup_rules import has_space_or_control, is_http_url
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -31,6 +31,9 @@ def _routes_to_login_callback(path: str) -> bool:
     as ``callback/step-up`` or ``callbackfoo``. A query does not change the
     route.
     """
+    if not getattr(settings, "ROOT_URLCONF", None):
+        # A project with no URLconf serves no login callback.
+        return False
     path = unquote(path) or "/"
     # Only FORCE_SCRIPT_NAME is known when a management command runs. A
     # prefix that the server sends as SCRIPT_NAME is not seen here.
@@ -48,7 +51,7 @@ def _routes_to_login_callback(path: str) -> bool:
 
 def _is_uri(candidate, target: tuple) -> bool:
     """Whether ``candidate`` is the URI ``target`` came from. A login URI that
-    cannot be parsed is not the step-up one, and its own check reports it."""
+    cannot be parsed is not the step-up one."""
     if not isinstance(candidate, str):
         return False
     try:
@@ -67,8 +70,8 @@ def redirect_uri_problem(block, server) -> Optional[str]:
     uri = block.get("REDIRECT_URI")
     if not isinstance(uri, str) or not uri.strip():
         return "STEP_UP['REDIRECT_URI'] must be a URL"
-    if uri != uri.strip():
-        return "STEP_UP['REDIRECT_URI'] must have no space at either end"
+    if has_space_or_control(uri):
+        return "STEP_UP['REDIRECT_URI'] must have no space or control character"
     # RFC 6749 section 3.1.2 forbids a fragment, even an empty one.
     if "#" in uri:
         return "STEP_UP['REDIRECT_URI'] must have no fragment"

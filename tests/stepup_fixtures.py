@@ -24,6 +24,8 @@ KEYCLOAK = {
     ),
     "CLIENT_ID": "app",
     "CLIENT_SECRET": "secret",
+    # Required with a STEP_UP block.
+    "ISSUER": "https://kc.example/realms/r",
     "JWKS_ENDPOINT": "https://kc.example/realms/r/protocol/openid-connect/certs",
     "TOKEN_ENDPOINT": "https://kc.example/realms/r/protocol/openid-connect/token",
     "SCOPE": "openid profile email",

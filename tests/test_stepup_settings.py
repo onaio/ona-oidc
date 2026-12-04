@@ -1,0 +1,252 @@
+"""Tests for module oidc.stepup_settings"""
+
+from unittest.mock import patch
+
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+
+from oidc.checks import check_step_up_configuration
+from oidc.stepup import _step_up_state_key, build_step_up_url
+from oidc.stepup_settings import step_up_problems
+from oidc.stepup_subject import subject_binding
+from tests.check_fixtures import _LOCMEM, _with_step_up
+from tests.stepup_fixtures import KEYCLOAK
+
+
+def _with_server(**overrides):
+    """The step-up server with ``overrides`` on its login settings."""
+    return {"kc": {**KEYCLOAK, **overrides}}
+
+
+def _case(servers=None, **other):
+    """``override_settings`` arguments for one row of the table below."""
+    return {
+        "OPENID_CONNECT_AUTH_SERVERS": servers or _with_step_up(),
+        "CACHES": _LOCMEM,
+        **other,
+    }
+
+
+_NO_REPLY = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.memcached.PyMemcacheCache",
+        "LOCATION": "127.0.0.1:11211",
+        "OPTIONS": {"default_noreply": True},
+    }
+}
+
+#: One bad setting in each row. Each fails a step-up only after the user
+#: proves a factor at the provider, or makes the callback raise.
+BROKEN = {
+    "no STEP_UP dict": _case({"kc": {**KEYCLOAK, "STEP_UP": ["acr"]}}),
+    "no TOKEN_ENDPOINT": _case(_with_server(TOKEN_ENDPOINT=None)),
+    "a relative JWKS_ENDPOINT": _case(_with_server(JWKS_ENDPOINT="/certs")),
+    "a PKCE verifier that is too short": _case(
+        _with_server(PKCE_CODE_VERIFIER_LENGTH=42)
+    ),
+    "no ISSUER": _case(_with_server(ISSUER=None)),
+    "a blank ISSUER": _case(_with_server(ISSUER="  ")),
+    "a padded ISSUER": _case(_with_server(ISSUER="https://kc.example/realms/r ")),
+    "an empty ISSUER list": _case(_with_server(ISSUER=[])),
+    "an ISSUER list with a blank entry": _case(
+        _with_server(ISSUER=["https://login.example/t1/v2.0", ""])
+    ),
+    "an ISSUER that is not text": _case(_with_server(ISSUER=True)),
+    "a relative REDIRECT_URI": _case(_with_step_up(REDIRECT_URI="/stepup/cb")),
+    "no CLAIM": _case(_with_step_up(CLAIM="")),
+    "a blank SUBJECT_CLAIM": _case(_with_step_up(SUBJECT_CLAIM="  ")),
+    "a blank SUBJECT_FIELD": _case(_with_step_up(SUBJECT_FIELD="  ")),
+    "a PROMPT of none": _case(_with_step_up(PROMPT="none")),
+    "no SATISFIED_BY": _case(_with_step_up(SATISFIED_BY=[])),
+    "a zero STATE_TTL_SECONDS": _case(_with_step_up(STATE_TTL_SECONDS=0)),
+    "a text REQUIRE_AUTH_TIME": _case(_with_step_up(REQUIRE_AUTH_TIME="False")),
+    "a text REQUIRE_VERIFIED_EMAIL": _case(
+        _with_step_up(REQUIRE_VERIFIED_EMAIL="False")
+    ),
+    "a MAX_AUTH_AGE_SECONDS that is not a number": _case(
+        _with_step_up(MAX_AUTH_AGE_SECONDS="5 min")
+    ),
+    "a MAX_AGE over a day": _case(_with_step_up(MAX_AGE=10**5)),
+    "a negative MAX_AGE": _case(_with_step_up(MAX_AGE=-1)),
+    "an AUTH_TIME_SKEW_SECONDS that is not a number": _case(
+        _with_step_up(AUTH_TIME_SKEW_SECONDS="5s")
+    ),
+    "an AUTH_TIME_SKEW_SECONDS as long as the age limit": _case(
+        _with_step_up(AUTH_TIME_SKEW_SECONDS=300, MAX_AUTH_AGE_SECONDS=300)
+    ),
+    "a cache that stores nothing": _case(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}}
+    ),
+    "a cache that does not wait for replies": _case(CACHES=_NO_REPLY),
+    "a popup origin that is not an origin": _case(STEP_UP_POPUP_ORIGIN="*"),
+    "a padded popup origin": _case(STEP_UP_POPUP_ORIGIN="https://app.example "),
+    "a REDIRECT_URI with a tab": _case(
+        _with_step_up(REDIRECT_URI="https://app.example/step\tup/callback")
+    ),
+    "a TOKEN_ENDPOINT with a space in its path": _case(
+        _with_server(TOKEN_ENDPOINT="https://kc.example/realms/r/to ken")
+    ),
+    "a JWKS_ENDPOINT with a NUL": _case(
+        _with_server(JWKS_ENDPOINT="https://kc.example/realms/r/certs\x00")
+    ),
+    "an AUTHORIZATION_ENDPOINT with a line break in its query": _case(
+        _with_server(AUTHORIZATION_ENDPOINT="https://kc.example/auth?p=a\nb")
+    ),
+    "a grant TTL over a day": _case(STEP_UP_GRANT_TTL=10**6),
+    "a viewset config that is not a dict": _case(
+        OPENID_CONNECT_VIEWSET_CONFIG=["MAP_CLAIM_TO_MODEL"]
+    ),
+    "a claim map that is not a dict": _case(
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": [["upn", "email"]]}
+    ),
+    "a subject claim mapped onto a blank field": _case(
+        _with_step_up(SUBJECT_CLAIM="upn"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": ""}},
+    ),
+    "a subject claim mapped onto a field that is not text": _case(
+        _with_step_up(SUBJECT_CLAIM="upn"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": None}},
+    ),
+    "a subject field mapped from a padded claim": _case(
+        _with_step_up(SUBJECT_CLAIM=None, SUBJECT_FIELD="email"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn ": "email"}},
+    ),
+    "a NONCE_CACHE_TIMEOUT of None": _case(_with_server(NONCE_CACHE_TIMEOUT=None)),
+    "a PKCE_CODE_CHALLENGE_TIMEOUT of None": _case(
+        _with_server(PKCE_CODE_CHALLENGE_TIMEOUT=None)
+    ),
+    "a NONCE_CACHE_TIMEOUT that is not a number": _case(
+        _with_server(NONCE_CACHE_TIMEOUT="soon")
+    ),
+    "an infinite NONCE_CACHE_TIMEOUT": _case(
+        _with_server(NONCE_CACHE_TIMEOUT=float("inf"))
+    ),
+    "an unknown REQUEST_MODE": _case(_with_server(REQUEST_MODE="header")),
+    "a REQUESTS_TIMEOUT of None": _case(_with_server(REQUESTS_TIMEOUT=None)),
+    "an HMAC ID token algorithm": _case(
+        _with_server(ID_TOKEN_ALLOWED_ALGORITHMS=["HS256"])
+    ),
+    "an ID token algorithm that is a list": _case(
+        _with_server(ID_TOKEN_ALLOWED_ALGORITHMS=[["RS256"]])
+    ),
+    "a USE_NONCES that is not a bool": _case(_with_server(USE_NONCES="maybe")),
+    "a login REQUIRE_VERIFIED_EMAIL that is not a bool": _case(
+        _with_server(REQUIRE_VERIFIED_EMAIL="maybe")
+    ),
+}
+
+
+class TestOneRuleList(TestCase):
+    """The ``oidc.E003`` check and ``build_step_up_url`` read one list of
+    rules. A server such as gunicorn runs no system checks, so the builder
+    is the only guard at run time."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_good_settings_pass_the_check_and_start_a_flow(self):
+        """The base of each row below. Without this, a rule that refuses
+        everything would pass the table."""
+        with override_settings(**_case()):
+            self.assertEqual(step_up_problems("kc"), [])
+            self.assertEqual(check_step_up_configuration(), [])
+            _, state = build_step_up_url("kc")
+
+            self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_the_check_and_the_builder_refuse_the_same_settings(self):
+        """Each row gives one oidc.E003 error. The builder refuses the row
+        with ValueError and the same words, and stores no state. A client
+        that cannot read its settings raises TypeError or
+        ImproperlyConfigured, which a start view that catches ValueError
+        does not catch."""
+        for case, overrides in BROKEN.items():
+            with (
+                self.subTest(case),
+                override_settings(**overrides),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                problems = step_up_problems("kc")
+                errors = check_step_up_configuration()
+
+                self.assertEqual(len(problems), 1, problems)
+                self.assertEqual([e.id for e in errors], ["oidc.E003"])
+                self.assertIn(problems[0], errors[0].msg)
+                with self.assertRaises(ValueError) as raised:
+                    build_step_up_url("kc")
+                self.assertIn(problems[0], str(raised.exception))
+                store.assert_not_called()
+
+    def test_a_list_of_issuers_is_accepted(self):
+        """A multi-tenant Microsoft Entra ID app accepts the issuer of each
+        tenant that it serves. The ID token check accepts a list."""
+        issuers = ["https://login.example/t1/v2.0", "https://login.example/t2/v2.0"]
+        for issuer in (issuers, tuple(issuers)):
+            with (
+                self.subTest(issuer=issuer),
+                override_settings(**_case(_with_server(ISSUER=issuer))),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_a_mapped_subject_claim_is_accepted(self):
+        """The positive half of the claim map rows above."""
+        mapping = {"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
+        servers = _with_step_up(SUBJECT_CLAIM="upn")
+        with override_settings(**_case(servers, OPENID_CONNECT_VIEWSET_CONFIG=mapping)):
+            self.assertEqual(check_step_up_configuration(), [])
+            _, state = build_step_up_url("kc")
+
+            self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_an_empty_subject_setting_means_unset(self):
+        """As at run time, and as for PROMPT and the time settings. A value
+        from the environment is "" when it is not set. A blank value is
+        still refused, as a row above shows."""
+        for setting in ("SUBJECT_CLAIM", "SUBJECT_FIELD"):
+            block = {**KEYCLOAK["STEP_UP"], setting: ""}
+            with (
+                self.subTest(setting=setting),
+                override_settings(**_case({"kc": {**KEYCLOAK, "STEP_UP": block}})),
+            ):
+                self.assertEqual(subject_binding(block), subject_binding({}))
+                self.assertEqual(check_step_up_configuration(), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_the_check_reports_every_problem_and_the_builder_the_first(self):
+        """A second problem must not hide behind the first in the check."""
+        servers = _with_step_up(CLAIM="", MAX_AGE=-1)
+        with override_settings(**_case(servers)):
+            problems = step_up_problems("kc")
+            errors = check_step_up_configuration()
+
+            self.assertEqual(len(problems), 2)
+            self.assertEqual([e.id for e in errors], ["oidc.E003"] * 2)
+            with self.assertRaisesMessage(ValueError, problems[0]):
+                build_step_up_url("kc")
+
+    def test_a_server_without_step_up_has_one_problem(self):
+        """The builder names it. The check skips such a server."""
+        for name in ("unknown", None, ["kc"]):
+            with (
+                self.subTest(name=name),
+                override_settings(**_case()),
+            ):
+                self.assertEqual(step_up_problems(name), ["there is no STEP_UP block"])
+                with self.assertRaisesMessage(ValueError, "no STEP_UP block"):
+                    build_step_up_url(name)
+
+    def test_a_shared_setting_is_reported_once(self):
+        """A cache or popup origin problem is not repeated for each server."""
+        servers = {**_with_step_up(), "kc2": _with_step_up()["kc"]}
+        with override_settings(**_case(servers, STEP_UP_POPUP_ORIGIN="*")):
+            errors = check_step_up_configuration()
+
+            self.assertEqual(len(errors), 1)
+            self.assertIn("STEP_UP_POPUP_ORIGIN", errors[0].msg)
+            for name in ("kc", "kc2"):
+                self.assertIn("STEP_UP_POPUP_ORIGIN", step_up_problems(name)[0])

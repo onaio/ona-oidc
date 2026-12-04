@@ -134,6 +134,17 @@ def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
     )
 
 
+def plain_text(value: Any) -> str:
+    """``value`` as the text that it holds. For a member of an enum that
+    mixes in ``str`` or ``int``, ``str()`` gives ``Class.MEMBER``, not the
+    value that it compares equal to."""
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int.__repr__(value)
+    return str(value)
+
+
 class CacheWriteFailed(RuntimeError):
     """The cache did not store a new entry, so a flow that needs it fails."""
 
@@ -158,8 +169,16 @@ def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
     return value if minimum <= value <= maximum else None
 
 
+#: What :func:`add_to_cache` reads for an entry that the cache did not keep.
+_ABSENT = object()
+
+
 def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
     """Store a new cache entry, or raise :class:`CacheWriteFailed`.
+
+    The entry is read back after the write. A cache with
+    ``default_noreply``, or one that drops the entry at once, reports
+    success for a write that it does not keep.
 
     An error from the backend, such as a lost connection, raises
     :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
@@ -167,7 +186,9 @@ def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
     because the message can contain the key.
     """
     try:
-        stored = cache.add(key, value, timeout)
+        stored = cache.add(key, value, timeout) and (
+            cache.get(key, _ABSENT) is not _ABSENT
+        )
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("could not store the %s (%s)", what, type(error).__name__)
         raise CacheWriteFailed(f"the cache did not store the {what}") from None
@@ -184,7 +205,11 @@ def has_passed(deadline: Any) -> bool:
     """
     if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
         return True
-    return not math.isfinite(deadline) or time.time() >= deadline
+    try:
+        return not math.isfinite(deadline) or time.time() >= deadline
+    except OverflowError:
+        # An int too large for a float.
+        return True
 
 
 _TOKEN_BYTES = 32

@@ -30,7 +30,6 @@ import json
 import logging
 import math
 import time
-import uuid
 from collections.abc import Mapping
 from html import escape
 from typing import Any, Callable, Optional, Tuple
@@ -40,50 +39,27 @@ from django.conf import settings
 from django.core.cache import cache
 from django.views.decorators.debug import sensitive_variables
 
-from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
-from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
-    endpoint_query_problem,
-    host_is_usable,
-    is_http_url,
-    pkce_length_problem,
-    prompt_problem,
-    text_problem,
+    DEFAULT_AUTH_TIME_SKEW_SECONDS,
+    DEFAULT_MAX_AUTH_AGE_SECONDS,
+    STEP_UP_STATE_TTL,
+    as_level,
+    origin_of,
+    parse_levels,
+    seconds_setting,
 )
-from oidc.utils import (
-    CacheWriteFailed,
-    add_to_cache,
-    email_claim_is_unverified,
-    has_passed,
-    is_token,
-    new_token,
-    parse_seconds,
-    without_blank_emails,
-)
+from oidc.stepup_settings import server_settings, step_up_problems
+from oidc.stepup_subject import verify_email_verified
+from oidc.utils import CacheWriteFailed, add_to_cache, has_passed, is_token, new_token
 
 logger = logging.getLogger(__name__)
 
-#: How long a step-up may stay in flight unless
-#: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state
-#: is a live authorisation waiting to be redeemed.
-STEP_UP_STATE_TTL = 5 * 60
-
-#: Clock skew tolerated between this server and the provider when comparing
-#: ``auth_time`` with local time.
+#: How far ``auth_time`` may be after the time of this server, for a provider
+#: clock that runs ahead. It applies only to the age check of
+#: :func:`verify_assurance`. ``AUTH_TIME_SKEW_SECONDS`` is the allowance for
+#: a provider clock that runs behind.
 AUTH_TIME_LEEWAY_SECONDS = 60
-
-#: How far ``auth_time`` may fall before the start of the flow. Set
-#: ``STEP_UP["AUTH_TIME_SKEW_SECONDS"]`` only when the provider clock runs
-#: behind this server. Each second lets a provider that ignores ``max_age=0``
-#: reuse a session that is that much older.
-DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
-
-DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
-
-#: The most any step-up time setting may be. An older authentication is not a
-#: fresh factor.
-TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
@@ -101,18 +77,15 @@ def _step_up_state_key(state: str) -> str:
     return f"{_STEP_UP_STATE_PREFIX}{state}"
 
 
-def _server_config(auth_server: str) -> dict:
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
-    return servers.get(auth_server) or {}
-
-
 def step_up_config(auth_server: str) -> dict:
     """The ``STEP_UP`` block for ``auth_server``, or ``{}``."""
-    return _server_config(auth_server).get("STEP_UP") or {}
+    return server_settings(auth_server).get("STEP_UP") or {}
 
 
 def step_up_redirect_uri(auth_server: str) -> Optional[str]:
-    """The step-up callback, never the login one.
+    """``STEP_UP["REDIRECT_URI"]`` when it is text that is not blank, else
+    None. It does not check the URI. :func:`build_step_up_url` refuses a URI
+    that is not valid or that goes to the login callback.
 
     The authorize request and the code exchange must carry the same value
     (RFC 6749 4.1.3), and the login callback establishes a session, so a
@@ -122,6 +95,7 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
     return uri if isinstance(uri, str) and uri.strip() else None
 
 
+@sensitive_variables()
 def step_up_state_auth_server(state: str, unreadable: Any = None) -> Any:
     """The auth server an outstanding step-up was started against.
 
@@ -164,10 +138,13 @@ def _delete_state(key: str) -> Optional[bool]:
 
 
 def find_step_up_auth_server() -> Optional[str]:
-    """The first configured auth server carrying a ``STEP_UP`` block."""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
+    """The first configured auth server carrying a ``STEP_UP`` block. A
+    server that is not a dict is skipped."""
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
+    if not isinstance(servers, Mapping):
+        return None
     for name, config in servers.items():
-        if (config or {}).get("STEP_UP"):
+        if isinstance(config, Mapping) and config.get("STEP_UP"):
             return name
     return None
 
@@ -183,13 +160,9 @@ def build_step_up_url(
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
 
-    :raises ValueError: when the server is not configured or has no
-        ``STEP_UP`` dict, has no absolute http or https authorization,
-        token or JWKS endpoint, has an authorization endpoint query,
-        ``PKCE_CODE_VERIFIER_LENGTH``, a step-up ``REDIRECT_URI``, ``CLAIM``,
-        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
-        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or has no
-        valid ``SATISFIED_BY``.
+    :raises ValueError: for each setting that the ``oidc.E003`` system
+        check refuses, before any state is stored. The message names the
+        first problem. :mod:`oidc.stepup_settings` holds the rules.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -229,51 +202,14 @@ def build_step_up_url(
 def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, ...]]:
     """``(config, client, satisfied_by)`` for a server that can start a step-up.
 
-    :raises ValueError: for the problems that :func:`build_step_up_url` lists.
+    :raises ValueError: for the first problem that
+        :func:`oidc.stepup_settings.step_up_problems` gives.
     """
+    problems = step_up_problems(auth_server)
+    if problems:
+        raise ValueError(f"auth server {auth_server!r}: {problems[0]}")
     config = step_up_config(auth_server)
-    if not config:
-        raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
-    if not isinstance(config, Mapping):
-        raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
-    server = _server_config(auth_server)
-    # Before the client, which converts the length with int().
-    pkce_problem = pkce_length_problem(server)
-    if pkce_problem:
-        raise ValueError(f"auth server {auth_server!r}: {pkce_problem}")
-    client = OpenIDClient(auth_server)
-    if not is_http_url(client.authorization_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https AUTHORIZATION_ENDPOINT"
-        )
-    # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
-    if not is_http_url(client.token_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
-        )
-    # The callback verifies the ID token with keys from this URL.
-    if not is_http_url(client.jwks_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https JWKS_ENDPOINT"
-        )
-    problems = (
-        redirect_uri_problem(config, server),
-        endpoint_query_problem(client.authorization_endpoint),
-        text_problem(config, "CLAIM"),
-        text_problem(config, "SUBJECT_CLAIM", optional=True),
-        text_problem(config, "SUBJECT_FIELD", optional=True),
-        prompt_problem(config),
-        state_ttl_problem(config),
-    )
-    problem = next((problem for problem in problems if problem), None)
-    if problem:
-        raise ValueError(f"auth server {auth_server!r}: {problem}")
-    # Without valid levels the callback refuses every token, so the user would
-    # prove a factor for nothing.
-    satisfied_by = _satisfied_by(config)
-    if not satisfied_by:
-        raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
-    return config, client, satisfied_by
+    return config, OpenIDClient(auth_server), parse_levels(config["SATISFIED_BY"])
 
 
 def _authorization_url(
@@ -345,34 +281,8 @@ def _claims_request(endpoint: str) -> str:
     return json.dumps(merged, separators=(",", ":"))
 
 
-def seconds_setting(
-    config: dict, key: str, default: int, minimum: int = 1
-) -> Optional[int]:
-    """``config[key]`` as whole seconds up to a day, ``default`` when it is
-    unset, None or ``""``, or None when it is not valid.
-
-    At run time a caller uses a safe default for None. The ``oidc.E003``
-    system check reports it.
-    """
-    value = config.get(key)
-    if value is None or value == "":
-        return default
-    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
-
-
-def state_ttl_problem(config: dict) -> Optional[str]:
-    """The ``oidc.E003`` problem with ``STATE_TTL_SECONDS``, or None.
-
-    :func:`build_step_up_url` refuses a bad value. It does not use the
-    default.
-    """
-    if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
-        limit = TIME_SETTING_LIMIT_SECONDS
-        return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
-    return None
-
-
 def _state_ttl(config: dict) -> int:
+    """:func:`_checked_settings` has refused a bad value."""
     return (
         seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL)
         or STEP_UP_STATE_TTL
@@ -380,7 +290,7 @@ def _state_ttl(config: dict) -> int:
 
 
 def _max_age(config: dict) -> int:
-    """0 for a bad value, so that it cannot lose the forced prompt."""
+    """:func:`_checked_settings` has refused a bad value."""
     return seconds_setting(config, "MAX_AGE", 0, minimum=0) or 0
 
 
@@ -425,8 +335,9 @@ def redeem_step_up(
     the state and gets ``{}`` as the context. So a callback from another
     session cannot cancel the flow or read its context.
 
-    Returned claims are not yet proof of anything. Call :func:`verify_subject`,
-    :func:`verify_email_verified` and :func:`verify_assurance` on them, as
+    Returned claims are not yet proof of anything. Call
+    :func:`oidc.stepup_subject.verify_subject`, :func:`verify_email_verified`
+    and :func:`verify_assurance` on them, as
     :class:`oidc.stepup_viewsets.StepUpCallbackMixin` does.
     """
     if not is_token(state):
@@ -599,22 +510,6 @@ def _authenticated_before(claims: dict, started_at: Optional[float], skew: int) 
     return auth_time < math.floor(started_at) - skew
 
 
-def _as_level(value: Any) -> Optional[str]:
-    """A claim or configured value as comparable text, or None.
-
-    Text, because a level configured as ``2`` is sent in ``acr_values`` as
-    "2" and comes back as the string "2". Never a bool, because Python treats
-    True as 1 and it would satisfy a level by accident. Never blank or with
-    whitespace, because ``acr_values`` separates levels with spaces.
-    """
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    text = str(value)
-    if not text or any(char.isspace() for char in text):
-        return None
-    return text
-
-
 def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
     """Any-of: a list-valued claim is satisfied by any accepted member.
 
@@ -623,35 +518,7 @@ def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
     text nor whole numbers, such as objects, never match.
     """
     presented = value if isinstance(value, (list, tuple, set)) else [value]
-    return any(_as_level(item) in accepted for item in presented)
-
-
-#: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
-#: flow, so a one-shot iterator is refused. A string is refused too, because
-#: it is iterated character by character, and ``"10"`` would accept ``"1"``.
-LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
-
-
-def parse_levels(value: Any) -> Tuple[str, ...]:
-    """``SATISFIED_BY`` as the level texts to request and to accept.
-
-    A set is sorted, so that every process sends ``acr_values`` in the same
-    order.
-
-    :raises ValueError: with the problem, when ``value`` is not a collection
-        of levels or one of its entries is not a level.
-    """
-    if not isinstance(value, LEVEL_COLLECTIONS):
-        raise ValueError("must be a list, tuple or set")
-    parsed = [_as_level(item) for item in value]
-    levels = [level for level in parsed if level is not None]
-    if not parsed:
-        raise ValueError("must list at least one level")
-    if len(levels) != len(parsed):
-        raise ValueError("must hold only ints, or non-blank text with no spaces")
-    if isinstance(value, (set, frozenset)):
-        return tuple(sorted(levels))
-    return tuple(levels)
+    return any(as_level(item) in accepted for item in presented)
 
 
 def _satisfied_by(config: dict) -> Tuple[str, ...]:
@@ -707,232 +574,6 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     return True, ""
 
 
-def _viewset_config() -> dict:
-    configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", {}) or {}
-    defaults = getattr(default_settings, "OPENID_CONNECT_VIEWSET_CONFIG", {})
-    return {**defaults, **configured}
-
-
-def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
-    """``(claim, user_field)`` step-up should compare to identify the user.
-
-    Defaults to the email field, read from whichever claim
-    ``MAP_CLAIM_TO_MODEL`` maps onto it, because that is how login resolves
-    accounts. A username is not safe to default to: login rewrites it, lets
-    the user pick another on a clash, and an identity provider may let anyone
-    choose theirs.
-
-    An email binding is only as safe as the application's control over email
-    changes. A session that can set the account's email to an address the
-    attacker holds at the provider then passes step-up with the attacker's own
-    factor, so changing the email must itself require a step-up.
-
-    ``SUBJECT_CLAIM`` and ``SUBJECT_FIELD`` on the STEP_UP block override this.
-    Given only one of them, the other is found through ``MAP_CLAIM_TO_MODEL``.
-    """
-    config = config or {}
-    mapping = _viewset_config().get("MAP_CLAIM_TO_MODEL", {}) or {}
-    claim = config.get("SUBJECT_CLAIM")
-    field = config.get("SUBJECT_FIELD")
-    if claim and not field:
-        # Login reads an unmapped ``emails`` list into the email field.
-        field = mapping.get(claim, "email" if claim == "emails" else claim)
-    if not claim:
-        field = field or "email"
-        mapped = [c for c, f in mapping.items() if f == field]
-        # ``email`` falls back to ``emails``, but not the other way round, so
-        # it serves providers that send either one.
-        if "email" in mapped:
-            mapped = [c for c in mapped if c != "emails"]
-        claim = mapped[-1] if mapped else field
-    return claim, field
-
-
-def binds_to_email_field(config: Optional[dict] = None) -> bool:
-    """Whether the binding reads into the user's email field.
-
-    This says nothing about the claim. A claim other than ``email`` or
-    ``emails`` mapped onto the email field may hold a value that the provider
-    never verifies. :func:`verify_email_verified` applies only the server's
-    login settings to it. :func:`subject_binding` gives the claim and the
-    field.
-    """
-    _claim, field = subject_binding(config)
-    return field == "email"
-
-
-def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str]:
-    """``(satisfied, reason)`` for whether the token describes ``expected``.
-
-    :func:`verify_assurance` checks that a factor was proved. This checks who
-    proved it. Without it, signing in as anybody satisfies a step-up, because
-    nothing else ties the token to the caller.
-
-    ``expected`` is a plain value the caller reads off its own user record,
-    because this module does not know the user model. The match uses a
-    configured claim rather than ``sub`` because applications that resolve
-    accounts by username or email store no provider subject to compare.
-
-    Only the ID token is read. A provider that releases the claim only from
-    its UserInfo endpoint must be configured to put it in the ID token.
-    """
-    claim, _field = subject_binding(config)
-    presented = _presented(claims, claim)
-    if isinstance(expected, uuid.UUID):
-        # Only the canonical text matches. Another spelling that uuid.UUID
-        # reads, such as upper case, is a different value of the claim.
-        candidates = {value for value in presented if _is_uuid_text(value)}
-        wanted = str(expected)
-    else:
-        # Chosen by the claim, not the field. A ``sub`` read into the email
-        # field is still an opaque, case-sensitive identifier.
-        is_email = claim in ("email", "emails")
-        candidates = {_comparable(value, is_email) for value in presented} - {None}
-        wanted = _comparable(expected, is_email)
-
-    # Fail closed when either side is absent. A provider that omits the claim,
-    # or a record with no value, must not count as a match.
-    if not candidates or wanted is None:
-        logger.warning("step-up: cannot bind the token to a user (%r claim)", claim)
-        return False, "subject_unverifiable"
-
-    if wanted not in candidates:
-        logger.warning("step-up: token subject is not the signed-in user")
-        return False, "subject_mismatch"
-    return True, ""
-
-
-def _presented(claims: dict, claim: str) -> list:
-    """The values of ``claim`` that can name the user.
-
-    Blank addresses are dropped as login drops them, and ``email`` falls back
-    to ``emails`` as login does, for providers such as Azure AD B2C that send
-    only the list. Only the ``emails`` list names the user if any member
-    does. A list in another claim, such as a multivalued attribute, names
-    nobody.
-    """
-    if claim in ("email", "emails"):
-        cleaned = without_blank_emails(claims)
-        if claim == "email" and "email" in cleaned:
-            return [cleaned["email"]]
-        return cleaned.get("emails", [])
-    value = claims.get(claim)
-    return [] if isinstance(value, (list, tuple)) else [value]
-
-
-def _is_uuid_text(value: Any) -> bool:
-    """Whether ``value`` is text that ``uuid.UUID`` reads. Other values
-    cannot name a user that a UUIDField identifies."""
-    if not isinstance(value, str):
-        return False
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
-
-
-def _comparable(value: Any, is_email: bool) -> Optional[str]:
-    """``value`` as text to compare, or None when it cannot name a user.
-
-    Only email addresses are lowercased, because login looks them up without
-    regard to case. Login does not trim an address, so this does not trim
-    it. Other identifiers, such as ``sub``, can be case-sensitive, so they
-    must match exactly.
-    """
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    text = str(value)
-    if not text.strip():
-        return None
-    return text.lower() if is_email else text
-
-
-def verify_email_verified(
-    auth_server: str, claims: dict, expected: Any, config: dict
-) -> Tuple[bool, str]:
-    """``(satisfied, reason)`` for whether an email binding can be trusted.
-
-    ``expected`` is the value given to :func:`verify_subject`. For an
-    ``email`` or ``emails`` binding, by default ``expected`` must be the
-    token's ``email`` claim, and ``email_verified`` must be true.
-    ``email_verified`` covers only the ``email`` claim, so an address that
-    matched through the ``emails`` list is refused. Otherwise an identity
-    that holds the user's address unverified would pass
-    :func:`verify_subject` with its own factor.
-
-    Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
-    a provider that proves address ownership in a different way, or that
-    sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
-    ``REQUIRE_VERIFIED_EMAIL`` then apply. When they check, this refuses a
-    token whose ``email_verified`` covers an address other than
-    ``expected``. A token with no ``email_verified`` passes unless the server
-    sets ``REQUIRE_VERIFIED_EMAIL``.
-
-    For another claim read into the email field, such as ``upn``, only the
-    server settings apply, as login applies them. ``email_verified`` then
-    describes the ``email`` claim, not the claim that matched. A binding to
-    another field passes.
-    """
-    claim, field = subject_binding(config)
-    by_email_claim = claim in ("email", "emails")
-    if not by_email_claim and field != "email":
-        return True, ""
-    if not by_email_claim:
-        unverified = _login_refuses(OpenIDClient(auth_server), claims)
-    elif config.get("REQUIRE_VERIFIED_EMAIL") is False:
-        client = OpenIDClient(auth_server)
-        flag_covers_another = "email_verified" in claims and not (
-            _is_the_email_claim(claims, expected)
-        )
-        unverified = _login_refuses(client, claims) or (
-            client.check_email_verified and flag_covers_another
-        )
-    else:
-        matched_email = _is_the_email_claim(claims, expected)
-        unverified = not matched_email or email_claim_is_unverified(claims, True)
-    if unverified:
-        logger.warning("step-up: the address that matched is not verified")
-        return False, "email_unverified"
-    return True, ""
-
-
-def _login_refuses(client: OpenIDClient, claims: dict) -> bool:
-    """Whether login refuses ``claims`` for an address in the email field."""
-    return client.check_email_verified and email_claim_is_unverified(
-        claims, client.require_verified_email
-    )
-
-
-def _is_the_email_claim(claims: dict, expected: Any) -> bool:
-    """Whether ``expected`` is the address in the token's ``email`` claim."""
-    address = _comparable(without_blank_emails(claims).get("email"), True)
-    return address is not None and address == _comparable(expected, True)
-
-
-def origin_of(value: Any) -> Optional[str]:
-    """The ``scheme://host[:port]`` of an http or https URL, or None.
-
-    A path is dropped, as browsers drop it from a ``postMessage`` target.
-    """
-    if not isinstance(value, str):
-        return None
-    try:
-        parts = urlsplit(value.strip())
-        port = parts.port
-    except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None
-    bracketed = "[" in parts.netloc
-    if "@" in parts.netloc or port == 0:
-        return None
-    if not host_is_usable(parts.hostname, bracketed):
-        return None
-    host = f"[{parts.hostname}]" if bracketed else parts.hostname
-    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
-
-
 def render_step_up_popup(
     target_origin: str,
     grant: Optional[str] = None,
@@ -949,8 +590,9 @@ def render_step_up_popup(
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
     page listening. Returns empty unless ``target_origin`` is an http or
-    https URL, such as ``https://app.example``, with no credentials and no
-    host that is clearly invalid. So a caller can refuse loudly
+    https URL, such as ``https://app.example``, with no credentials, no
+    space or control character and no host that is clearly invalid. So a
+    caller can refuse loudly
     rather than ship a page whose ``postMessage`` throws inside a popup where
     nobody sees it, or posts to anyone. Only the origin of the URL is used.
 
@@ -958,7 +600,8 @@ def render_step_up_popup(
     ``reason`` is sent as ``state_unbound``, as in :func:`redeem_step_up`.
 
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
-    ``'unsafe-inline'`` blocks the script otherwise.
+    ``'unsafe-inline'`` blocks the script otherwise. A nonce that is not text
+    is left out.
     """
     origin = origin_of(target_origin)
     if not origin:
@@ -974,7 +617,7 @@ def render_step_up_popup(
     # "<" stops a "</script>" inside it from ending the block early.
     payload = json.dumps(message).replace("<", "\\u003c")
     target = json.dumps(origin).replace("<", "\\u003c")
-    nonce_attr = f' nonce="{escape(nonce)}"' if nonce else ""
+    nonce_attr = f' nonce="{escape(nonce)}"' if isinstance(nonce, str) and nonce else ""
     return (
         f"<!doctype html><title>Verification</title><script{nonce_attr}>"
         f"window.opener && window.opener.postMessage({payload}, {target});"

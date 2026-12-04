@@ -1,8 +1,11 @@
 """Tests for module oidc.utils"""
 
+import enum
 import math
 import time
 import traceback
+import uuid
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -24,6 +27,7 @@ from oidc.utils import (
     is_token,
     new_token,
     parse_seconds,
+    plain_text,
     str_to_bool,
 )
 from tests.error_reports import escaped_frames, reported_locals
@@ -352,6 +356,27 @@ class TestAddToCache(TestCase):
         with self.assertRaises(CacheWriteFailed):
             add_to_cache("new-key", "value", 60, "step-up grant")
 
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
+    def test_a_write_the_cache_does_not_keep_is_a_failed_write(self):
+        """The entry is read back. A cache with ``default_noreply``, or one
+        that drops the entry at once, reports success for it."""
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+    def test_a_read_back_that_fails_is_a_failed_write(self):
+        """The add succeeds and the read raises, as for a lost connection.
+        The log gives only the error type, because the message can contain
+        the key."""
+        with (
+            patch("oidc.utils.cache.get", side_effect=ConnectionError("secret-key")),
+            self.assertLogs("oidc.utils", "ERROR") as logs,
+            self.assertRaises(CacheWriteFailed),
+        ):
+            add_to_cache("secret-key", "value", 60, "step-up grant")
+
+        self.assertEqual(cache.get("secret-key"), "value")
+        self.assertNotIn("secret-key", "".join(logs.output))
+
     @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
     def test_a_backend_error_is_logged_without_its_message(self):
         """The message names the key, and a step-up state key contains the
@@ -374,6 +399,33 @@ class TestAddToCache(TestCase):
         self.assertNotIn("secret-key", printed)
 
 
+class TestPlainText(TestCase):
+    """Tests for function plain_text"""
+
+    def test_an_enum_member_gives_its_value(self):
+        """str() gives "Level.GOLD" for a member of an enum that mixes in
+        str, though the member equals "gold"."""
+
+        class Level(str, enum.Enum):
+            GOLD = "gold"
+
+        class Rank(int, enum.Enum):
+            TWO = 2
+
+        self.assertEqual(str(Level.GOLD), "Level.GOLD")
+        self.assertEqual(plain_text(Level.GOLD), "gold")
+        self.assertIs(type(plain_text(Level.GOLD)), str)
+        self.assertEqual(plain_text(Rank.TWO), "2")
+
+    def test_other_values_give_their_text(self):
+        """The positive half: text, ints and UUIDs keep the text that str()
+        gives."""
+        value = uuid.uuid4()
+        for item, expected in (("gold", "gold"), (2, "2"), (value, str(value))):
+            with self.subTest(item=item):
+                self.assertEqual(plain_text(item), expected)
+
+
 class TestHasPassed(TestCase):
     """Tests for function has_passed"""
 
@@ -391,6 +443,13 @@ class TestHasPassed(TestCase):
     def test_an_infinite_deadline_has_passed(self):
         """A deadline that never comes would make an entry valid forever."""
         for deadline in (math.inf, -math.inf):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+    def test_an_int_too_large_for_a_float_has_passed(self):
+        """JSON decodes a 400-digit number as an int, and isfinite() raises
+        for it. Such a deadline is as unusable as an infinite one."""
+        for deadline in (10**400, -(10**400)):
             with self.subTest(deadline=deadline):
                 self.assertTrue(has_passed(deadline))
 

@@ -7,7 +7,6 @@ from typing import Optional, Tuple
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
@@ -19,26 +18,14 @@ from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
 )
-from oidc.stepup import (
-    DEFAULT_AUTH_TIME_SKEW_SECONDS,
-    DEFAULT_MAX_AUTH_AGE_SECONDS,
-    TIME_SETTING_LIMIT_SECONDS,
-    is_http_url,
-    origin_of,
-    parse_levels,
-    seconds_setting,
-    state_ttl_problem,
-    subject_binding,
+from oidc.stepup_rules import STEP_UP_KEYS, seconds_setting, text_problem
+from oidc.stepup_settings import (
+    default_cache_is,
+    deployment_problems,
+    server_problems,
 )
-from oidc.stepup_grants import MAX_GRANT_TTL
-from oidc.stepup_redirect import redirect_uri_problem
-from oidc.stepup_rules import (
-    endpoint_query_problem,
-    pkce_length_problem,
-    prompt_problem,
-    text_problem,
-)
-from oidc.utils import parse_seconds, str_to_bool
+from oidc.stepup_subject import subject_binding
+from oidc.utils import str_to_bool
 
 
 def _auth_servers() -> Mapping:
@@ -47,12 +34,19 @@ def _auth_servers() -> Mapping:
 
 
 def _step_up_blocks() -> dict:
-    """Each auth server's ``STEP_UP`` block, for the servers that set one."""
-    return {
-        name: server.get("STEP_UP")
+    """Each auth server's ``STEP_UP`` block, for the servers that set one,
+    in the order of the server names as text. A name can be an int, which
+    cannot be sorted with text."""
+    blocks = (
+        (name, server.get("STEP_UP"))
         for name, server in _auth_servers().items()
         if isinstance(server, Mapping) and server.get("STEP_UP")
-    }
+    )
+    return dict(sorted(blocks, key=lambda item: str(item[0])))
+
+
+def _names(names) -> str:
+    return ", ".join(str(name) for name in names)
 
 
 def check_request_mode(app_configs, **kwargs):
@@ -79,18 +73,18 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     ``redeem_step_up`` catches a replayed session only when the provider
     returns ``auth_time``.
     """
-    offenders = sorted(
+    offenders = [
         name
         for name, block in _step_up_blocks().items()
         if isinstance(block, Mapping)
         and (seconds_setting(block, "MAX_AGE", 0, minimum=0) or 0) > 0
-    )
+    ]
     if not offenders:
         return []
     return [
         Warning(
             "Step-up does not force a fresh authentication for: "
-            f"{', '.join(offenders)}. The identity provider can answer from "
+            f"{_names(offenders)}. The identity provider can answer from "
             "the existing session with no prompt. That token has the "
             "auth_time of the earlier sign-in, so step-up refuses it with "
             "auth_time_stale. A user who signed in within MAX_AGE then cannot "
@@ -107,17 +101,17 @@ def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
     The browser can change ``max_age`` and ``prompt`` in the request, so only
     the provider's policy can force a new sign-in. A deployment whose
     provider policy does that can silence this."""
-    offenders = sorted(
+    offenders = [
         name
         for name, block in _step_up_blocks().items()
         if isinstance(block, Mapping) and block.get("REQUIRE_AUTH_TIME") is False
-    )
+    ]
     if not offenders:
         return []
     return [
         Warning(
             "Step-up accepts a token with no auth_time, for: "
-            f"{', '.join(offenders)}. For such a token, step-up cannot show "
+            f"{_names(offenders)}. For such a token, step-up cannot show "
             "that the user signed in again.",
             hint=(
                 "The browser can change max_age and prompt in the request. "
@@ -137,7 +131,7 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     to the next."""
     if not _step_up_blocks():
         return []
-    if not _default_cache_is((LocMemCache, FileBasedCache)):
+    if not default_cache_is((LocMemCache, FileBasedCache)):
         return []
     return [
         Warning(
@@ -202,8 +196,7 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
         return []
     user_model = get_user_model()
     missing = {
-        name: _missing_user_field(block, user_model)
-        for name, block in sorted(blocks.items())
+        name: _missing_user_field(block, user_model) for name, block in blocks.items()
     }
     offenders = [f"{name} ({field!r})" for name, field in missing.items() if field]
     if not offenders:
@@ -211,7 +204,7 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     return [
         Warning(
             "Step-up compares a field that the user model does not have, for: "
-            f"{', '.join(offenders)}. Every step-up then fails after the user "
+            f"{_names(offenders)}. Every step-up then fails after the user "
             "proves a factor.",
             hint=(
                 "Set STEP_UP['SUBJECT_FIELD'] to a field of the user model. If "
@@ -246,8 +239,7 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
         return []
     user_model = get_user_model()
     bindings = {
-        name: _binds_a_username(block, user_model)
-        for name, block in sorted(blocks.items())
+        name: _binds_a_username(block, user_model) for name, block in blocks.items()
     }
     offenders = [f"{name} ({binding})" for name, binding in bindings.items() if binding]
     if not offenders:
@@ -255,7 +247,7 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
     return [
         Warning(
             "Step-up identifies the user by a username, for: "
-            f"{', '.join(offenders)}. Another provider account can hold the "
+            f"{_names(offenders)}. Another provider account can hold the "
             "same value and pass step-up with its own factor.",
             hint=(
                 "Bind a claim that the provider assigns, that is unique, and "
@@ -264,6 +256,36 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
                 "guarantees for this claim."
             ),
             id="oidc.W007",
+        )
+    ]
+
+
+def _unknown_keys(block) -> Optional[str]:
+    if not isinstance(block, Mapping):
+        return None
+    unknown = sorted((key for key in block if key not in STEP_UP_KEYS), key=str)
+    return ", ".join(repr(key) for key in unknown) or None
+
+
+def check_step_up_keys_are_known(app_configs=None, **kwargs):
+    """Step-up does not read a key that it does not know. A misspelled key,
+    such as ``REQUIRE_AUTH_TIM``, thus leaves the default in effect with no
+    error. Another part of the application can read a key of its own, so
+    this is a warning."""
+    unknown = {name: _unknown_keys(block) for name, block in _step_up_blocks().items()}
+    offenders = [f"{name} ({keys})" for name, keys in unknown.items() if keys]
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up does not read these STEP_UP keys, for: "
+            f"{_names(offenders)}. The default of a misspelled key applies.",
+            hint=(
+                "Correct or remove each key. The README lists the keys that "
+                "STEP_UP reads. Silence oidc.W010 only for a key that another "
+                "part of the application reads."
+            ),
+            id="oidc.W010",
         )
     ]
 
@@ -326,7 +348,7 @@ def _server_requires_email_verified(server) -> bool:
             for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL")
         )
     except ImproperlyConfigured:
-        # OpenIDClient refuses this value, so no step-up completes.
+        # OpenIDClient refuses this value, so oidc.E003 reports it.
         return True
     return bool(require)
 
@@ -349,17 +371,17 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
     with its own factor. Only the server's REQUIRE_VERIFIED_EMAIL makes step-up
     verify the address that matched."""
     servers = _auth_servers()
-    offenders = sorted(
+    offenders = [
         name
         for name, block in _step_up_blocks().items()
         if _verifies_no_email(block, servers[name])
-    )
+    ]
     if not offenders:
         return []
     return [
         Warning(
             "Step-up does not check that the address is verified, for: "
-            f"{', '.join(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
+            f"{_names(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
             "False, and the server does not require email_verified. An "
             "unverified address at the provider then passes step-up.",
             hint=(
@@ -376,151 +398,16 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
     ]
 
 
-def _default_cache_is(backend_class) -> bool:
-    caches = getattr(settings, "CACHES", {}) or {}
-    path = caches.get("default", {}).get("BACKEND", "")
-    try:
-        return issubclass(import_string(path), backend_class)
-    except (ImportError, TypeError):
-        return False
-
-
-def _satisfied_by_problem(value):
-    try:
-        parse_levels(value)
-    except ValueError as error:
-        return f"STEP_UP['SATISFIED_BY'] {error}"
-    return None
-
-
-def _bool_problem(block, key: str):
-    if key in block and not isinstance(block[key], bool):
-        return f"STEP_UP[{key!r}] must be True or False"
-    return None
-
-
-def _seconds_problems(block) -> list:
-    """Each time setting as the run time reads it. A bad value there falls
-    back to a safe default, so only this check reports it."""
-    limit = TIME_SETTING_LIMIT_SECONDS
-    problems = []
-    max_auth_age = seconds_setting(
-        block, "MAX_AUTH_AGE_SECONDS", DEFAULT_MAX_AUTH_AGE_SECONDS
-    )
-    if max_auth_age is None:
-        problems.append(
-            f"STEP_UP['MAX_AUTH_AGE_SECONDS'] must be whole seconds from 1 to {limit}"
-        )
-    if seconds_setting(block, "MAX_AGE", 0, minimum=0) is None:
-        problems.append(f"STEP_UP['MAX_AGE'] must be whole seconds from 0 to {limit}")
-    skew = seconds_setting(
-        block, "AUTH_TIME_SKEW_SECONDS", DEFAULT_AUTH_TIME_SKEW_SECONDS, minimum=0
-    )
-    # Compared only with a valid age limit, so one bad setting is one error.
-    if skew is None or (max_auth_age is not None and skew >= max_auth_age):
-        problems.append(
-            "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds from 0 to "
-            "less than MAX_AUTH_AGE_SECONDS"
-        )
-    state_ttl = state_ttl_problem(block)
-    if state_ttl:
-        problems.append(state_ttl)
-    return problems
-
-
-def _authorization_endpoint_problem(server):
-    """The popup would resolve a relative URL against the application."""
-    endpoint = server.get("AUTHORIZATION_ENDPOINT")
-    if is_http_url(endpoint):
-        return endpoint_query_problem(endpoint)
-    return (
-        "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
-        "valid host, no credentials and no space at either end"
-    )
-
-
-def _token_endpoint_problem(server):
-    """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is."""
-    if is_http_url(server.get("TOKEN_ENDPOINT")):
-        return None
-    return (
-        "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space at either end, because step-up uses "
-        "the code flow"
-    )
-
-
-def _jwks_endpoint_problem(server):
-    """The callback verifies the ID token with keys from this URL."""
-    if is_http_url(server.get("JWKS_ENDPOINT")):
-        return None
-    return (
-        "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space at either end, because step-up "
-        "verifies the ID token with its keys"
-    )
-
-
-def _cache_problems() -> list:
-    """With ``default_noreply``, pymemcache reports success for an ``add`` or a
-    ``delete`` without waiting for the server. Two requests could then both
-    spend one grant or redeem one state. The dummy cache stores nothing, so
-    every step-up fails after the user proves a factor."""
-    caches = getattr(settings, "CACHES", {}) or {}
-    options = caches.get("default", {}).get("OPTIONS") or {}
-    problems = []
-    if isinstance(options, Mapping) and options.get("default_noreply"):
-        problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
-    if _default_cache_is(DummyCache):
-        problems.append("CACHES['default'] must store entries, not be a DummyCache")
-    return problems
-
-
-def _step_up_problems(block, server) -> list:
-    if not isinstance(block, Mapping):
-        return ["STEP_UP must be a dict"]
-    problems = [
-        redirect_uri_problem(block, server),
-        _authorization_endpoint_problem(server),
-        _token_endpoint_problem(server),
-        _jwks_endpoint_problem(server),
-        pkce_length_problem(server),
-        text_problem(block, "CLAIM"),
-        text_problem(block, "SUBJECT_CLAIM", optional=True),
-        text_problem(block, "SUBJECT_FIELD", optional=True),
-        prompt_problem(block),
-        _satisfied_by_problem(block.get("SATISFIED_BY")),
-        *_seconds_problems(block),
-        _bool_problem(block, "REQUIRE_AUTH_TIME"),
-        _bool_problem(block, "REQUIRE_VERIFIED_EMAIL"),
-    ]
-    return [problem for problem in problems if problem]
-
-
 def check_step_up_configuration(app_configs=None, **kwargs):
     """Settings that would otherwise fail only after the user has proved a
-    factor at the provider."""
+    factor at the provider. :mod:`oidc.stepup_settings` holds the rules."""
+    blocks = _step_up_blocks()
+    if not blocks:
+        return []
     problems = [
-        f"{name}: {problem}"
-        for name, block in sorted(_step_up_blocks().items())
-        for problem in _step_up_problems(block, _auth_servers()[name])
+        f"{name}: {problem}" for name in blocks for problem in server_problems(name)
     ]
-    popup_origin = getattr(settings, "STEP_UP_POPUP_ORIGIN", None)
-    if _step_up_blocks() and popup_origin and origin_of(popup_origin) is None:
-        problems.append(
-            "STEP_UP_POPUP_ORIGIN must be an http or https origin, such as "
-            "https://app.example"
-        )
-    # None and "" select the default, as grant_ttl() reads them.
-    configured_ttl = getattr(settings, "STEP_UP_GRANT_TTL", None)
-    if configured_ttl not in (None, "") and (
-        parse_seconds(configured_ttl, MAX_GRANT_TTL) is None
-    ):
-        problems.append(
-            f"STEP_UP_GRANT_TTL must be whole seconds from 1 to {MAX_GRANT_TTL}"
-        )
-    if _step_up_blocks():
-        problems.extend(_cache_problems())
+    problems.extend(deployment_problems())
     return [
         Error(f"Step-up is misconfigured: {problem}.", id="oidc.E003")
         for problem in problems

@@ -1,5 +1,7 @@
 """Tests for module oidc.checks: step-up deployment warnings"""
 
+import re
+
 from django.test import TestCase, override_settings
 from django.utils.module_loading import import_string
 
@@ -7,10 +9,12 @@ from oidc.checks import (
     check_step_up_accepts_no_auth_time,
     check_step_up_demands_fresh_authentication,
     check_step_up_grants_use_a_shared_cache,
+    check_step_up_keys_are_known,
     check_step_up_popup_origin_is_set,
 )
+from oidc.stepup_rules import STEP_UP_KEYS
 from tests.check_fixtures import _LOCMEM, _with_step_up
-from tests.stepup_fixtures import KEYCLOAK, SERVERS
+from tests.stepup_fixtures import KEYCLOAK, README_PATH, SERVERS
 
 _SHARED = {
     "redis": {
@@ -211,3 +215,48 @@ class TestAuthTimeOptOutCheck(TestCase):
 
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertEqual(check_step_up_accepts_no_auth_time(), [])
+
+
+#: Each STEP_UP key with a value that step-up accepts.
+_EVERY_KEY = {
+    **KEYCLOAK["STEP_UP"],
+    "AUTH_TIME_SKEW_SECONDS": 0,
+    "PROMPT": "login",
+    "REQUIRE_VERIFIED_EMAIL": True,
+    "STATE_TTL_SECONDS": 300,
+    "SUBJECT_FIELD": "email",
+}
+
+
+class TestUnknownKeysCheck(TestCase):
+    """Tests for check check_step_up_keys_are_known"""
+
+    def test_every_key_that_step_up_reads_is_silent(self):
+        """The positive half of the test below."""
+        self.assertEqual(set(_EVERY_KEY), STEP_UP_KEYS)
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": _EVERY_KEY}}
+
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_keys_are_known(), [])
+
+    def test_a_key_that_step_up_does_not_read_is_reported(self):
+        """A misspelled key leaves its default in effect. The warning names
+        the server and each key, also a key that is not text."""
+        block = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIM": False, 1: "x"}
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            warnings = check_step_up_keys_are_known()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W010"])
+        self.assertIn("kc (1, 'REQUIRE_AUTH_TIM')", warnings[0].msg)
+
+    def test_the_readme_lists_each_key(self):
+        """The hint sends the reader to the README table of STEP_UP keys."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        start = readme.index("| Key | Meaning |")
+        table = readme[start : readme.index("\n\n", start)]
+
+        rows = re.findall(r"^\| (`[A-Z_]+`(?:, `[A-Z_]+`)*) \|", table, re.MULTILINE)
+        named = {key for row in rows for key in re.findall(r"`([A-Z_]+)`", row)}
+        self.assertEqual(named, STEP_UP_KEYS)

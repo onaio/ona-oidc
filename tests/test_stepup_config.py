@@ -25,6 +25,19 @@ class TestFindStepUpAuthServer(TestCase):
         """A server with an empty STEP_UP block is skipped."""
         self.assertEqual(find_step_up_auth_server(), "kc")
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"list": ["x"], "none": None, "kc": KEYCLOAK}
+    )
+    def test_a_server_that_is_not_a_dict_is_skipped(self):
+        """The callback calls this when the state names no server, so an
+        error here would answer with a server error after the factor."""
+        self.assertEqual(find_step_up_auth_server(), "kc")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=["kc"])
+    def test_servers_that_are_not_a_dict_give_none(self):
+        """As no step-up server does."""
+        self.assertIsNone(find_step_up_auth_server())
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"a": {"CLIENT_ID": "x"}})
     def test_it_reports_none_when_no_server_is_configured_for_step_up(self):
         """No STEP_UP block anywhere means no step-up server."""

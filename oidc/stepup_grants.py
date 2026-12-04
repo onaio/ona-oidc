@@ -21,8 +21,16 @@ from typing import Any, Optional
 
 from django.conf import settings
 from django.core.cache import cache
+from django.views.decorators.debug import sensitive_variables
 
-from oidc.utils import add_to_cache, has_passed, is_token, new_token, parse_seconds
+from oidc.utils import (
+    add_to_cache,
+    has_passed,
+    is_token,
+    new_token,
+    parse_seconds,
+    plain_text,
+)
 
 #: Long enough to fill in the next form, short enough that a grant left behind
 #: on a shared machine is worthless. Set ``STEP_UP_GRANT_TTL`` to change it,
@@ -57,7 +65,7 @@ def _scope_is_valid(subject: Any, audience: Any) -> bool:
     if isinstance(subject, bool) or not isinstance(subject, _SUBJECT_TYPES):
         return False
     return all(
-        value is not None and not isinstance(value, bool) and str(value).strip()
+        value is not None and not isinstance(value, bool) and plain_text(value).strip()
         for value in (subject, audience)
     )
 
@@ -68,10 +76,12 @@ def _grant_key(subject: Any, audience: str, grant: str) -> str:
     The parts are JSON-encoded before the hash, so no subject can move the
     boundary to the audience and resolve a grant under another scope.
     """
-    parts = json.dumps([str(subject), str(audience), grant])
+    parts = json.dumps([plain_text(subject), plain_text(audience), grant])
     return f"{_GRANT_PREFIX}{hashlib.sha256(parts.encode()).hexdigest()}"
 
 
+# Hides the grant from error reports, here and in the functions it calls.
+@sensitive_variables()
 def issue_grant(subject: Any, audience: str) -> str:
     """Mint a grant valid only for ``audience``, and only for ``subject``.
 
@@ -98,6 +108,7 @@ def issue_grant(subject: Any, audience: str) -> str:
     return grant
 
 
+@sensitive_variables()
 def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     """Redeem a grant, once.
 

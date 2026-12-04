@@ -29,6 +29,7 @@ class oidcConfig(AppConfig):
             check_step_up_email_is_verified,
             check_step_up_error_reports_hide_the_callback,
             check_step_up_grants_use_a_shared_cache,
+            check_step_up_keys_are_known,
             check_step_up_popup_origin_is_set,
             check_step_up_subject_field_exists,
             check_step_up_subject_is_not_a_username,
@@ -45,4 +46,5 @@ class oidcConfig(AppConfig):
         register(check_step_up_subject_is_not_a_username, Tags.security)
         register(check_step_up_error_reports_hide_the_callback, Tags.security)
         register(check_step_up_accepts_no_auth_time, Tags.security)
+        register(check_step_up_keys_are_known, Tags.security)
         check_login_binding_cache()

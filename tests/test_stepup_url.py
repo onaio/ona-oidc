@@ -1,6 +1,8 @@
 """Tests for module oidc.stepup: the step-up URL and request"""
 
+import enum
 import json
+import time
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -13,6 +15,7 @@ from oidc.stepup import (
     _step_up_state_key,
     build_step_up_url,
     step_up_state_auth_server,
+    verify_assurance,
 )
 from tests.error_reports import escaped_frames, reported_locals
 from tests.stepup_fixtures import (
@@ -395,6 +398,24 @@ class TestBuildStepUpUrl(TestCase):
 
         self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["2"])
 
+    def test_an_enum_level_is_asked_for_by_its_value(self):
+        """str() gives "Level.GOLD" for a member of an enum that mixes in
+        str. The provider must get "gold", which the member equals."""
+
+        class Level(str, enum.Enum):
+            GOLD = "gold"
+
+        block = {**KEYCLOAK["STEP_UP"], "SATISFIED_BY": [Level.GOLD]}
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            url, state = build_step_up_url("kc")
+            fresh = {"acr": "gold", "auth_time": int(time.time())}
+            claims, _, reason = _redeem_with(fresh, "kc", state)
+
+        self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["gold"])
+        self.assertIsNone(reason)
+        self.assertEqual(verify_assurance(claims, block), (True, ""))
+
     def test_a_set_of_levels_is_asked_for_in_one_order(self):
         """Set order changes from process to process. Ten levels, so a set
         that is not sorted almost never comes out in order by chance."""
@@ -451,8 +472,11 @@ class TestBuildStepUpUrl(TestCase):
 
                 self.assertEqual(parse_qs(urlparse(url).query)["max_age"], ["600"])
 
-    def test_a_max_age_that_is_not_valid_is_sent_as_zero(self):
-        """A bad value must not lose the forced prompt."""
+    def test_a_max_age_that_is_not_valid_is_refused(self):
+        """System checks may not have run. A bad value must not lose the
+        forced prompt, and the user must not prove a factor for a flow that
+        the settings break. A valid value is sent, as the test above
+        shows."""
         for max_age in (True, -1, "0 ", float("nan"), 10**5, "9" * 5000):
             servers = {
                 "kc": {
@@ -463,10 +487,12 @@ class TestBuildStepUpUrl(TestCase):
             with (
                 self.subTest(max_age=max_age),
                 override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
             ):
-                url, _ = build_step_up_url("kc")
+                with self.assertRaisesMessage(ValueError, "MAX_AGE"):
+                    build_step_up_url("kc")
 
-                self.assertEqual(parse_qs(urlparse(url).query)["max_age"], ["0"])
+                store.assert_not_called()
 
     def test_it_asks_for_the_servers_scope(self):
         """A bare ``openid`` drops the claim the subject check reads, and the
@@ -618,6 +644,13 @@ class TestBuildStepUpUrl(TestCase):
     def test_an_unreachable_cache_is_a_failed_write(self):
         """Callers handle CacheWriteFailed, so a lost connection must not
         reach them as another error."""
+        with self.assertRaises(CacheWriteFailed):
+            build_step_up_url("kc")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
+    def test_a_state_the_cache_acknowledged_and_did_not_keep_is_not_returned(self):
+        """The add reports success, so only a read of the state shows that
+        the callback would answer with state_unknown."""
         with self.assertRaises(CacheWriteFailed):
             build_step_up_url("kc")
 

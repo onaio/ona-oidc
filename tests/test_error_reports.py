@@ -368,3 +368,183 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertIn("verify_step_up_context", report)
         self.assertNotIn(self.code, report)
         self.assertNotIn(state, report)
+
+    def _get_with_cookies(self, filter_class, **extra):
+        """A callback request with the session cookie, the library's ``SSO``
+        cookie and its ``SSO`` header. Returns the request and the values."""
+        values = {
+            name: f"{name}-{uuid.uuid4().hex}" for name in ("session", "sso", "header")
+        }
+        request = RequestFactory().get(
+            self.uri,
+            HTTP_COOKIE=f"sessionid={values['session']}; SSO={values['sso']}",
+            HTTP_SSO=values["header"],
+            **extra,
+        )
+        request.exception_reporter_filter = filter_class()
+        return request, values
+
+    def test_a_report_hides_every_cookie_value_and_the_sso_header(self):
+        """Django's rule hides only the session cookie and names such as
+        ``csrftoken``. The ``SSO`` cookie and header carry a bearer JWT. The
+        cookie names stay in the text and the HTML report."""
+        request, values = self._get_with_cookies(SafeExceptionReporterFilter)
+        default = _rendered_report(request, ExceptionReporter)
+        self.assertIn(values["sso"], default)
+        self.assertIn(values["header"], default)
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+
+        report = html.unescape(_rendered_report(request, CallbackExceptionReporter))
+
+        for value in values.values():
+            self.assertNotIn(value, report)
+        substitute = SafeExceptionReporterFilter.cleansed_substitute
+        for name in ("sessionid", "SSO"):
+            self.assertIn(f"\n{name} = {substitute!r}", report)
+            self.assertIn(f"<td>{name}</td>", report)
+
+    def test_the_cookies_and_the_sso_header_in_a_frame_are_hidden(self):
+        """A local can hold ``request.COOKIES``, ``request.headers`` or
+        ``request.META``. The cookie names and other headers stay."""
+        trace = f"trace-{uuid.uuid4().hex}"
+        request, values = self._get_with_cookies(
+            CallbackExceptionReporterFilter, HTTP_X_TRACE_ID=trace
+        )
+        self.assertEqual(request.COOKIES["SSO"], values["sso"])
+        self.assertEqual(request.headers["Sso"], values["header"])
+        substitute = SafeExceptionReporterFilter.cleansed_substitute
+        for shape, local, shown in (
+            ("request.COOKIES", request.COOKIES, f"'sessionid': {substitute!r}"),
+            ("request.headers", request.headers, trace),
+            ("request.META", request.META, trace),
+        ):
+            with self.subTest(shape=shape):
+                report = html.unescape(
+                    _rendered_report(request, CallbackExceptionReporter, local)
+                )
+
+                for value in values.values():
+                    self.assertNotIn(value, report)
+                self.assertIn(shown, report)
+
+    def test_proxy_copies_of_the_request_uri_are_redacted(self):
+        """Proxies and servers copy the request line into other headers and
+        variables, and the browser sends the page URL as ``Referer``. Each is
+        redacted in the META table and in a local that holds the headers or
+        META. Other values stay."""
+        trace = f"trace-{uuid.uuid4().hex}"
+        request = RequestFactory().get(
+            self.uri,
+            HTTP_X_ORIGINAL_URI=self.uri,
+            HTTP_REFERER=f"https://app.example{self.uri}",
+            REDIRECT_QUERY_STRING=urlsplit(self.uri).query,
+            HTTP_X_TRACE_ID=trace,
+        )
+        self.assertIn(self.code, request.headers["Referer"])
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        for shape, local in (
+            ("the request", None),
+            ("request.headers", request.headers),
+            ("request.META", request.META),
+        ):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn(trace, report)
+                self.assertIn("app.example/stepup/callback?code=", report)
+
+    def test_a_container_below_the_depth_limit_is_not_shown(self):
+        """The filter reads three levels of containers. A deeper container
+        shows only its type, so a secret below the limit does not show. The
+        levels above it stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
+        nested = {"a": {"lang": lang, "b": {"c": {"code": self.code}}}}
+        request = self._get_callback(CallbackExceptionReporterFilter)
+
+        report = html.unescape(
+            _rendered_report(request, CallbackExceptionReporter, nested)
+        )
+
+        self.assertNotIn(self.code, report)
+        self.assertIn("'c': '<dict: not shown>'", report)
+        self.assertIn(lang, report)
+
+    def test_other_shapes_that_hold_the_query_are_redacted(self):
+        """A set, a dict view, a ``urlsplit`` result, and a URL or a query in
+        text. Other parameters stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
+        query = f"code={self.code}&state={self.state}&lang={lang}"
+        request = RequestFactory().get(f"/stepup/callback?{query}")
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        for shape, local in (
+            ("set", {("code", self.code), ("state", self.state), ("lang", lang)}),
+            ("frozenset", frozenset(parse_qsl(query))),
+            ("dict view", request.META.items()),
+            ("urlsplit", urlsplit(f"https://app.example/cb?{query}")),
+            ("URL text", f"https://app.example/cb?{query}"),
+            ("query text", query),
+        ):
+            with self.subTest(shape=shape):
+                self.assertIn(self.code, repr(local))
+
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn(lang, report)
+
+    def test_a_header_name_with_a_digit_in_a_part_is_a_header_name(self):
+        """``request.headers`` gives ``HTTP_X_2FA_TOKEN`` as ``X-2Fa-Token``,
+        with a capital letter after the digit. Other headers stay."""
+        token = f"token-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        headers = (
+            RequestFactory()
+            .get("/gated", HTTP_X_2FA_TOKEN=token, HTTP_X_TRACE_ID=trace)
+            .headers
+        )
+        self.assertEqual(headers["X-2Fa-Token"], token)
+        self.assertIn("X-2Fa-Token", dict(headers))
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for shape, local in (("request.headers", headers), ("dict", dict(headers))):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(token, report)
+                self.assertIn(trace, report)
+
+    def test_oauth_secrets_and_settings_names_in_a_frame_are_hidden(self):
+        """Such as a token response, a PKCE stash or a server's settings. An
+        upper-case key gets Django's rule for settings. Other keys stay."""
+        hidden = {
+            name: f"{name}-{uuid.uuid4().hex}"
+            for name in (
+                "refresh_token",
+                "code_verifier",
+                "nonce",
+                "grant",
+                "client_secret",
+                "session_state",
+                "CLIENT_SECRET",
+                "JWT_SECRET_KEY",
+            )
+        }
+        shown = {
+            name: f"{name}-{uuid.uuid4().hex}"
+            for name in ("scope", "auth_server", "CLIENT_ID")
+        }
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for shape, local in (
+            ("dict", hidden | shown),
+            ("pairs", list((hidden | shown).items())),
+            ("server settings", {"kc": hidden | shown}),
+        ):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                for value in hidden.values():
+                    self.assertNotIn(value, report)
+                for value in shown.values():
+                    self.assertIn(value, report)

@@ -3,10 +3,13 @@ builder."""
 
 import ipaddress
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
+from django.core.exceptions import ImproperlyConfigured
+
 from oidc.client import RESERVED_AUTHORIZE_PARAMS
+from oidc.utils import parse_seconds, plain_text
 
 #: The parameters that step-up sends, and those that make the provider ignore
 #: them. ``claims`` is not one, because step-up merges it.
@@ -17,11 +20,58 @@ STEP_UP_REQUEST_PARAMETERS = RESERVED_AUTHORIZE_PARAMS | {
     "id_token_hint",
 }
 
+#: The keys that a ``STEP_UP`` block can set.
+STEP_UP_KEYS = frozenset(
+    {
+        "AUTH_TIME_SKEW_SECONDS",
+        "CLAIM",
+        "MAX_AGE",
+        "MAX_AUTH_AGE_SECONDS",
+        "PROMPT",
+        "REDIRECT_URI",
+        "REQUIRE_AUTH_TIME",
+        "REQUIRE_VERIFIED_EMAIL",
+        "SATISFIED_BY",
+        "STATE_TTL_SECONDS",
+        "SUBJECT_CLAIM",
+        "SUBJECT_FIELD",
+    }
+)
+
+#: What ``OpenIDClient`` raises for a login setting that it cannot read.
+CLIENT_SETTING_ERRORS = (
+    AttributeError,
+    ImproperlyConfigured,
+    KeyError,
+    OverflowError,
+    TypeError,
+    ValueError,
+)
+
+#: How long a step-up may stay in flight unless
+#: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state
+#: is a live authorisation waiting to be redeemed.
+STEP_UP_STATE_TTL = 5 * 60
+
+#: How far ``auth_time`` may fall before the start of the flow. Set
+#: ``STEP_UP["AUTH_TIME_SKEW_SECONDS"]`` only when the provider clock runs
+#: behind this server. Each second lets a provider that ignores ``max_age=0``
+#: reuse a session that is that much older.
+DEFAULT_AUTH_TIME_SKEW_SECONDS = 0
+
+DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
+
+#: The most any step-up time setting may be. An older authentication is not a
+#: fresh factor.
+TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
+
 
 def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
-    """Claim names are compared exactly, so padding makes them never match."""
+    """Claim names are compared exactly, so padding makes them never match.
+    For an ``optional`` setting, None and ``""`` mean unset, as they do at
+    run time."""
     value = block.get(key)
-    if optional and value is None:
+    if optional and (value is None or value == ""):
         return None
     if value is not None and not isinstance(value, str):
         return f"STEP_UP[{key!r}] must be a string"
@@ -30,6 +80,27 @@ def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
     if not value.strip() or value != value.strip():
         return f"STEP_UP[{key!r}] must be text with no space at either end"
     return None
+
+
+def is_trimmed_text(value: Any) -> bool:
+    """Whether ``value`` is text that is not blank, with no space at either
+    end."""
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
+def issuer_problem(server) -> Optional[str]:
+    """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
+    another tenant of a multi-tenant provider could then hold the user's
+    address and pass step-up with their own factor. A list holds the
+    issuer of each tenant that the app accepts."""
+    issuer = server.get("ISSUER")
+    issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
+    if issuers and all(is_trimmed_text(value) for value in issuers):
+        return None
+    return (
+        "ISSUER must be the issuer of the provider, or a list of them, as text "
+        "with no space at either end, because step-up checks the iss claim"
+    )
 
 
 def prompt_problem(block) -> Optional[str]:
@@ -94,10 +165,19 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
+def has_space_or_control(value: str) -> bool:
+    """Whether ``value`` holds a space or an ASCII control character.
+    ``urlsplit`` drops a tab or a line break anywhere, and a control
+    character at the start, so the parts that it gives can pass where the
+    text does not. The provider gets the text."""
+    return any(char.isspace() or char < " " or char == "\x7f" for char in value)
+
+
 def is_http_url(value: Any) -> bool:
-    """Whether ``value`` is an absolute http or https URL with no space at
-    either end, no credentials and no host that is clearly invalid."""
-    if not isinstance(value, str) or value != value.strip():
+    """Whether ``value`` is an absolute http or https URL with no space or
+    control character, no credentials and no host that is clearly
+    invalid."""
+    if not isinstance(value, str) or has_space_or_control(value):
         return False
     try:
         parts = urlsplit(value)
@@ -109,3 +189,85 @@ def is_http_url(value: Any) -> bool:
     if "@" in parts.netloc or port == 0:
         return False
     return host_is_usable(parts.hostname, "[" in parts.netloc)
+
+
+def seconds_setting(
+    config: dict, key: str, default: int, minimum: int = 1
+) -> Optional[int]:
+    """``config[key]`` as whole seconds up to a day, ``default`` when it is
+    unset, None or ``""``, or None when it is not valid.
+
+    The ``oidc.E003`` system check and ``build_step_up_url`` refuse None.
+    The callback reads the settings again, so it uses a safe default for
+    None.
+    """
+    value = config.get(key)
+    if value is None or value == "":
+        return default
+    return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
+
+
+def state_ttl_problem(config: dict) -> Optional[str]:
+    """The problem with ``STATE_TTL_SECONDS``, or None."""
+    if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
+        limit = TIME_SETTING_LIMIT_SECONDS
+        return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
+    return None
+
+
+def as_level(value: Any) -> Optional[str]:
+    """A claim or configured value as comparable text, or None.
+
+    Text, because a level configured as ``2`` is sent in ``acr_values`` as
+    "2" and comes back as the string "2". Never a bool, because Python treats
+    True as 1 and it would satisfy a level by accident. Never blank or with
+    whitespace, because ``acr_values`` separates levels with spaces.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = plain_text(value)
+    if not text or any(char.isspace() for char in text):
+        return None
+    return text
+
+
+#: The shapes ``SATISFIED_BY`` may take. Each is read more than once in a
+#: flow, so a one-shot iterator is refused. A string is refused too, because
+#: it is iterated character by character, and ``"10"`` would accept ``"1"``.
+LEVEL_COLLECTIONS = (list, tuple, set, frozenset)
+
+
+def parse_levels(value: Any) -> Tuple[str, ...]:
+    """``SATISFIED_BY`` as the level texts to request and to accept.
+
+    A set is sorted, so that every process sends ``acr_values`` in the same
+    order.
+
+    :raises ValueError: with the problem, when ``value`` is not a collection
+        of levels or one of its entries is not a level.
+    """
+    if not isinstance(value, LEVEL_COLLECTIONS):
+        raise ValueError("must be a list, tuple or set")
+    parsed = [as_level(item) for item in value]
+    levels = [level for level in parsed if level is not None]
+    if not parsed:
+        raise ValueError("must list at least one level")
+    if len(levels) != len(parsed):
+        raise ValueError("must hold only ints, or non-blank text with no spaces")
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(levels))
+    return tuple(levels)
+
+
+def origin_of(value: Any) -> Optional[str]:
+    """The ``scheme://host[:port]`` of a URL that :func:`is_http_url`
+    accepts, or None.
+
+    A path is dropped, as browsers drop it from a ``postMessage`` target.
+    """
+    if not is_http_url(value):
+        return None
+    parts = urlsplit(value)
+    host = f"[{parts.hostname}]" if "[" in parts.netloc else parts.hostname
+    port = parts.port
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")

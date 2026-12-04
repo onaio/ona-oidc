@@ -1,5 +1,6 @@
 """Tests for module oidc.stepup_grants"""
 
+import enum
 import time
 import uuid
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from django.test.utils import override_settings
 from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
 from oidc.utils import CacheWriteFailed
 from tests.caches import needs_test_redis, use_test_redis
+from tests.error_reports import escaped_frames, reported_locals
 
 
 class TestGrants(TestCase):
@@ -26,7 +28,7 @@ class TestGrants(TestCase):
             with (
                 self.subTest(configured=configured),
                 override_settings(**overrides),
-                patch("oidc.stepup_grants.cache.add", return_value=True) as cache_add,
+                patch("oidc.stepup_grants.cache.add", wraps=cache.add) as cache_add,
             ):
                 issue_grant(1, "reveal-key")
 
@@ -77,6 +79,18 @@ class TestGrants(TestCase):
                 grant = issue_grant(subject, "reveal-key")
                 self.assertTrue(spend_grant(subject, "reveal-key", grant))
 
+    def test_an_enum_scope_is_its_value(self):
+        """str() gives "Action.REVEAL" for a member of an enum that mixes
+        in str, though the member equals "reveal". A grant for the member
+        spends as "reveal", and not as another action."""
+
+        class Action(str, enum.Enum):
+            REVEAL = "reveal"
+
+        grant = issue_grant(1, Action.REVEAL)
+        self.assertFalse(spend_grant(1, "disable", grant))
+        self.assertTrue(spend_grant(1, "reveal", grant))
+
     def test_an_unreachable_cache_spends_nothing(self):
         """The gated action refuses, rather than failing with a 500."""
         grant = issue_grant(1, "reveal-key")
@@ -123,6 +137,13 @@ class TestGrants(TestCase):
     def test_an_unreachable_cache_is_a_failed_write(self):
         """Callers handle CacheWriteFailed. Any other error is a 500 after the
         user proved a factor."""
+        with self.assertRaises(CacheWriteFailed):
+            issue_grant(1, "reveal-key")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
+    def test_a_grant_the_cache_acknowledged_and_did_not_keep_is_not_returned(self):
+        """The add reports success, so only a read of the grant shows that
+        it would fail on its first use."""
         with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
 
@@ -253,6 +274,34 @@ class TestGrants(TestCase):
     def test_grants_are_not_guessable(self):
         """Short grants would be brute-forceable within the TTL."""
         self.assertGreaterEqual(len(issue_grant(1, "reveal-key")), 32)
+
+    def _assert_reports_hide(self, frames, grant):
+        """``grant`` is a local of the first frame, and no frame's report
+        shows it."""
+        self.assertEqual(frames[0].f_locals["grant"], grant)
+        self.assertIn("grant", reported_locals(frames[0]))
+        for frame in frames:
+            self.assertNotIn(grant, str(reported_locals(frame)))
+
+    def test_an_error_report_from_issue_grant_hides_the_grant(self):
+        """The cache refuses the grant after it is minted."""
+        with patch("oidc.stepup_grants.cache.add", return_value=False):
+            frames = escaped_frames(
+                lambda: issue_grant(1, "reveal-key"), CacheWriteFailed, "issue_grant"
+            )
+
+        self.assertGreaterEqual(len(frames[0].f_locals["grant"]), 32)
+        self._assert_reports_hide(frames, frames[0].f_locals["grant"])
+
+    def test_an_error_report_from_spend_grant_hides_the_grant(self):
+        """An error that escapes it, here from the expiry check."""
+        grant = issue_grant(1, "reveal-key")
+        with patch("oidc.stepup_grants.has_passed", side_effect=RuntimeError):
+            frames = escaped_frames(
+                lambda: spend_grant(1, "reveal-key", grant), RuntimeError, "spend_grant"
+            )
+
+        self._assert_reports_hide(frames, grant)
 
 
 @needs_test_redis
