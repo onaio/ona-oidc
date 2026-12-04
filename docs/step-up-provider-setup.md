@@ -254,18 +254,29 @@ the flow name. Copy the name from a decoded token, because the case must be
 the same.
 
 B2C has no documented `max_age`. Set `PROMPT: "login"` to make the user sign in
-again. This skips single sign-on. A user flow possibly cannot ask for MFA
-without the sign-in, but a custom policy can possibly do it. Check this in the
-B2C documentation for your tenant.
+again. The browser can remove `prompt=login` from the request. Also, a recent
+`auth_time` from B2C does not prove a new sign-in. B2C sets `auth_time` to its
+latest authentication attempt, also for a single sign-on (SSO) session. Thus
+a token with the flow name and a recent `auth_time` can come from SSO with no
+MFA. Turn off SSO for the step-up flow, also when the token has `auth_time`:
+
+- For a user flow, go to **Azure AD B2C** > **User flows**. Open the step-up
+  flow, then select **Properties**. Set **Single sign-on configuration** to
+  **Suppressed**, then select **Save**. B2C then runs the full user flow each
+  time.
+- For a custom policy, set `<SingleSignOn Scope="Suppressed" />` in the
+  `UserJourneyBehaviors` element of the relying party. Or make the MFA
+  technical profile use the `SM-Noop` session technical profile, which has
+  the `NoopSSOSessionProvider` handler. B2C then runs the MFA step even when
+  an SSO session exists.
+
+Then complete a step-up. Complete a second step-up in the same browser. B2C
+must ask for MFA both times. If it does not, do not use the flow for step-up.
 
 Make sure the flow puts `auth_time` in the token. If it does not, set
 `REQUIRE_AUTH_TIME: False`. Step-up then does not check the age of the sign-in.
-The browser can remove `prompt=login` from the request. If the B2C session
-already ran the step-up flow, B2C can then sign the user in with no prompt.
-The token has the flow name, and step-up accepts it. Thus with this opt-out,
-only B2C can make the sign-in fresh. Set the session behaviour of the step-up
-user flow or custom policy so that B2C asks for the sign-in and the factor
-each time. For the settings that do this, check the B2C documentation.
+Only the SSO setting above then makes the sign-in fresh. Do the second
+step-up test before you set this opt-out.
 
 B2C sends the address only in the `emails` list. The default email check
 refuses this token with `email_unverified`. Set
