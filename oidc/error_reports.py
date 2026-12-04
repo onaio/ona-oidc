@@ -115,10 +115,19 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
 
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``
-        or a ``parse_qs`` result."""
-        if key in CALLBACK_PARAMETERS:
+        or a ``parse_qs`` result, or ``request.META``."""
+        if key in CALLBACK_PARAMETERS or self._is_hidden_name(key):
             return _SUBSTITUTE
         return self._cleanse(request, _redact_meta_value(key, item), depth)
+
+    def _is_hidden_name(self, key) -> bool:
+        """Django's rule for the settings and the META table. It hides
+        ``HTTP_X_STEP_UP_TOKEN``. ``cleanse_setting`` also applies it, but
+        it makes a plain dict of a ``QueryDict``."""
+        try:
+            return bool(self.hidden_settings.search(key))
+        except TypeError:
+            return False
 
 
 class CallbackExceptionReporter(ExceptionReporter):
