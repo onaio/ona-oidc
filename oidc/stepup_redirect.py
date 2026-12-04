@@ -31,6 +31,9 @@ def _routes_to_login_callback(path: str) -> bool:
     as ``callback/step-up`` or ``callbackfoo``. A query does not change the
     route.
     """
+    if not getattr(settings, "ROOT_URLCONF", None):
+        # A project with no URLconf serves no login callback.
+        return False
     path = unquote(path) or "/"
     # Only FORCE_SCRIPT_NAME is known when a management command runs. A
     # prefix that the server sends as SCRIPT_NAME is not seen here.
