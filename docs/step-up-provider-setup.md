@@ -73,13 +73,17 @@ Most wrong configurations block the user. Two opt-outs remove a condition:
   claim. `CHECK_EMAIL_VERIFIED` alone passes a token with no
   `email_verified` claim. The `oidc.W006` system check warns unless the
   server sets `REQUIRE_VERIFIED_EMAIL`.
-- `REQUIRE_AUTH_TIME: False` accepts a token with no `auth_time`. For that
-  token, step-up cannot tell when the user signed in. The browser can change
-  `max_age` and `prompt` in the request. Thus freshness depends only on the
-  policy of the provider. That policy must force a new sign-in with the
-  factor at each step-up. If the provider uses the earlier session and does
-  not ask for a factor, the user passes with no new factor. The `oidc.W009`
-  system check warns about this opt-out.
+- `REQUIRE_AUTH_TIME: False` accepts a token with a missing or null
+  `auth_time`. For a numeric `auth_time`, it also removes the maximum-age
+  check and the check for a time in the future. Step-up still refuses an
+  `auth_time` that is not a finite number. It also refuses an `auth_time`
+  before the start of the request, minus `AUTH_TIME_SKEW_SECONDS`. For a
+  token with no `auth_time`, step-up cannot tell when the user signed in. The
+  browser can change `max_age` and `prompt` in the request. Thus freshness
+  depends only on the policy of the provider. That policy must force a new
+  sign-in with the factor at each step-up. If the provider uses the earlier
+  session and does not ask for a factor, the user passes with no new factor.
+  The `oidc.W009` system check warns about this opt-out.
 
 ## Provider tasks
 
