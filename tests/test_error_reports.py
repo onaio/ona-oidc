@@ -203,10 +203,57 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(grant, report)
         self.assertIn(trace, report)
 
+    def test_a_hidden_meta_name_in_pairs_in_a_frame_is_redacted(self):
+        """Such as ``list(request.META.items())``. A pair holds what a dict
+        entry holds, so it gets the same rule. Other headers stay."""
+        grant = f"grant-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        pairs = [("HTTP_X_STEP_UP_TOKEN", grant), ("HTTP_X_TRACE_ID", trace)]
+        request = self._get_callback(CallbackExceptionReporterFilter)
+
+        report = _rendered_report(request, CallbackExceptionReporter, pairs)
+
+        self.assertNotIn(grant, report)
+        self.assertIn(trace, report)
+
+    def test_a_hidden_header_name_in_a_frame_is_redacted(self):
+        """``request.headers`` names a header as ``X-Step-Up-Token``, not as
+        ``HTTP_X_STEP_UP_TOKEN``. The README tells readers to read the grant
+        from it. The rule is the one for the META name, so ``Cookie`` is
+        hidden as ``HTTP_COOKIE`` is. Other headers stay."""
+        grant = f"grant-{uuid.uuid4().hex}"
+        session = f"session-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        headers = dict(
+            RequestFactory()
+            .get(
+                "/gated",
+                HTTP_X_STEP_UP_TOKEN=grant,
+                HTTP_COOKIE=f"sessionid={session}",
+                HTTP_X_TRACE_ID=trace,
+            )
+            .headers
+        )
+        self.assertEqual(headers["X-Step-Up-Token"], grant)
+        self.assertIn(session, headers["Cookie"])
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for shape, local in (
+            ("headers", headers),
+            ("literal", {"X-Step-Up-Token": grant, "X-Trace-Id": trace}),
+            ("pairs", list(headers.items())),
+        ):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(grant, report)
+                self.assertNotIn(session, report)
+                self.assertIn(trace, report)
+
     def test_a_hidden_name_outside_the_request_headers_shows_its_value(self):
-        """Only a key that starts with HTTP_ gets Django's rule. These keys
-        match it, so a rule for every key hides their values on every
-        page."""
+        """Only a META header name, such as ``HTTP_X_STEP_UP_TOKEN``, or a
+        ``request.headers`` name, such as ``X-Step-Up-Token``, gets Django's
+        rule. These keys match it, so a rule for every key hides their values
+        on every page."""
         hidden_names = SafeExceptionReporterFilter.hidden_settings
         values = {
             name: f"{name}-{uuid.uuid4().hex}"

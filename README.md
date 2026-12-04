@@ -706,10 +706,13 @@ The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they also hide the value of each of these keys in a
-dict or in a `(name, value)` pair. They hide the value of a key that starts
-with `HTTP_` there too, if Django hides that name in its `META` table, for
-example `HTTP_AUTHORIZATION` or `HTTP_X_STEP_UP_TOKEN`. Other keys, such as
-`auth_server`, show their values.
+dict or in a `(name, value)` pair. They also hide the value of a request
+header there, if Django hides its `META` name. The key can be the `META`
+name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
+as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
+has this case: each part starts with a capital letter and parts are joined
+with `-`. Other keys, such as `auth_server` or `x-step-up-token`, show their
+values.
 
 The `oidc.W008` system check warns when step-up is configured and a
 setting does not name one of these classes or a subclass of it. A
