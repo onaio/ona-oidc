@@ -1371,15 +1371,22 @@ class TestVerifySubject(TestCase):
                     (False, "subject_unverifiable"),
                 )
 
-    def test_a_padded_email_address_matches(self):
-        """Login trims addresses, so a padded one is the same user."""
+    def test_a_padded_email_address_does_not_match(self):
+        """Login looks up the address as the token gives it, without regard
+        to case. It does not trim the address, so a padded address does not
+        resolve to the user."""
+        self.assertEqual(
+            verify_subject({"email": "Ana@Example.org"}, "ana@example.org", {}),
+            (True, ""),
+        )
         for claim, expected in (
             ("  Ana@Example.org ", "ana@example.org"),
             ("ana@example.org", " ana@example.org "),
         ):
             with self.subTest(claim=claim, expected=expected):
                 self.assertEqual(
-                    verify_subject({"email": claim}, expected, {}), (True, "")
+                    verify_subject({"email": claim}, expected, {}),
+                    (False, "subject_mismatch"),
                 )
 
     def test_a_boolean_never_matches(self):
@@ -1963,6 +1970,22 @@ class TestVerifyEmailVerified(TestCase):
 
         self.assertEqual(
             verify_email_verified("kc", claims, self.ADDRESS, {}),
+            (False, "email_unverified"),
+        )
+
+    def test_a_flag_for_a_padded_email_claim_is_refused(self):
+        """Login does not trim the address, so a padded ``email`` claim is
+        another address. Its flag does not vouch for the user's address."""
+        claims = {
+            "email": " Ana@Example.org ",
+            "emails": [self.ADDRESS],
+            "email_verified": True,
+        }
+        config = {"SUBJECT_CLAIM": "emails"}
+
+        self.assertEqual(verify_subject(claims, self.ADDRESS, config), (True, ""))
+        self.assertEqual(
+            verify_email_verified("kc", claims, self.ADDRESS, config),
             (False, "email_unverified"),
         )
 

@@ -726,15 +726,17 @@ def _as_uuid(value: Any) -> Optional[uuid.UUID]:
 def _comparable(value: Any, is_email: bool) -> Optional[str]:
     """``value`` as text to compare, or None when it cannot name a user.
 
-    Only email addresses are trimmed and lowercased. Other identifiers, such
-    as ``sub``, can be case-sensitive, so they must match exactly.
+    Only email addresses are lowercased, because login looks them up without
+    regard to case. Login does not trim an address, so this does not trim
+    it. Other identifiers, such as ``sub``, can be case-sensitive, so they
+    must match exactly.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
     text = str(value)
     if not text.strip():
         return None
-    return text.strip().lower() if is_email else text
+    return text.lower() if is_email else text
 
 
 def verify_email_verified(
