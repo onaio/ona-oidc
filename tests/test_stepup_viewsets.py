@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.middleware.cache import CacheMiddleware
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
 from django.views.debug import SafeExceptionReporterFilter
@@ -17,6 +18,14 @@ from oidc.utils import CacheWriteFailed, new_token
 from tests.error_reports import escaped_frames, reported_locals
 from tests.readme_views import StepUpCallback, start_step_up
 from tests.test_stepup import BY_USERNAME, KEYCLOAK, SERVERS, flow_nonce
+
+#: What django.utils.cache.add_never_cache_headers sends.
+NEVER_CACHE = {"no-cache", "no-store", "must-revalidate", "private", "max-age=0"}
+
+
+def cache_directives(response):
+    return {part.strip() for part in response["Cache-Control"].split(",")}
+
 
 BY_EMAILS = {
     **KEYCLOAK,
@@ -383,7 +392,28 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('nonce="n-2"', response.content.decode())
         self.assertEqual(response["Cross-Origin-Opener-Policy"], "unsafe-none")
-        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertLessEqual(NEVER_CACHE, cache_directives(response))
+
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_a_cache_middleware_does_not_store_the_popup(self):
+        """A stored page would hand the grant to a replay of the callback URL,
+        and no state check would run."""
+        view = self._view()
+        served = []
+
+        def popup(request):
+            served.append(request)
+            return view.step_up_popup_response("g-1", request=request)
+
+        middleware = CacheMiddleware(popup)
+        for _ in range(2):
+            request = RequestFactory().get(
+                "/stepup/callback", {"code": "code", "state": "state"}
+            )
+            response = middleware(request)
+
+            self.assertIn('"grant": "g-1"', response.content.decode())
+        self.assertEqual(len(served), 2)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": KEYCLOAK, "kc2": KEYCLOAK})
     def test_an_unnamed_server_is_read_from_the_state(self):
@@ -438,7 +468,7 @@ class TestStepUpCallbackMixin(TestCase):
 
         self.assertEqual(response.status_code, 500)
         self.assertNotIn("g-1", response.content.decode())
-        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertLessEqual(NEVER_CACHE, cache_directives(response))
 
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_view_attribute_is_used_before_the_setting(self):
@@ -512,7 +542,7 @@ class TestStepUpCallbackMixin(TestCase):
                 )
 
                 self.assertEqual(response.status_code, 500)
-                self.assertEqual(response["Cache-Control"], "no-store")
+                self.assertLessEqual(NEVER_CACHE, cache_directives(response))
                 self.assertIn("STEP_UP_POPUP_ORIGIN is not", logs.output[0])
                 read.assert_not_called()
                 exchange.assert_not_called()

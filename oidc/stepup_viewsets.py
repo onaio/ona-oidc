@@ -11,6 +11,7 @@ from typing import Any, Optional, Tuple
 
 from django.conf import settings
 from django.http import HttpResponse
+from django.utils.cache import add_never_cache_headers
 from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import (
@@ -181,6 +182,10 @@ class StepUpCallbackMixin:
         ``unsafe-none``. With Django's default ``same-origin`` on that page,
         the popup can lose its opener when it goes to the provider, and the
         result does not arrive.
+
+        Sent with :func:`django.utils.cache.add_never_cache_headers`. Django's
+        cache middleware stores a page marked only ``no-store``, and a replay
+        of the callback URL would then get the result again.
         """
         origin, source = self._popup_origin()
         request = request or getattr(self, "request", None)
@@ -194,7 +199,7 @@ class StepUpCallbackMixin:
             return self._popup_origin_unusable(source)
         response = HttpResponse(html, content_type="text/html")
         response["Cross-Origin-Opener-Policy"] = "unsafe-none"
-        response["Cache-Control"] = "no-store"
+        add_never_cache_headers(response)
         return response
 
     @staticmethod
@@ -210,5 +215,5 @@ class StepUpCallbackMixin:
             content_type="text/html",
             status=500,
         )
-        response["Cache-Control"] = "no-store"
+        add_never_cache_headers(response)
         return response
