@@ -314,7 +314,9 @@ from 1 to 86400 seconds. The default is 300. A time setting may be an int
 or text of digits, such as `"300"`. `None` or `""` means the default.
 The `oidc.E003` system check refuses a bad value in any of these settings.
 The cache must be shared by every process, and it must confirm each write
-and delete.
+and delete. Step-up reads each new state and grant back after the write.
+If the cache does not keep it, `build_step_up_url` and `issue_grant` raise
+`CacheWriteFailed`.
 
 `build_step_up_url` refuses each setting that `oidc.E003` refuses, with
 `ValueError`, before it stores a state. A server such as gunicorn does not

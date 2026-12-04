@@ -26,7 +26,7 @@ class TestGrants(TestCase):
             with (
                 self.subTest(configured=configured),
                 override_settings(**overrides),
-                patch("oidc.stepup_grants.cache.add", return_value=True) as cache_add,
+                patch("oidc.stepup_grants.cache.add", wraps=cache.add) as cache_add,
             ):
                 issue_grant(1, "reveal-key")
 
@@ -123,6 +123,13 @@ class TestGrants(TestCase):
     def test_an_unreachable_cache_is_a_failed_write(self):
         """Callers handle CacheWriteFailed. Any other error is a 500 after the
         user proved a factor."""
+        with self.assertRaises(CacheWriteFailed):
+            issue_grant(1, "reveal-key")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
+    def test_a_grant_the_cache_acknowledged_and_did_not_keep_is_not_returned(self):
+        """The add reports success, so only a read of the grant shows that
+        it would fail on its first use."""
         with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
 

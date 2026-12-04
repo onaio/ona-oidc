@@ -3,6 +3,7 @@
 import math
 import time
 import traceback
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -351,6 +352,27 @@ class TestAddToCache(TestCase):
         """Redis and Memcached report a refused write as False."""
         with self.assertRaises(CacheWriteFailed):
             add_to_cache("new-key", "value", 60, "step-up grant")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
+    def test_a_write_the_cache_does_not_keep_is_a_failed_write(self):
+        """The entry is read back. A cache with ``default_noreply``, or one
+        that drops the entry at once, reports success for it."""
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+    def test_a_read_back_that_fails_is_a_failed_write(self):
+        """The add succeeds and the read raises, as for a lost connection.
+        The log gives only the error type, because the message can contain
+        the key."""
+        with (
+            patch("oidc.utils.cache.get", side_effect=ConnectionError("secret-key")),
+            self.assertLogs("oidc.utils", "ERROR") as logs,
+            self.assertRaises(CacheWriteFailed),
+        ):
+            add_to_cache("secret-key", "value", 60, "step-up grant")
+
+        self.assertEqual(cache.get("secret-key"), "value")
+        self.assertNotIn("secret-key", "".join(logs.output))
 
     @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
     def test_a_backend_error_is_logged_without_its_message(self):

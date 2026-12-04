@@ -88,6 +88,16 @@ class RefusedWriteCache(LocMemCache):
         return None
 
 
+class ForgetfulCache(LocMemCache):
+    """
+    Reports success for ``add`` and stores nothing, as a cache with
+    ``default_noreply`` or one that evicts the entry at once does.
+    """
+
+    def add(self, *args, **kwargs):
+        return True
+
+
 class UnreachableCache(LocMemCache):
     """
     Raises on ``add``, as Redis and Memcached backends do when the
