@@ -138,13 +138,15 @@ class TestGrants(TestCase):
 
     def test_an_expired_grant_never_spends(self):
         """Database, file and local-memory caches delete an expired key and
-        report success, so the delete alone would spend it."""
+        report success, so the delete alone would spend it. The stored
+        deadline has passed while the cache still holds the record."""
         grant = issue_grant(1, "reveal-key")
-        with (
-            patch("oidc.stepup_grants.cache.get", return_value=None),
-            patch("oidc.stepup_grants.cache.delete", return_value=True),
-        ):
-            self.assertFalse(spend_grant(1, "reveal-key", grant))
+        key = _grant_key(1, "reveal-key", grant)
+        cache.set(key, {"expires_at": time.time() - 1}, 300)
+        self.assertIsNotNone(cache.get(key))
+
+        self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertIsNone(cache.get(key))
 
     def test_a_grant_that_expires_after_the_read_never_spends(self):
         """The same backends acknowledge the delete of an entry that expired
