@@ -1344,19 +1344,32 @@ class TestVerifySubject(TestCase):
                     verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
                 )
 
-    def test_a_uuid_field_matches_its_text_form(self):
-        """A UUIDField user attribute is a UUID object. Only its text form
-        is compared, so the case of the claim still counts."""
+    def test_a_uuid_field_matches_the_uuid_in_the_claim(self):
+        """A UUIDField user attribute is a UUID object. The text form of a
+        UUID ignores case, so a provider that sends upper case still
+        matches."""
         user_id = uuid.UUID("0f8fad5b-d9cb-469f-a165-70867728950e")
         config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "id"}
-
+        for sub in (str(user_id), str(user_id).upper()):
+            with self.subTest(sub=sub):
+                self.assertEqual(
+                    verify_subject({"sub": sub}, user_id, config), (True, "")
+                )
         self.assertEqual(
-            verify_subject({"sub": str(user_id)}, user_id, config), (True, "")
-        )
-        self.assertEqual(
-            verify_subject({"sub": str(user_id).upper()}, user_id, config),
+            verify_subject({"sub": str(uuid.uuid4())}, user_id, config),
             (False, "subject_mismatch"),
         )
+
+    def test_a_value_that_is_not_a_uuid_names_nobody(self):
+        """It cannot be the user's UUID."""
+        user_id = uuid.UUID("0f8fad5b-d9cb-469f-a165-70867728950e")
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "id"}
+        for sub in ("0f8fad5b-d9cb-469f-a165-7086772895", "not-a-uuid", 5, None):
+            with self.subTest(sub=sub):
+                self.assertEqual(
+                    verify_subject({"sub": sub}, user_id, config),
+                    (False, "subject_unverifiable"),
+                )
 
     def test_a_blank_email_falls_back_to_the_emails_list(self):
         """As login does. Otherwise a user who can sign in fails step-up."""

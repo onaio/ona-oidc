@@ -669,16 +669,16 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     its UserInfo endpoint must be configured to put it in the ID token.
     """
     claim, _field = subject_binding(config)
-    # Chosen by the claim, not the field. A ``sub`` read into the email field
-    # is still an opaque, case-sensitive identifier.
-    is_email = claim in ("email", "emails")
-    candidates = {
-        _comparable(value, is_email) for value in _presented(claims, claim)
-    } - {None}
-    # A UUIDField gives a UUID object, which a token claim never is.
-    wanted = _comparable(
-        str(expected) if isinstance(expected, uuid.UUID) else expected, is_email
-    )
+    presented = _presented(claims, claim)
+    if isinstance(expected, uuid.UUID):
+        candidates = {_as_uuid(value) for value in presented} - {None}
+        wanted = expected
+    else:
+        # Chosen by the claim, not the field. A ``sub`` read into the email
+        # field is still an opaque, case-sensitive identifier.
+        is_email = claim in ("email", "emails")
+        candidates = {_comparable(value, is_email) for value in presented} - {None}
+        wanted = _comparable(expected, is_email)
 
     # Fail closed when either side is absent. A provider that omits the claim,
     # or a record with no value, must not count as a match.
@@ -708,6 +708,20 @@ def _presented(claims: dict, claim: str) -> list:
         return cleaned.get("emails", [])
     value = claims.get(claim)
     return [] if isinstance(value, (list, tuple)) else [value]
+
+
+def _as_uuid(value: Any) -> Optional[uuid.UUID]:
+    """``value`` as a UUID, or None when it is not the text of one.
+
+    A UUIDField gives a UUID object, which a token claim never is. The text
+    form of a UUID ignores case.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
 
 
 def _comparable(value: Any, is_email: bool) -> Optional[str]:
