@@ -49,7 +49,7 @@ from oidc.client import (
 from oidc.stepup import _step_up_state_key, build_step_up_url
 from tests.caches import needs_test_redis
 from tests.error_reports import escaped_frames, reported_locals
-from tests.test_stepup import KEYCLOAK
+from tests.stepup_fixtures import KEYCLOAK
 
 #: A nonce with the shape that ``login()`` generates.
 LOGIN_NONCE = "n" * 43

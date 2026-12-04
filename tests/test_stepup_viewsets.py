@@ -20,7 +20,7 @@ from oidc.utils import CacheWriteFailed, new_token
 from tests import readme_views
 from tests.error_reports import escaped_frames, reported_locals
 from tests.readme_views import StepUpCallback, start_step_up
-from tests.test_stepup import (
+from tests.stepup_fixtures import (
     BY_USERNAME,
     KEYCLOAK,
     README_PATH,
@@ -46,7 +46,7 @@ BY_EMAILS = {
 class TestStepUpCallbackMixin(TestCase):
     """Each case proves one wire is connected, and short-circuits on failure.
 
-    The verifiers themselves are covered in tests/test_stepup.py. What is
+    The verifiers themselves are covered in tests/test_stepup_*.py. What is
     asserted here is that the mixin calls them, in the right order, and does
     not reach the application when one refuses.
     """

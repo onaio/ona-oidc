@@ -21,7 +21,7 @@ from oidc.checks import (
     check_step_up_subject_is_not_a_username,
 )
 from oidc.stepup import subject_binding
-from tests.test_stepup import KEYCLOAK, SERVERS
+from tests.stepup_fixtures import KEYCLOAK, SERVERS
 
 BODY_MODE_SERVERS = {
     "modern": {"REQUEST_MODE": "form_post"},
