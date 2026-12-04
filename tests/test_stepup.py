@@ -1135,6 +1135,50 @@ class TestRedeemStepUp(TestCase):
 
         self.assertEqual(reason, "auth_time_stale")
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+            }
+        }
+    )
+    def test_the_opt_out_still_refuses_an_auth_time_before_the_flow(self):
+        """REQUIRE_AUTH_TIME False removes only the age check. The README
+        says a numeric auth_time must still not be before the flow started,
+        and verify_assurance accepts these claims, so only redeem refuses."""
+        config = step_up_config("kc")
+        self.assertIs(config["REQUIRE_AUTH_TIME"], False)
+        started_at = time.time() - 10
+        claims = {"acr": "gold", "auth_time": math.floor(started_at) - 1}
+        self.assertEqual(verify_assurance(claims, config), (True, ""))
+
+        redeemed, _, reason = _redeem_with(claims, "kc", _start_flow_at(started_at))
+
+        self.assertIsNone(redeemed)
+        self.assertEqual(reason, "auth_time_stale")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+            }
+        }
+    )
+    def test_the_opt_out_accepts_a_token_with_no_auth_time(self):
+        """The opt-out exists for a provider that sends no auth_time. A
+        missing auth_time does not count as a time before the flow."""
+        config = step_up_config("kc")
+        self.assertIs(config["REQUIRE_AUTH_TIME"], False)
+        _, state = build_step_up_url("kc")
+
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+
+        self.assertIsNone(reason)
+        self.assertNotIn("auth_time", claims)
+        self.assertEqual(verify_assurance(claims, config), (True, ""))
+
     def test_an_authentication_during_the_flow_is_accepted(self):
         """An auth_time after the flow started is fresh."""
         _, state = build_step_up_url("kc")
