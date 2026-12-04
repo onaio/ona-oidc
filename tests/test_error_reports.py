@@ -470,3 +470,27 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertIn("'c': '<dict: not shown>'", report)
         self.assertIn(lang, report)
+
+    def test_other_shapes_that_hold_the_query_are_redacted(self):
+        """A set, a dict view, a ``urlsplit`` result, and a URL or a query in
+        text. Other parameters stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
+        query = f"code={self.code}&state={self.state}&lang={lang}"
+        request = RequestFactory().get(f"/stepup/callback?{query}")
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        for shape, local in (
+            ("set", {("code", self.code), ("state", self.state), ("lang", lang)}),
+            ("frozenset", frozenset(parse_qsl(query))),
+            ("dict view", request.META.items()),
+            ("urlsplit", urlsplit(f"https://app.example/cb?{query}")),
+            ("URL text", f"https://app.example/cb?{query}"),
+            ("query text", query),
+        ):
+            with self.subTest(shape=shape):
+                self.assertIn(self.code, repr(local))
+
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn(lang, report)

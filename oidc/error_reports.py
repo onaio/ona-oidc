@@ -6,7 +6,7 @@ parameters, ``QUERY_STRING`` and every request object in the traceback.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, MappingView
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode
 
@@ -100,6 +100,19 @@ def _is_named_pair(value) -> bool:
     return type(value) is tuple and len(value) == 2 and isinstance(value[0], str)
 
 
+def _is_namedtuple(value) -> bool:
+    """Such as a ``urlsplit`` result, whose ``query`` can hold the code."""
+    return isinstance(value, tuple) and hasattr(type(value), "_fields")
+
+
+def _is_container(value) -> bool:
+    return (
+        isinstance(value, Mapping)
+        or type(value) in (list, tuple)
+        or _is_namedtuple(value)
+    )
+
+
 class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     """Hides callback credentials in ``META`` and in traceback variables.
 
@@ -146,10 +159,17 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         cookies = getattr(request, "COOKIES", None)
         if cookies is not None and value is cookies:
             return dict.fromkeys(value, _SUBSTITUTE)
+        if isinstance(value, str):
+            return _redact_text(value)
+        if isinstance(value, (set, frozenset, MappingView)):
+            try:
+                value = list(value)
+            except Exception:  # pylint: disable=broad-exception-caught
+                return f"<{type(value).__name__}: not readable>"
         # A local can hold the request in a container, as the context dict
         # of DRF's exception handler does, or hold request.META or
         # request.headers itself.
-        if not isinstance(value, Mapping) and type(value) not in (list, tuple):
+        if not _is_container(value):
             return value
         if depth >= _CONTAINER_DEPTH:
             return f"<{type(value).__name__}: not shown>"
@@ -158,6 +178,13 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         if _is_named_pair(value):
             key, item = value
             return (key, self._cleanse_entry(request, key, item, depth + 1))
+        if _is_namedtuple(value):
+            return value._replace(
+                **{
+                    name: self._cleanse_entry(request, name, item, depth + 1)
+                    for name, item in zip(value._fields, value)
+                }
+            )
         return type(value)(self._cleanse(request, item, depth + 1) for item in value)
 
     def _cleanse_mapping(self, request, mapping, depth):

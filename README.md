@@ -776,7 +776,10 @@ the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they also hide the value of each of these keys in a
 dict, in another mapping such as `request.headers`, or in a
-`(name, value)` pair. A mapping that cannot be read shows only its type.
+`(name, value)` pair. They do this also in sets, in dict views such as
+`request.META.items()`, in named tuples such as a `urlsplit` result, and in
+text that holds a URL or a query. A mapping that cannot be read shows only
+its type.
 A container more than three levels deep also shows only its type.
 They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`
