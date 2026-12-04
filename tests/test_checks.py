@@ -119,6 +119,22 @@ class TestGrantCacheCheck(TestCase):
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+        CACHES={
+            "default": {
+                "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+                "LOCATION": "/var/tmp/oidc-unused-cache",
+            }
+        },
+    )
+    def test_a_file_based_cache_with_step_up_is_reported(self):
+        """Login treats it as local to one host too. Processes on another
+        host would see none of these grants."""
+        warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W002"])
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_REDIS)
     def test_a_shared_cache_is_silent(self):
         """Every process sees the same grants."""

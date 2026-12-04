@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
 from django.core.exceptions import ImproperlyConfigured
@@ -89,16 +90,18 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
 
 
 def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
-    """A local-memory cache is per-process, so a step-up grant or state
-    created on one worker is unknown to the next."""
+    """A local-memory cache is per-process, and a file-based cache is per
+    host, so a step-up grant or state created on one worker can be unknown
+    to the next."""
     if not _step_up_blocks():
         return []
-    if not _default_cache_is(LocMemCache):
+    if not _default_cache_is((LocMemCache, FileBasedCache)):
         return []
     return [
         Warning(
             "Step-up is configured but CACHES['default'] is a local-memory "
-            "backend, which is not shared across processes.",
+            "or file-based backend, which is not shared across processes "
+            "or hosts.",
             hint="Use a shared cache (Redis or Memcached) for CACHES['default'].",
             id="oidc.W002",
         )
