@@ -252,6 +252,11 @@ are. The server needs an `AUTHORIZATION_ENDPOINT` and a `TOKEN_ENDPOINT`
 that are absolute http or https URLs, and the provider client must allow
 the code flow.
 
+Step-up makes its own `OpenIDClient` for the auth server. It does not call
+the `_get_client` method of `BaseOpenIDConnectViewset`. Thus a client
+subclass that a viewset gives through `_get_client` does not apply to
+step-up.
+
 Add a `STEP_UP` block to the auth server:
 
 ```python
