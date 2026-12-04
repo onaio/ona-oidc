@@ -127,6 +127,14 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
 OPAQUE_CLAIMS = ("sub", "oid")
 
 
+def is_email_field(field: Any) -> bool:
+    """Whether ``field`` is ``email``, or the field that the user model
+    names in ``EMAIL_FIELD``."""
+    user_model = get_user_model()
+    email_field = getattr(user_model, "get_email_field_name", lambda: "email")()
+    return field in (email_field, "email")
+
+
 def _folds_case(claim: str, field: str) -> bool:
     """Whether the binding compares an email address, which login looks up
     with ``email__iexact``. That is so for ``email`` and ``emails``, and for
@@ -136,9 +144,7 @@ def _folds_case(claim: str, field: str) -> bool:
         return True
     if claim in OPAQUE_CLAIMS:
         return False
-    user_model = get_user_model()
-    email_field = getattr(user_model, "get_email_field_name", lambda: "email")()
-    return field in (email_field, "email")
+    return is_email_field(field)
 
 
 def _presented(claims: dict, claim: str) -> list:
@@ -210,7 +216,8 @@ def verify_email_verified(
     sets ``REQUIRE_VERIFIED_EMAIL``.
 
     For another claim read into the email field, such as ``upn``, only the
-    server settings apply, as login applies them. ``email_verified`` then
+    server settings apply, as login applies them. The email field is
+    ``email``, or the field that the user model names in ``EMAIL_FIELD``. ``email_verified`` then
     describes the ``email`` claim, not the claim that matched. A binding to
     another field passes.
 
@@ -220,7 +227,7 @@ def verify_email_verified(
     """
     claim, field = subject_binding(config)
     by_email_claim = claim in ("email", "emails")
-    if not by_email_claim and field != "email":
+    if not by_email_claim and not is_email_field(field):
         return True, ""
     if by_email_claim and config.get("REQUIRE_VERIFIED_EMAIL") is not False:
         matched_email = _is_the_email_claim(claims, expected)

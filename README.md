@@ -256,7 +256,9 @@ does not make the other checks.
 
 When another claim maps onto the `email` field, such as `upn`, step-up
 applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
-as login does. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
+as login does. The same applies to the field that the user model names
+in `EMAIL_FIELD`, because step-up compares it as an address, in any
+case. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
 block has no effect on it. `email_verified` covers only the `email` claim,
 so it does not prove that the user holds the address in the other claim.
 Bind such a claim only when the provider assigns it and users cannot
