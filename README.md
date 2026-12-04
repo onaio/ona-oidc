@@ -184,11 +184,13 @@ onto `email`.
 By default, step-up identifies the user by the claim that
 `MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
 `emails`. Step-up compares `email` and `emails` without regard to case,
-as login does. It does not trim them. It compares a claim against a
-`UUIDField` as a UUID, so case does not matter there either. Other
-claims, such as `sub` or a `upn` mapped onto `email`, must match
-exactly. A list value names the user only in `emails`. In any other
-claim, a list names nobody. When both `email` and `emails` map onto the
+as login does. It does not trim them. For a `UUIDField`, the claim must
+be the canonical text of the UUID: lower case, with hyphens, such as
+`0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
+as upper case, braces, a `urn:uuid:` prefix or no hyphens. Other claims,
+such as `sub` or a `upn` mapped onto `email`, must match exactly. A list
+value names the user only in `emails`. In any other claim, a list names
+nobody. When both `email` and `emails` map onto the
 field, step-up reads `email`, which falls back to `emails`. When another
 claim maps onto the field too, the last such entry in
 `MAP_CLAIM_TO_MODEL` wins. Set `SUBJECT_CLAIM` to choose the claim
@@ -249,10 +251,14 @@ names on every step-up.
 Step-up always uses the authorization code flow with S256 PKCE, whatever
 the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
 are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
-an int from 43 to 128. The server needs an `AUTHORIZATION_ENDPOINT` and a
-`TOKEN_ENDPOINT` that are absolute http or https URLs, and the provider
-client must allow the code flow. Each URL must have a valid host, no user
-name or password, and no space at either end.
+an int from 43 to 128. For the default, leave the setting out. Step-up
+refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
+`TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are absolute http or https
+URLs, and the provider client must allow the code flow. The callback gets
+the keys that verify the ID token from `JWKS_ENDPOINT`. Each URL must have
+a valid host, no user name or password, and no space at either end. The
+`oidc.E003` system check and `build_step_up_url` refuse a URL that does
+not.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
@@ -291,7 +297,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with no fragment. It must not go to the login callback. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space at either end. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
@@ -731,8 +737,10 @@ The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they also hide the value of each of these keys in a
-dict or in a `(name, value)` pair. They also hide the value of a request
-header there, if Django hides its `META` name. The key can be the `META`
+dict, in another mapping such as `request.headers`, or in a
+`(name, value)` pair. A mapping that cannot be read shows only its type.
+They also hide the value of a request header there, if Django hides its
+`META` name. The key can be the `META`
 name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
 as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
 has this case: each part starts with a capital letter and parts are joined

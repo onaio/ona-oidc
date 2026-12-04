@@ -54,19 +54,44 @@ class TestVerifySubject(TestCase):
                     verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
                 )
 
-    def test_a_uuid_field_matches_the_uuid_in_the_claim(self):
-        """A UUIDField user attribute is a UUID object. The text form of a
-        UUID ignores case, so a provider that sends upper case still
-        matches."""
+    def test_a_uuid_field_matches_only_the_canonical_text(self):
+        """A UUIDField user attribute is a UUID object. The claim must be its
+        canonical text: lower case, with hyphens. Another spelling that
+        ``uuid.UUID`` reads is a different claim value, so it does not
+        match."""
         user_id = uuid.UUID("0f8fad5b-d9cb-469f-a165-70867728950e")
+        canonical = "0f8fad5b-d9cb-469f-a165-70867728950e"
         config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "id"}
-        for sub in (str(user_id), str(user_id).upper()):
+        self.assertEqual(str(user_id), canonical)
+        self.assertEqual(
+            verify_subject({"sub": canonical}, user_id, config), (True, "")
+        )
+        for sub in (
+            canonical.upper(),
+            f"{{{canonical}}}",
+            f"urn:uuid:{canonical}",
+            user_id.hex,
+        ):
             with self.subTest(sub=sub):
+                # The same UUID, so only the text comparison refuses it.
+                self.assertEqual(uuid.UUID(sub), user_id)
                 self.assertEqual(
-                    verify_subject({"sub": sub}, user_id, config), (True, "")
+                    verify_subject({"sub": sub}, user_id, config),
+                    (False, "subject_mismatch"),
                 )
         self.assertEqual(
             verify_subject({"sub": str(uuid.uuid4())}, user_id, config),
+            (False, "subject_mismatch"),
+        )
+
+    def test_a_stored_text_that_looks_like_a_uuid_matches_exactly(self):
+        """Only a UUID object gets the UUID rule. A text field holds an
+        opaque identifier, so its case must match too."""
+        stored = "0F8FAD5B-D9CB-469F-A165-70867728950E"
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "external_id"}
+        self.assertEqual(verify_subject({"sub": stored}, stored, config), (True, ""))
+        self.assertEqual(
+            verify_subject({"sub": stored.lower()}, stored, config),
             (False, "subject_mismatch"),
         )
 

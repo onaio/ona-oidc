@@ -26,11 +26,9 @@ Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
 """
 
-import ipaddress
 import json
 import logging
 import math
-import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -47,6 +45,8 @@ from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
     endpoint_query_problem,
+    host_is_usable,
+    is_http_url,
     pkce_length_problem,
     prompt_problem,
     text_problem,
@@ -184,8 +184,8 @@ def build_step_up_url(
     because the provider returns to a URL, not to the control the user clicked.
 
     :raises ValueError: when the server is not configured or has no
-        ``STEP_UP`` dict, has no absolute http or https authorization or
-        token endpoint, has an authorization endpoint query,
+        ``STEP_UP`` dict, has no absolute http or https authorization,
+        token or JWKS endpoint, has an authorization endpoint query,
         ``PKCE_CODE_VERIFIER_LENGTH``, a step-up ``REDIRECT_URI``, ``CLAIM``,
         ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
         ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or has no
@@ -236,6 +236,11 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
         raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
     if not isinstance(config, Mapping):
         raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
+    server = _server_config(auth_server)
+    # Before the client, which converts the length with int().
+    pkce_problem = pkce_length_problem(server)
+    if pkce_problem:
+        raise ValueError(f"auth server {auth_server!r}: {pkce_problem}")
     client = OpenIDClient(auth_server)
     if not is_http_url(client.authorization_endpoint):
         raise ValueError(
@@ -246,10 +251,14 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
         raise ValueError(
             f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
         )
+    # The callback verifies the ID token with keys from this URL.
+    if not is_http_url(client.jwks_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https JWKS_ENDPOINT"
+        )
     problems = (
-        redirect_uri_problem(config, _server_config(auth_server)),
+        redirect_uri_problem(config, server),
         endpoint_query_problem(client.authorization_endpoint),
-        pkce_length_problem(_server_config(auth_server)),
         text_problem(config, "CLAIM"),
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),
@@ -770,8 +779,10 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     claim, _field = subject_binding(config)
     presented = _presented(claims, claim)
     if isinstance(expected, uuid.UUID):
-        candidates = {_as_uuid(value) for value in presented} - {None}
-        wanted = expected
+        # Only the canonical text matches. Another spelling that uuid.UUID
+        # reads, such as upper case, is a different value of the claim.
+        candidates = {value for value in presented if _is_uuid_text(value)}
+        wanted = str(expected)
     else:
         # Chosen by the claim, not the field. A ``sub`` read into the email
         # field is still an opaque, case-sensitive identifier.
@@ -809,18 +820,16 @@ def _presented(claims: dict, claim: str) -> list:
     return [] if isinstance(value, (list, tuple)) else [value]
 
 
-def _as_uuid(value: Any) -> Optional[uuid.UUID]:
-    """``value`` as a UUID, or None when it is not the text of one.
-
-    A UUIDField gives a UUID object, which a token claim never is. The text
-    form of a UUID ignores case.
-    """
+def _is_uuid_text(value: Any) -> bool:
+    """Whether ``value`` is text that ``uuid.UUID`` reads. Other values
+    cannot name a user that a UUIDField identifies."""
     if not isinstance(value, str):
-        return None
+        return False
     try:
-        return uuid.UUID(value)
+        uuid.UUID(value)
     except ValueError:
-        return None
+        return False
+    return True
 
 
 def _comparable(value: Any, is_email: bool) -> Optional[str]:
@@ -901,42 +910,6 @@ def _is_the_email_claim(claims: dict, expected: Any) -> bool:
     return address is not None and address == _comparable(expected, True)
 
 
-#: An ASCII host name. A browser converts an international name to this form.
-_HOST_NAME = re.compile(r"[a-z0-9._-]+")
-
-
-def _host_is_usable(hostname: str, bracketed: bool) -> bool:
-    """False for a host that is clearly not valid. It is not a full URL
-    parser, so a browser can still refuse a host that passes."""
-    try:
-        if bracketed:
-            return ipaddress.IPv6Address(hostname).scope_id is None
-        if hostname.rsplit(".", 1)[-1].isdigit():
-            ipaddress.IPv4Address(hostname)
-            return True
-        ascii_name = hostname.encode("idna").decode("ascii")
-    except (ValueError, UnicodeError):
-        return False
-    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
-
-
-def is_http_url(value: Any) -> bool:
-    """Whether ``value`` is an absolute http or https URL with no space at
-    either end, no credentials and no host that is clearly invalid."""
-    if not isinstance(value, str) or value != value.strip():
-        return False
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-    except ValueError:
-        return False
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        return False
-    if "@" in parts.netloc or port == 0:
-        return False
-    return _host_is_usable(parts.hostname, "[" in parts.netloc)
-
-
 def origin_of(value: Any) -> Optional[str]:
     """The ``scheme://host[:port]`` of an http or https URL, or None.
 
@@ -954,7 +927,7 @@ def origin_of(value: Any) -> Optional[str]:
     bracketed = "[" in parts.netloc
     if "@" in parts.netloc or port == 0:
         return None
-    if not _host_is_usable(parts.hostname, bracketed):
+    if not host_is_usable(parts.hostname, bracketed):
         return None
     host = f"[{parts.hostname}]" if bracketed else parts.hostname
     return f"{parts.scheme}://{host}" + (f":{port}" if port else "")

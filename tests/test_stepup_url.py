@@ -59,6 +59,26 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_a_jwks_endpoint_that_is_not_an_http_url_is_refused(self):
+        """The callback verifies the ID token with keys from this URL, so
+        the user would prove a factor for a flow that cannot complete."""
+        without = {k: v for k, v in KEYCLOAK.items() if k != "JWKS_ENDPOINT"}
+        for case, server in (
+            ("missing", without),
+            ("relative", {**KEYCLOAK, "JWKS_ENDPOINT": "/certs"}),
+            ("no scheme", {**KEYCLOAK, "JWKS_ENDPOINT": "kc.example/certs"}),
+            ("ftp", {**KEYCLOAK, "JWKS_ENDPOINT": "ftp://kc.example/certs"}),
+        ):
+            with (
+                self.subTest(case),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "JWKS_ENDPOINT"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
     def test_an_authorization_endpoint_that_is_not_an_http_url_is_refused(self):
         """The popup would resolve a relative URL against the application's
         origin, and the flow would fail before it reaches the provider."""
@@ -83,7 +103,7 @@ class TestBuildStepUpUrl(TestCase):
         """Padding is not part of the URL that the provider serves. User
         credentials in the authorization endpoint go into the browser's
         address bar and history. A host with a space is not a host."""
-        for setting in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT"):
+        for setting in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT", "JWKS_ENDPOINT"):
             good = KEYCLOAK[setting]
             for endpoint in (
                 f"{good} ",
@@ -110,10 +130,13 @@ class TestBuildStepUpUrl(TestCase):
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
                 "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+                "JWKS_ENDPOINT": "https://kc.example:8443/realms/r/certs",
             }
         }
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
-            url, _ = build_step_up_url("kc")
+            url, state = build_step_up_url("kc")
+
+        self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
         parts = urlparse(url)
         self.assertEqual(parts.netloc, "kc.example:8443")
@@ -127,6 +150,9 @@ class TestBuildStepUpUrl(TestCase):
             "https://app.example/stepup/callback#done",
             KEYCLOAK["REDIRECT_URI"],
             "https://app.example/oidc/kc/callback/step-up",
+            "https://app .example/stepup/callback",
+            "https://user:pass@app.example/stepup/callback",
+            " https://app.example/stepup/callback",
         ):
             with (
                 self.subTest(uri=uri),
@@ -140,6 +166,15 @@ class TestBuildStepUpUrl(TestCase):
 
         _, state = build_step_up_url("kc")
         self.assertEqual(step_up_state_auth_server(state), "kc")
+
+    def test_a_callback_with_a_port_and_a_path_is_sent(self):
+        """The counterpart of the test above. The provider gets the callback
+        as it is configured."""
+        uri = "https://app.example:8443/app/stepup/callback"
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=_with_redirect_uri(uri)):
+            url, _ = build_step_up_url("kc")
+
+        self.assertEqual(parse_qs(urlparse(url).query)["redirect_uri"], [uri])
 
     def test_a_claim_or_prompt_the_system_check_refuses_is_refused(self):
         """System checks may not have run. The callback would refuse every
@@ -510,6 +545,28 @@ class TestBuildStepUpUrl(TestCase):
                         build_step_up_url("kc")
 
                 store.assert_not_called()
+
+    def test_a_pkce_verifier_length_the_client_cannot_read_is_a_value_error(self):
+        """The client converts the length with int(), which raises TypeError
+        for None. A start view that catches the documented ValueError would
+        then answer with a server error. An omitted length gives the
+        default."""
+        for length in (None, [], "abc"):
+            server = {**KEYCLOAK, "PKCE_CODE_VERIFIER_LENGTH": length}
+            with (
+                self.subTest(length=length),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "PKCE_CODE_VERIFIER_LENGTH"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+        self.assertNotIn("PKCE_CODE_VERIFIER_LENGTH", KEYCLOAK)
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": KEYCLOAK}):
+            _, state = build_step_up_url("kc")
+
+        self.assertEqual(len(cache.get(_step_up_state_key(state))["code_verifier"]), 64)
 
     def test_the_state_carries_the_callers_context(self):
         """The provider returns to a URL, not to the control the user
