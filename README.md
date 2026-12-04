@@ -213,8 +213,12 @@ address ownership in a different way. Step-up then applies the server's
 are off by default. With the defaults, the opt-out turns off all checks of
 the address, and an unverified address at the provider passes step-up.
 `CHECK_EMAIL_VERIFIED` alone passes a token with no `email_verified`
-claim. The `oidc.W006` system check warns when the opt-out is set and the
-server does not set `REQUIRE_VERIFIED_EMAIL`. An app that builds its own
+claim. The server settings check only the `email` claim. Thus for an
+`emails` binding, the opt-out leaves the matched address unchecked. A
+token can mark its own `email` verified and list the user's address in
+`emails`. The `oidc.W006` system check warns when the opt-out is set and
+the server does not set `REQUIRE_VERIFIED_EMAIL`. For an `emails` binding,
+it warns whatever the server sets. An app that builds its own
 step-up callback must call `verify_email_verified` itself.
 
 ### Step-up authentication
