@@ -90,6 +90,24 @@ BROKEN = {
         _with_server(AUTHORIZATION_ENDPOINT="https://kc.example/auth?p=a\nb")
     ),
     "a grant TTL over a day": _case(STEP_UP_GRANT_TTL=10**6),
+    "a viewset config that is not a dict": _case(
+        OPENID_CONNECT_VIEWSET_CONFIG=["MAP_CLAIM_TO_MODEL"]
+    ),
+    "a claim map that is not a dict": _case(
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": [["upn", "email"]]}
+    ),
+    "a subject claim mapped onto a blank field": _case(
+        _with_step_up(SUBJECT_CLAIM="upn"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": ""}},
+    ),
+    "a subject claim mapped onto a field that is not text": _case(
+        _with_step_up(SUBJECT_CLAIM="upn"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": None}},
+    ),
+    "a subject field mapped from a padded claim": _case(
+        _with_step_up(SUBJECT_CLAIM=None, SUBJECT_FIELD="email"),
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn ": "email"}},
+    ),
     "a NONCE_CACHE_TIMEOUT of None": _case(_with_server(NONCE_CACHE_TIMEOUT=None)),
     "a PKCE_CODE_CHALLENGE_TIMEOUT of None": _case(
         _with_server(PKCE_CODE_CHALLENGE_TIMEOUT=None)
@@ -169,6 +187,16 @@ class TestOneRuleList(TestCase):
                 _, state = build_step_up_url("kc")
 
                 self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_a_mapped_subject_claim_is_accepted(self):
+        """The positive half of the claim map rows above."""
+        mapping = {"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
+        servers = _with_step_up(SUBJECT_CLAIM="upn")
+        with override_settings(**_case(servers, OPENID_CONNECT_VIEWSET_CONFIG=mapping)):
+            self.assertEqual(check_step_up_configuration(), [])
+            _, state = build_step_up_url("kc")
+
+            self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
     def test_the_check_reports_every_problem_and_the_builder_the_first(self):
         """A second problem must not hide behind the first in the check."""

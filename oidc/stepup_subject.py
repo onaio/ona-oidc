@@ -2,6 +2,7 @@
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any, Optional, Tuple
 
 from django.conf import settings
@@ -13,10 +14,28 @@ from oidc.utils import email_claim_is_unverified, without_blank_emails
 logger = logging.getLogger(__name__)
 
 
-def _viewset_config() -> dict:
-    configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", {}) or {}
+def claim_map_problem() -> Optional[str]:
+    """The problem with the claim map that the subject binding reads, or
+    None. :func:`subject_binding` reads a map that is not a dict as empty."""
+    configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", None)
+    if configured is None:
+        return None
+    if not isinstance(configured, Mapping):
+        return "OPENID_CONNECT_VIEWSET_CONFIG must be a dict"
+    mapping = configured.get("MAP_CLAIM_TO_MODEL")
+    if mapping is not None and not isinstance(mapping, Mapping):
+        return "OPENID_CONNECT_VIEWSET_CONFIG['MAP_CLAIM_TO_MODEL'] must be a dict"
+    return None
+
+
+def _claim_map() -> Mapping:
+    """``MAP_CLAIM_TO_MODEL``, or the default when it is unset."""
+    configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", None) or {}
     defaults = getattr(default_settings, "OPENID_CONNECT_VIEWSET_CONFIG", {})
-    return {**defaults, **configured}
+    if not isinstance(configured, Mapping):
+        configured = {}
+    mapping = {**defaults, **configured}.get("MAP_CLAIM_TO_MODEL") or {}
+    return mapping if isinstance(mapping, Mapping) else {}
 
 
 def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
@@ -37,7 +56,7 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     Given only one of them, the other is found through ``MAP_CLAIM_TO_MODEL``.
     """
     config = config or {}
-    mapping = _viewset_config().get("MAP_CLAIM_TO_MODEL", {}) or {}
+    mapping = _claim_map()
     claim = config.get("SUBJECT_CLAIM")
     field = config.get("SUBJECT_FIELD")
     if claim and not field:

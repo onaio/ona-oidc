@@ -23,6 +23,7 @@ from oidc.stepup_rules import (
     TIME_SETTING_LIMIT_SECONDS,
     endpoint_query_problem,
     is_http_url,
+    is_trimmed_text,
     issuer_problem,
     origin_of,
     parse_levels,
@@ -32,6 +33,7 @@ from oidc.stepup_rules import (
     state_ttl_problem,
     text_problem,
 )
+from oidc.stepup_subject import claim_map_problem, subject_binding
 from oidc.utils import parse_seconds
 
 #: What ``OpenIDClient`` raises for a login setting that it cannot read.
@@ -91,6 +93,7 @@ def server_problems(auth_server: Any) -> List[str]:
         text_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),
         text_problem(block, "SUBJECT_FIELD", optional=True),
+        _binding_problem(block),
         prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
         *_seconds_problems(block),
@@ -106,7 +109,7 @@ def server_problems(auth_server: Any) -> List[str]:
 
 def deployment_problems() -> List[str]:
     """The problems with the settings that all step-up servers share."""
-    problems = []
+    problems: List[Optional[str]] = []
     popup_origin = getattr(settings, "STEP_UP_POPUP_ORIGIN", None)
     if popup_origin and origin_of(popup_origin) is None:
         problems.append(
@@ -122,7 +125,9 @@ def deployment_problems() -> List[str]:
         problems.append(
             f"STEP_UP_GRANT_TTL must be whole seconds from 1 to {MAX_GRANT_TTL}"
         )
-    return problems + _cache_problems()
+    problems.extend(_cache_problems())
+    problems.append(claim_map_problem())
+    return [problem for problem in problems if problem]
 
 
 def _client_problem(auth_server: Any) -> Optional[str]:
@@ -136,6 +141,23 @@ def _client_problem(auth_server: Any) -> Optional[str]:
             f"({type(error).__name__}: {error})"
         )
     return None
+
+
+def _binding_problem(block) -> Optional[str]:
+    """``expected_subject`` reads the user field with ``getattr``, which
+    raises for a field that is not text. A blank claim or field names
+    nobody."""
+    if text_problem(block, "SUBJECT_CLAIM", optional=True) or text_problem(
+        block, "SUBJECT_FIELD", optional=True
+    ):
+        return None
+    claim, field = subject_binding(block)
+    if is_trimmed_text(claim) and is_trimmed_text(field):
+        return None
+    return (
+        "the subject claim and user field must be text with no space at either "
+        f"end, but STEP_UP and MAP_CLAIM_TO_MODEL give {claim!r} and {field!r}"
+    )
 
 
 def _authorization_endpoint_problem(server) -> Optional[str]:

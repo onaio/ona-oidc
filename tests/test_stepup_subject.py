@@ -293,6 +293,23 @@ class TestSubjectBinding(TestCase):
         reads an unmapped emails list instead."""
         self.assertEqual(subject_binding({}), ("emails", "email"))
 
+    def test_a_claim_map_that_is_not_a_dict_is_read_as_empty(self):
+        """It must not raise in the callback after the state is spent.
+        oidc.E003 and build_step_up_url refuse it. A dict map is followed,
+        as the tests above show."""
+        for viewset_config in (
+            ["MAP_CLAIM_TO_MODEL"],
+            {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]},
+        ):
+            with (
+                self.subTest(viewset_config=viewset_config),
+                override_settings(OPENID_CONNECT_VIEWSET_CONFIG=viewset_config),
+            ):
+                self.assertEqual(subject_binding({}), ("email", "email"))
+                self.assertEqual(
+                    subject_binding({"SUBJECT_CLAIM": "upn"}), ("upn", "upn")
+                )
+
     def test_verify_subject_reads_the_defaulted_claim(self):
         """With no settings, the email claim names the user."""
         claims = {"email": "ana@example.org", "preferred_username": "bo"}

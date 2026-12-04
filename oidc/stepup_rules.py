@@ -50,7 +50,9 @@ def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
     return None
 
 
-def _is_trimmed_text(value: Any) -> bool:
+def is_trimmed_text(value: Any) -> bool:
+    """Whether ``value`` is text that is not blank, with no space at either
+    end."""
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
@@ -61,7 +63,7 @@ def issuer_problem(server) -> Optional[str]:
     issuer of each tenant that the app accepts."""
     issuer = server.get("ISSUER")
     issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
-    if issuers and all(_is_trimmed_text(value) for value in issuers):
+    if issuers and all(is_trimmed_text(value) for value in issuers):
         return None
     return (
         "ISSUER must be the issuer of the provider, or a list of them, as text "
