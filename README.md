@@ -303,6 +303,7 @@ from django.views import View
 from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import build_step_up_url
+from oidc.stepup_grants import issue_grant
 from oidc.stepup_viewsets import StepUpCallbackMixin
 
 
@@ -331,6 +332,9 @@ class StepUpCallback(StepUpCallbackMixin, View):
         if context.get("user") != request.user.pk:
             return "state_unbound"
         return None
+
+    def on_step_up_verified(self, request, claims, context):
+        return issue_grant(request.user.pk, context["action"])
 ```
 
 A new flow replaces the binding, so only the latest flow in a session can
