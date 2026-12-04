@@ -257,6 +257,10 @@ the `_get_client` method of `BaseOpenIDConnectViewset`. Thus a client
 subclass that a viewset gives through `_get_client` does not apply to
 step-up.
 
+In `oidc.stepup`, `oidc.stepup_grants` and `oidc.stepup_viewsets`, only
+the names that this README documents are public API. Other module-level
+names can change in any release.
+
 Add a `STEP_UP` block to the auth server:
 
 ```python
