@@ -774,19 +774,22 @@ also shows only the names.
 The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
-traceback variables, they also hide the value of each of these keys in a
-dict, in another mapping such as `request.headers`, or in a
-`(name, value)` pair. They do this also in sets, in dict views such as
-`request.META.items()`, in named tuples such as a `urlsplit` result, and in
-text that holds a URL or a query. A mapping that cannot be read shows only
-its type.
+traceback variables, they also hide the value of each of these keys, and
+of `refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret` and
+`session_state`. They do this in a dict, in another mapping such as
+`request.headers`, or in a `(name, value)` pair. They do this also in sets,
+in dict views such as `request.META.items()`, in named tuples such as a
+`urlsplit` result, and in text that holds a URL or a query. A mapping that
+cannot be read shows only its type.
 A container more than three levels deep also shows only its type.
 They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`
 name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
 as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
 has this case: each part starts with a capital letter or a digit, and parts
-are joined with `-`. Other keys, such as `auth_server` or `x-step-up-token`, show their
+are joined with `-`. They also hide the value of an upper-case key that
+Django hides in its settings table, such as `CLIENT_SECRET` in a server's
+settings. Other keys, such as `auth_server` or `x-step-up-token`, show their
 values.
 
 The `oidc.W008` system check warns when step-up is configured and a

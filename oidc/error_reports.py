@@ -18,6 +18,15 @@ from rest_framework.request import Request
 
 #: Query parameters whose values a report replaces.
 CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
+# Keys whose values a report replaces in the traceback variables.
+_HIDDEN_KEYS = CALLBACK_PARAMETERS | {
+    "refresh_token",
+    "code_verifier",
+    "nonce",
+    "grant",
+    "client_secret",
+    "session_state",
+}
 
 _SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # How deep a filter looks into containers. A deeper one shows only its type.
@@ -203,16 +212,19 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``
         or a ``parse_qs`` result, or ``request.META``."""
-        if key in CALLBACK_PARAMETERS or self._is_hidden_name(key):
+        if key in _HIDDEN_KEYS or self._is_hidden_name(key):
             return _SUBSTITUTE
         return self._cleanse(request, _redact_meta_value(key, item), depth)
 
     def _is_hidden_name(self, key) -> bool:
-        """Django's rule for the META table, for a request header only. The
-        key can be the META name or the ``request.headers`` name. For other
-        keys, such as ``auth_server``, the rule would hide values on every
-        page. ``cleanse_setting`` also applies the rule, but it makes a plain
-        dict of a ``QueryDict``."""
+        """Django's rule for settings and the META table, for an upper-case
+        key such as ``CLIENT_SECRET`` or a request header. The header key can
+        be the META name or the ``request.headers`` name. For other keys,
+        such as ``auth_server``, the rule would hide values on every page.
+        ``cleanse_setting`` also applies the rule, but it makes a plain dict
+        of a ``QueryDict``."""
+        if isinstance(key, str) and key.isupper() and self.hidden_settings.search(key):
+            return True
         meta_name = _meta_header_name(key)
         if meta_name is None:
             return False

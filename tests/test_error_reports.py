@@ -514,3 +514,37 @@ class TestCallbackErrorReports(SimpleTestCase):
 
                 self.assertNotIn(token, report)
                 self.assertIn(trace, report)
+
+    def test_oauth_secrets_and_settings_names_in_a_frame_are_hidden(self):
+        """Such as a token response, a PKCE stash or a server's settings. An
+        upper-case key gets Django's rule for settings. Other keys stay."""
+        hidden = {
+            name: f"{name}-{uuid.uuid4().hex}"
+            for name in (
+                "refresh_token",
+                "code_verifier",
+                "nonce",
+                "grant",
+                "client_secret",
+                "session_state",
+                "CLIENT_SECRET",
+                "JWT_SECRET_KEY",
+            )
+        }
+        shown = {
+            name: f"{name}-{uuid.uuid4().hex}"
+            for name in ("scope", "auth_server", "CLIENT_ID")
+        }
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for shape, local in (
+            ("dict", hidden | shown),
+            ("pairs", list((hidden | shown).items())),
+            ("server settings", {"kc": hidden | shown}),
+        ):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                for value in hidden.values():
+                    self.assertNotIn(value, report)
+                for value in shown.values():
+                    self.assertIn(value, report)
