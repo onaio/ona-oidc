@@ -6,6 +6,8 @@ import re
 from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
+from django.core.exceptions import ImproperlyConfigured
+
 from oidc.client import RESERVED_AUTHORIZE_PARAMS
 from oidc.utils import parse_seconds
 
@@ -17,6 +19,16 @@ STEP_UP_REQUEST_PARAMETERS = RESERVED_AUTHORIZE_PARAMS | {
     "acr_values",
     "id_token_hint",
 }
+
+#: What ``OpenIDClient`` raises for a login setting that it cannot read.
+CLIENT_SETTING_ERRORS = (
+    AttributeError,
+    ImproperlyConfigured,
+    KeyError,
+    OverflowError,
+    TypeError,
+    ValueError,
+)
 
 #: How long a step-up may stay in flight unless
 #: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state

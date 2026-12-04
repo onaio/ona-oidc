@@ -11,13 +11,13 @@ from typing import Any, List, Optional
 
 from django.conf import settings
 from django.core.cache.backends.dummy import DummyCache
-from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 from oidc.client import OpenIDClient
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
+    CLIENT_SETTING_ERRORS,
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
@@ -35,16 +35,6 @@ from oidc.stepup_rules import (
 )
 from oidc.stepup_subject import claim_map_problem, subject_binding
 from oidc.utils import parse_seconds
-
-#: What ``OpenIDClient`` raises for a login setting that it cannot read.
-_CLIENT_ERRORS = (
-    AttributeError,
-    ImproperlyConfigured,
-    KeyError,
-    OverflowError,
-    TypeError,
-    ValueError,
-)
 
 
 def server_settings(auth_server: Any) -> Mapping:
@@ -135,7 +125,7 @@ def _client_problem(auth_server: Any) -> Optional[str]:
     settings of the server too."""
     try:
         OpenIDClient(auth_server)
-    except _CLIENT_ERRORS as error:
+    except CLIENT_SETTING_ERRORS as error:
         return (
             "OpenIDClient cannot read the settings of this server "
             f"({type(error).__name__}: {error})"

@@ -9,6 +9,7 @@ from django.conf import settings
 
 from oidc import settings as default_settings
 from oidc.client import OpenIDClient
+from oidc.stepup_rules import CLIENT_SETTING_ERRORS
 from oidc.utils import email_claim_is_unverified, without_blank_emails
 
 logger = logging.getLogger(__name__)
@@ -185,24 +186,34 @@ def verify_email_verified(
     server settings apply, as login applies them. ``email_verified`` then
     describes the ``email`` claim, not the claim that matched. A binding to
     another field passes.
+
+    When the server settings apply and ``OpenIDClient`` cannot read them,
+    this refuses with ``client_unconfigured``. The ``oidc.E003`` system
+    check reports such settings.
     """
     claim, field = subject_binding(config)
     by_email_claim = claim in ("email", "emails")
     if not by_email_claim and field != "email":
         return True, ""
-    if not by_email_claim:
-        unverified = _login_refuses(OpenIDClient(auth_server), claims)
-    elif config.get("REQUIRE_VERIFIED_EMAIL") is False:
-        client = OpenIDClient(auth_server)
-        flag_covers_another = "email_verified" in claims and not (
-            _is_the_email_claim(claims, expected)
-        )
-        unverified = _login_refuses(client, claims) or (
-            client.check_email_verified and flag_covers_another
-        )
-    else:
+    if by_email_claim and config.get("REQUIRE_VERIFIED_EMAIL") is not False:
         matched_email = _is_the_email_claim(claims, expected)
         unverified = not matched_email or email_claim_is_unverified(claims, True)
+    else:
+        try:
+            client = OpenIDClient(auth_server)
+        except CLIENT_SETTING_ERRORS as error:
+            logger.error(
+                "step-up: OpenIDClient cannot read the settings of %r (%s)",
+                auth_server,
+                type(error).__name__,
+            )
+            return False, "client_unconfigured"
+        unverified = _login_refuses(client, claims)
+        if by_email_claim and client.check_email_verified:
+            # The flag covers an address other than the one that matched.
+            unverified = unverified or (
+                "email_verified" in claims and not _is_the_email_claim(claims, expected)
+            )
     if unverified:
         logger.warning("step-up: the address that matched is not verified")
         return False, "email_unverified"

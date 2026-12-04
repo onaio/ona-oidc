@@ -389,6 +389,37 @@ class TestVerifyEmailVerified(TestCase):
             verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
         )
 
+    def test_server_settings_the_client_cannot_read_are_a_refusal(self):
+        """Not an error after the state is spent. A claim mapped onto the
+        email field and the opt-out read the server settings through a
+        client. With good settings both pass. The default check needs no
+        client, so it still answers."""
+        claims = {"email": self.ADDRESS, "email_verified": True, "upn": self.ADDRESS}
+        configs = (
+            {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
+            {"REQUIRE_VERIFIED_EMAIL": False},
+        )
+        for config in configs:
+            with self.subTest(config=config):
+                self.assertEqual(
+                    verify_email_verified("kc", claims, self.ADDRESS, config),
+                    (True, ""),
+                )
+        servers = {"kc": {**KEYCLOAK, "NONCE_CACHE_TIMEOUT": None}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            for config in configs:
+                with (
+                    self.subTest(config=config, server="broken"),
+                    self.assertLogs("oidc.stepup_subject", "ERROR"),
+                ):
+                    self.assertEqual(
+                        verify_email_verified("kc", claims, self.ADDRESS, config),
+                        (False, "client_unconfigured"),
+                    )
+            self.assertEqual(
+                verify_email_verified("kc", claims, self.ADDRESS, {}), (True, "")
+            )
+
 
 _OPTED_OUT = {"REQUIRE_VERIFIED_EMAIL": False}
 _BY_EMAILS_OPTED_OUT = {"SUBJECT_CLAIM": "emails", "REQUIRE_VERIFIED_EMAIL": False}
