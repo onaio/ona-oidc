@@ -41,6 +41,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_rules import (
+    CLIENT_SETTING_ERRORS,
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     STEP_UP_STATE_TTL,
@@ -48,6 +49,7 @@ from oidc.stepup_rules import (
     origin_of,
     parse_levels,
     seconds_setting,
+    text_problem,
 )
 from oidc.stepup_settings import server_settings, step_up_problems
 from oidc.stepup_subject import verify_email_verified
@@ -77,9 +79,11 @@ def _step_up_state_key(state: str) -> str:
     return f"{_STEP_UP_STATE_PREFIX}{state}"
 
 
-def step_up_config(auth_server: str) -> dict:
-    """The ``STEP_UP`` block for ``auth_server``, or ``{}``."""
-    return server_settings(auth_server).get("STEP_UP") or {}
+def step_up_config(auth_server: str) -> Mapping:
+    """The ``STEP_UP`` block for ``auth_server``, or ``{}`` when it is not a
+    dict. The settings can change after a flow starts."""
+    block = server_settings(auth_server).get("STEP_UP")
+    return block if isinstance(block, Mapping) else {}
 
 
 def step_up_redirect_uri(auth_server: str) -> Optional[str]:
@@ -323,7 +327,7 @@ def redeem_step_up(
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
     ``storage_failed`` when the cache cannot be reached, ``code_absent``,
-    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_invalid``,
+    ``client_unconfigured``, ``exchange_failed``, ``nonce_mismatch``, ``auth_time_invalid``,
     ``auth_time_stale`` or the reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
 
@@ -431,11 +435,18 @@ def _exchange(
 ) -> Tuple[Optional[dict], Optional[str]]:
     """``(claims, reason)`` from the code exchange, checked against the nonce
     that ``stashed`` holds. :func:`_state_is_well_formed` has checked
-    ``stashed``."""
+    ``stashed``. The settings can change after the flow starts, so a client
+    that cannot read them gives ``client_unconfigured``."""
     try:
-        # Inside the try because OpenIDClient raises for an unknown auth
-        # server, and that is a refusal like any other exchange failure.
         client = OpenIDClient(auth_server)
+    except CLIENT_SETTING_ERRORS as error:
+        logger.error(
+            "step-up: OpenIDClient cannot read the settings of %r (%s)",
+            auth_server,
+            type(error).__name__,
+        )
+        return None, "client_unconfigured"
+    try:
         # In the body whatever REQUEST_MODE login uses, because access logs
         # keep the URL, with the code, the verifier and the secret.
         tokens = client.retrieve_tokens_using_auth_code(
@@ -543,7 +554,7 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     """
     name = config.get("CLAIM")
     accepted = _satisfied_by(config)
-    if not name or not accepted:
+    if text_problem(config, "CLAIM") or not accepted:
         logger.warning("step-up: CLAIM or SATISFIED_BY unconfigured")
         return False, "claim_unconfigured"
     if name not in claims:

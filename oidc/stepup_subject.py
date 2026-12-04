@@ -9,7 +9,7 @@ from django.conf import settings
 
 from oidc import settings as default_settings
 from oidc.client import OpenIDClient
-from oidc.stepup_rules import CLIENT_SETTING_ERRORS
+from oidc.stepup_rules import CLIENT_SETTING_ERRORS, is_text
 from oidc.utils import email_claim_is_unverified, plain_text, without_blank_emails
 
 logger = logging.getLogger(__name__)
@@ -60,8 +60,12 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     """
     config = config or {}
     mapping = _claim_map()
-    claim = config.get("SUBJECT_CLAIM")
-    field = config.get("SUBJECT_FIELD")
+    # A value that is not text counts as unset. The settings can change
+    # after a flow starts, and oidc.E003 reports such a value.
+    claim, field = (
+        value if is_text(value) else None
+        for value in (config.get("SUBJECT_CLAIM"), config.get("SUBJECT_FIELD"))
+    )
     if claim and not field:
         # Login reads an unmapped ``emails`` list into the email field.
         field = mapping.get(claim, "email" if claim == "emails" else claim)

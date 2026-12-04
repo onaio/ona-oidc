@@ -379,6 +379,37 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIsNone(reason)
         self.assertEqual(result, "granted:reveal")
 
+    def test_a_step_up_block_broken_mid_flow_is_a_refusal_or_the_default(self):
+        """The settings can change while the user is at the provider. A
+        bad shape must not raise after the state is spent. A subject setting
+        that is not text counts as unset, so the default binding applies."""
+        block = KEYCLOAK["STEP_UP"]
+        unconfigured = (None, "claim_unconfigured")
+        granted = ("granted:reveal", None)
+        for case, step_up, claim_map, expected in (
+            ("STEP_UP is a list", ["acr"], {}, unconfigured),
+            ("CLAIM is a list", {**block, "CLAIM": ["acr"]}, {}, unconfigured),
+            ("SUBJECT_CLAIM is a list", {**block, "SUBJECT_CLAIM": ["x"]}, {}, granted),
+            ("SUBJECT_FIELD is a list", {**block, "SUBJECT_FIELD": ["x"]}, {}, granted),
+            (
+                "the mapped field is None",
+                {**block, "SUBJECT_CLAIM": "upn"},
+                {"upn": None},
+                (None, "subject_unverifiable"),
+            ),
+        ):
+            _, state = build_step_up_url("kc", context={"audience": "reveal"})
+            servers = {**SERVERS, "kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            claims = self._fresh(acr="gold", email="ana@example.org", upn="ana")
+            with (
+                self.subTest(case),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=servers,
+                    OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": claim_map},
+                ),
+            ):
+                self.assertEqual(self._complete(self._view(), claims, state), expected)
+
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_popup_keeps_its_opener_and_is_not_stored(self):
         """Django's default Cross-Origin-Opener-Policy, same-origin, would
