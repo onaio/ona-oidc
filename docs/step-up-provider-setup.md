@@ -313,9 +313,9 @@ authentication contexts:
 
 1. Define an authentication context, for example `c1`.
 2. Attach a Conditional Access policy that requires MFA to that context. In
-   the policy, set the sign-in frequency to **Every time**. This value
-   possibly does not apply to every scenario. Check the Conditional Access
-   documentation for your scenario.
+   the policy, go to **Access controls** > **Session** > **Sign-in
+   frequency**, and select **Every time**. Before you use sign-in frequency,
+   turn off "Remember MFA on trusted devices" in the tenant.
 3. The client asks for `c1` in the `acrs` claim, through the `claims` request
    parameter.
 4. Microsoft documents `acrs` mainly as a claim of the access token. Step-up
@@ -344,6 +344,14 @@ of the earlier sign-in, and step-up fails with `auth_time_stale`. Do not set
 `REQUIRE_AUTH_TIME: False`. With it, the MFA of the earlier session can
 satisfy `c1` with no new prompt.
 
+**Every time** has a prompt tolerance of five minutes. If the user completed
+MFA in the last five minutes, Entra ID does not ask for MFA again. The new
+token can still have a new `auth_time` and `acrs` with `c1`. Thus step-up
+cannot see that the user did not give the factor again. Complete a step-up,
+then complete a second step-up within five minutes. If Entra ID does not ask
+for MFA the second time, this setup does not give a new factor at each
+step-up.
+
 Relying-party values: `CLAIM: "acrs"` and `SATISFIED_BY: ["c1"]`. One member
 of `acrs` that matches is enough. Step-up sends no `acr_values`, because
 `CLAIM` is not `acr`.
@@ -355,6 +363,7 @@ References:
 
 - [Developer guide to Conditional Access authentication context](https://learn.microsoft.com/en-us/entra/identity-platform/developer-guide-conditional-access-authentication-context)
 - [Optional claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference)
+- [Sign-in frequency and prompt tolerance](https://learn.microsoft.com/en-us/entra/identity/conditional-access/howto-conditional-access-session-lifetime#prompt-tolerance)
 
 ---
 
