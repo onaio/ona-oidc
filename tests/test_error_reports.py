@@ -1,5 +1,6 @@
 """Tests for module oidc.error_reports"""
 
+import html
 import sys
 import uuid
 from urllib.parse import parse_qs, urlsplit
@@ -21,10 +22,6 @@ from tests.test_stepup import SERVERS
 
 def _failing_hook(request):
     raise RuntimeError("the application hook failed")
-
-
-def _unavailable_session_store():
-    raise ConnectionError("the session store is down")
 
 
 def _rendered_report(request, reporter_class, hook_argument=None) -> str:
@@ -159,12 +156,19 @@ class TestCallbackErrorReports(SimpleTestCase):
         check on it runs its setup again, which raises in the reporter, and
         the report is then not made."""
         request = self._get_callback(CallbackExceptionReporterFilter)
-        user = SimpleLazyObject(_unavailable_session_store)
+        # Made at run time, so only the evaluated setup can show it. With no
+        # space, the report does not wrap it.
+        outage = f"session-store-{uuid.uuid4().hex}-is-down"
+
+        def unavailable_session_store():
+            raise ConnectionError(outage)
+
+        user = SimpleLazyObject(unavailable_session_store)
 
         report = _rendered_report(request, CallbackExceptionReporter, user)
 
         self.assertIn("while evaluating", report)
-        self.assertIn("RuntimeError", report)
+        self.assertIn(f"ConnectionError({outage!r})", html.unescape(report))
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
