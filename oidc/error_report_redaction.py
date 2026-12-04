@@ -1,0 +1,232 @@
+"""Rules that find credentials in the values that an error report shows."""
+
+import re
+from collections import UserList, deque
+from typing import Optional
+from urllib.parse import parse_qsl, unquote_plus, urlencode
+
+from django.conf import settings
+from django.utils.datastructures import MultiValueDict
+from django.views.debug import SafeExceptionReporterFilter
+
+#: Names whose values a report replaces: in a query, in the GET and POST
+#: parameters, in a dict key and in a traceback variable.
+HIDDEN_NAMES = frozenset(
+    {
+        "code",
+        "state",
+        "id_token",
+        "access_token",
+        "refresh_token",
+        "code_verifier",
+        "nonce",
+        "grant",
+        "client_secret",
+        "session_state",
+        "id_token_hint",
+    }
+)
+#: :data:`HIDDEN_NAMES` and the CSRF form field, which gives the CSRF secret.
+#: These names are hidden in a query, in the GET and POST parameters and in
+#: a dict key, but not in a traceback variable.
+PARAMETER_NAMES = HIDDEN_NAMES | {"csrfmiddlewaretoken"}
+
+SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
+# The SSO header carries the library's bearer JWT, and the CSRF middleware
+# puts the CSRF cookie in META. Django's rule does not match these names.
+_HIDDEN_META_KEYS = frozenset({"HTTP_SSO", "CSRF_COOKIE"})
+# A hidden name at the start of a query or after a separator. A fragment
+# starts with "#". HTML writes "&" as "&amp;", which ends with ";".
+_ASSIGNMENT = re.compile(
+    "(?:^|[?&#;])(?:%s)=" % "|".join(map(re.escape, sorted(PARAMETER_NAMES)))
+)
+# How many times text can be percent-encoded and still be found.
+_DECODE_LIMIT = 3
+#: A header name as ``request.headers`` gives it, such as ``Cookie`` or
+#: ``X-Step-Up-Token``. ``str.title()`` puts a capital after a digit, as in
+#: ``X-2Fa-Token``.
+_HEADER_NAME = re.compile(r"[A-Z0-9][A-Za-z0-9]*(?:-[A-Z0-9][A-Za-z0-9]*)*")
+
+
+def holds_secret(text: str) -> bool:
+    """True when ``text``, or a percent-decoded copy of it, assigns a value
+    to one of :data:`PARAMETER_NAMES`."""
+    for _ in range(_DECODE_LIMIT):
+        if _ASSIGNMENT.search(text):
+            return True
+        decoded = unquote_plus(text)
+        if decoded == text:
+            return False
+        text = decoded
+    return bool(_ASSIGNMENT.search(text))
+
+
+def redact_query(query: str) -> str:
+    """``query`` with each value hidden that holds a credential. A value
+    holds one when its name is in :data:`PARAMETER_NAMES`, or when it holds a
+    query with such a name, such as ``next=%2Fcb%3Fcode%3D...``."""
+    pairs = parse_qsl(query, keep_blank_values=True)
+    if any(holds_secret(name) for name, _ in pairs):
+        return SUBSTITUTE
+    redacted = [
+        (name, SUBSTITUTE if holds_secret(f"{name}={value}") else value)
+        for name, value in pairs
+    ]
+    if redacted == pairs:
+        return query
+    return urlencode(redacted, safe="*", errors="backslashreplace")
+
+
+def redact_uri(uri: str) -> str:
+    """``uri`` with its query passed through :func:`redact_query`."""
+    path, separator, query = uri.partition("?")
+    return f"{path}{separator}{redact_query(query)}" if separator else uri
+
+
+def redact_text(text: str) -> str:
+    """``text`` as a URI or as a query. Servers and proxies copy the request
+    line into many headers and variables, such as ``REQUEST_URI``,
+    ``X-Original-URI`` or ``Referer``."""
+    if not holds_secret(text):
+        return text
+    head, separator, _ = text.partition("?")
+    if separator and not holds_secret(head):
+        return redact_uri(text)
+    return redact_query(text)
+
+
+def redact_bytes(value):
+    """``value`` as Latin-1 text through :func:`redact_text`. Latin-1 can
+    decode each byte."""
+    text = bytes(value).decode("latin-1")
+    redacted = redact_text(text)
+    if redacted == text:
+        return value
+    return type(value)(redacted.encode("latin-1"))
+
+
+def redact_key(key):
+    """``key`` through :func:`redact_text` when it is text or bytes. A key
+    can be a URL, such as the first item of ``build_step_up_url``'s
+    result."""
+    if isinstance(key, str):
+        return redact_text(key)
+    if isinstance(key, (bytes, bytearray)):
+        return redact_bytes(key)
+    return key
+
+
+def _redact_parameter(value):
+    return redact_text(value) if isinstance(value, str) else value
+
+
+def is_parameter_name(name) -> bool:
+    return text_of(name) in PARAMETER_NAMES
+
+
+def redact_parameters(
+    parameters: MultiValueDict,
+    redact_value=_redact_parameter,
+    hides_name=is_parameter_name,
+):
+    """A copy of ``parameters``. A name for which ``hides_name`` is true
+    gets the substitute. Each other value goes through ``redact_value``.
+    Each name goes through :func:`redact_key`."""
+    return MultiValueDict(
+        {
+            redact_key(name): (
+                [SUBSTITUTE]
+                if hides_name(name)
+                else [redact_value(value) for value in values]
+            )
+            for name, values in parameters.lists()
+        }
+    )
+
+
+def text_of(key):
+    """``key`` as text when it is bytes, such as a name in a ``parse_qsl``
+    result for bytes. Other keys stay as they are."""
+    if isinstance(key, (bytes, bytearray)):
+        return bytes(key).decode("latin-1")
+    return key
+
+
+def is_hidden_meta_name(key) -> bool:
+    """A META name that Django's rule does not hide, but that holds a
+    credential. A header name that contains ``GRANT`` can hold a step-up
+    grant, such as ``HTTP_X_STEP_UP_GRANT``."""
+    if not isinstance(key, str):
+        return False
+    return key in _HIDDEN_META_KEYS or (key.startswith("HTTP_") and "GRANT" in key)
+
+
+def is_hidden_cookie(key) -> bool:
+    """The session cookie, the CSRF cookie or the library's ``SSO`` cookie,
+    such as in a copy of ``request.COOKIES``."""
+    return isinstance(key, str) and key in {
+        settings.SESSION_COOKIE_NAME,
+        settings.CSRF_COOKIE_NAME,
+        "SSO",
+    }
+
+
+def redact_meta_value(key, value):
+    if is_hidden_meta_name(key):
+        return SUBSTITUTE
+    return redact_text(value) if isinstance(value, str) else value
+
+
+def meta_header_name(key) -> Optional[str]:
+    """The META name of a request header, such as ``HTTP_X_STEP_UP_TOKEN``
+    for ``X-Step-Up-Token``, or None for a key that names no header."""
+    if not isinstance(key, str):
+        return None
+    if key.startswith("HTTP_"):
+        return key
+    if _HEADER_NAME.fullmatch(key):
+        return "HTTP_" + key.upper().replace("-", "_")
+    return None
+
+
+def is_named_pair(value) -> bool:
+    """A ``(name, value)`` tuple, such as an item of a ``parse_qsl`` result
+    or of ``request.GET.items()``. It holds what a dict entry holds."""
+    return (
+        type(value) is tuple
+        and len(value) == 2
+        and isinstance(value[0], (str, bytes, bytearray))
+    )
+
+
+def is_namedtuple(value) -> bool:
+    """Such as a ``urlsplit`` result, whose ``query`` can hold the code."""
+    return isinstance(value, tuple) and hasattr(type(value), "_fields")
+
+
+def is_other_sequence(value) -> bool:
+    """A sequence other than a ``list`` or a ``tuple``, such as a ``deque``,
+    a ``UserList`` or a form's ``ErrorList``. Its repr shows each item."""
+    return (
+        isinstance(value, (list, tuple, deque, UserList))
+        and type(value) not in (list, tuple)
+        and not is_namedtuple(value)
+    )
+
+
+class TypedList(list):
+    """A list of the redacted items of another sequence. Its repr gives the
+    type of that sequence, such as ``<ErrorList: [...]>``."""
+
+    def __init__(self, type_name: str, items):
+        super().__init__(items)
+        self.type_name = type_name
+
+    def __repr__(self):
+        return f"<{self.type_name}: {super().__repr__()}>"
+
+
+def redirect_summary(response) -> str:
+    """A redirect response, whose repr shows the URL with its query."""
+    url = redact_uri(response.url)
+    return f"<{type(response).__name__}: {response.status_code} {url!r}>"

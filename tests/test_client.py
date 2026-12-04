@@ -9,10 +9,10 @@ import sys
 import threading
 import time
 import traceback
-import unittest
+import warnings
 from itertools import product
 from unittest.mock import MagicMock, patch
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
@@ -46,7 +46,13 @@ from oidc.client import (
     set_login_binding_timeout,
     state_cache_key,
 )
+from oidc.stepup import _step_up_state_key, build_step_up_url
+from tests.caches import needs_test_redis
 from tests.error_reports import escaped_frames, reported_locals
+from tests.stepup_fixtures import KEYCLOAK
+
+#: A nonce with the shape that ``login()`` generates.
+LOGIN_NONCE = "n" * 43
 
 OPENID_CONNECT_AUTH_SERVERS = {
     "default": {
@@ -705,6 +711,20 @@ class OpenIDClientTestCase(TestCase):
                 with self.assertRaisesMessage(ImproperlyConfigured, repr(mode)):
                     client_with(mode)
 
+    @patch.object(requests, "post")
+    def test_an_unknown_request_mode_argument_sends_nothing(self, mock_requests_post):
+        """A mode that is neither form_post nor query would send the code and
+        the secret in neither the body nor the URL. The positive half is the
+        form_post and query tests above."""
+        client = OpenIDClient("default")
+        for mode in ("post", "FORM_POST", "", 1):
+            with self.subTest(mode=mode):
+                with self.assertRaisesMessage(ValueError, "request_mode"):
+                    client.retrieve_tokens_using_auth_code(
+                        "auth_code", request_mode=mode
+                    )
+        mock_requests_post.assert_not_called()
+
     def test_requests_timeout_setting(self):
         """``REQUESTS_TIMEOUT`` defaults to ``(5, 30)``. It takes a positive
         number or a pair of them, and anything else fails at construction."""
@@ -749,6 +769,23 @@ class OpenIDClientTestCase(TestCase):
                     ImproperlyConfigured, "NONCE_CACHE_TIMEOUT"
                 ):
                     client_with(timeout)
+
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_sends_the_redirect_uri_it_is_given(
+        self, mock_requests_post
+    ):
+        """The exchange must repeat the authorize request's redirect_uri, which
+        for a step-up is not the login callback."""
+        mock_requests_post.return_value = MagicMock(
+            status_code=200, **{"json.return_value": {"id_token": "id_token"}}
+        )
+
+        OpenIDClient("default").retrieve_tokens_using_auth_code(
+            "auth_code", redirect_uri="https://app.example/stepup/callback"
+        )
+
+        sent = mock_requests_post.call_args.kwargs["data"]
+        self.assertEqual(sent["redirect_uri"], "https://app.example/stepup/callback")
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -1381,20 +1418,20 @@ class OpenIDClientTestCase(TestCase):
         ``cache_nonces=True`` branch, so the value was silently
         dropped when nonces were disabled.
         """
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         client.login(redirect_after="/dashboard")
 
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         decoded = client.verify_and_decode_id_token("h.p.s")
 
         self.assertEqual(decoded[REDIRECT_AFTER_AUTH], "/dashboard")
-        self.assertIsNone(cache.get("n1"))
+        self.assertIsNone(cache.get(LOGIN_NONCE))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -1454,18 +1491,18 @@ class OpenIDClientTestCase(TestCase):
         _mock_from_jwk,
     ):
         """Replaying an ID token after its nonce was verified fails (#143)."""
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         self.assertTrue(client.cache_nonces)
         client.login()
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         self.assertEqual(client.verify_and_decode_id_token("h.p.s")["sub"], "1")
-        self.assertIsNone(cache.get("n1"))
+        self.assertIsNone(cache.get(LOGIN_NONCE))
 
         with self.assertRaises(NonceVerificationFailed):
             client.verify_and_decode_id_token("h.p.s")
@@ -1486,19 +1523,19 @@ class OpenIDClientTestCase(TestCase):
     ):
         """Two requests can read the nonce before either deletes it; the
         one whose delete finds nothing left must fail."""
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         client.login()
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         with patch.object(cache, "delete", return_value=False) as mock_delete:
             with self.assertRaises(NonceVerificationFailed):
                 client.verify_and_decode_id_token("h.p.s")
-        mock_delete.assert_called_once_with("n1")
+        mock_delete.assert_called_once_with(LOGIN_NONCE)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch("oidc.client.RSAAlgorithm.from_jwk")
@@ -1521,6 +1558,7 @@ class OpenIDClientTestCase(TestCase):
             "throttle_login_1.2.3.4": [1, 2, 3],
             "lockout": {"attempts": 5},
             "pkce-nonce": {"auth_server": "pkce", "redirect_after": None},
+            "p" * 43: {"auth_server": "pkce", "redirect_after": None},
         }
         cache.set_many(unrelated)
         client = OpenIDClient("default")
@@ -1530,6 +1568,66 @@ class OpenIDClientTestCase(TestCase):
             with self.assertRaises(NonceVerificationFailed):
                 client.verify_and_decode_id_token("h.p.s")
             self.assertEqual(cache.get(key), value)
+
+
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+@patch("oidc.client.RSAAlgorithm.from_jwk")
+@patch("oidc.client.jwt.get_unverified_header", return_value={"kid": "k1"})
+@patch.object(OpenIDClient, "_retrieve_jwks_related_to_kid", return_value={"k": 1})
+class NonceLookupTestCase(TestCase):
+    """Which cached nonces an ID token can spend."""
+
+    def decode(self, nonce, expected_nonce=None):
+        """Decode a token that carries ``nonce`` for the default server."""
+        claims = {"sub": "1"} if nonce is None else {"sub": "1", "nonce": nonce}
+        with patch("oidc.client.jwt.decode", return_value=claims):
+            return OpenIDClient("default").verify_and_decode_id_token(
+                "h.p.s", expected_nonce=expected_nonce
+            )
+
+    def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
+        """The entry is this server's, so only the shape check refuses it."""
+        entry = {"auth_server": "default", "redirect_after": "/x"}
+        cache.set("123", entry)
+
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode("123")
+
+        self.assertEqual(cache.get("123"), entry)
+
+    def test_a_login_nonce_of_the_right_shape_is_spent(self, *_mocks):
+        """The positive half of the shape check."""
+        cache.set(LOGIN_NONCE, {"auth_server": "default", "redirect_after": "/x"})
+
+        self.assertEqual(self.decode(LOGIN_NONCE)["sub"], "1")
+        self.assertIsNone(cache.get(LOGIN_NONCE))
+
+    def test_the_nonce_login_sends_is_spent_once(self, *_mocks):
+        """The other tests mock ``secrets.token_urlsafe``. Here login makes
+        its own nonce, so the shape check must accept what login sends."""
+        url = OpenIDClient("default").login().url
+        nonce = parse_qs(urlparse(url).query)["nonce"][0]
+        self.assertEqual(cache.get(nonce)["auth_server"], "default")
+
+        self.assertEqual(self.decode(nonce)["sub"], "1")
+        self.assertIsNone(cache.get(nonce))
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode(nonce)
+
+    def test_an_expected_nonce_skips_the_login_cache(self, *_mocks):
+        """A match passes, a mismatch or a missing nonce fails, and the
+        login entry stays in each case."""
+        entry = {"auth_server": "default", "redirect_after": "/x"}
+        cache.set(LOGIN_NONCE, entry)
+
+        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        for nonce in ("m" * 43, None):
+            with (
+                self.subTest(nonce=nonce),
+                self.assertRaises(NonceVerificationFailed),
+            ):
+                self.decode(nonce, LOGIN_NONCE)
+        self.assertEqual(cache.get(LOGIN_NONCE), entry)
 
 
 ID_TOKEN_VALIDATION_AUTH_SERVERS = {
@@ -2250,9 +2348,7 @@ class DatabaseConcurrentClaimLoginBindingTestCase(
         cache.clear()
 
 
-@unittest.skipUnless(
-    os.environ.get("OIDC_TEST_REDIS_URL"), "OIDC_TEST_REDIS_URL is not set"
-)
+@needs_test_redis
 class RedisConcurrentClaimLoginBindingTestCase(_ConcurrentClaimsMixin, TestCase):
     """Tests for method claim_login_binding"""
 
@@ -2328,3 +2424,55 @@ class CheckLoginBindingCacheTestCase(TestCase):
             OPENID_CONNECT_AUTH_SERVERS=NON_ENFORCING_SERVERS,
         ):
             check_login_binding_cache()
+
+
+class FixedPkceClient(OpenIDClient):
+    """A client that makes its PKCE values under the public names."""
+
+    def generate_pkce_code_verifier(self):
+        return "v" * 43
+
+    def generate_pkce_code_challenge(self, code_verifier):
+        return f"challenge-of-{code_verifier}"
+
+
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+class DeprecatedPkceNamesTestCase(TestCase):
+    """The PKCE helpers were renamed. The old names stay for one release."""
+
+    def test_the_old_names_warn_and_give_the_new_results(self):
+        """A caller of the old names keeps working and is told to move."""
+        client = OpenIDClient("pkce")
+
+        with self.assertWarns(DeprecationWarning):
+            verifier = client._generate_pkce_code_verifier()
+        with self.assertWarns(DeprecationWarning):
+            challenge = client._generate_pkce_code_challenge(verifier)
+
+        self.assertEqual(len(verifier), client.pkce_code_verifier_length)
+        self.assertEqual(challenge, client.generate_pkce_code_challenge(verifier))
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={**OPENID_CONNECT_AUTH_SERVERS, "kc": KEYCLOAK}
+    )
+    def test_login_and_step_up_call_the_public_names(self):
+        """An override of a public name sets the challenge in both URLs and
+        the verifier in both cache entries. A call to an old name raises
+        here, because its warning is an error."""
+        verifier = "v" * 43
+        challenge = f"challenge-of-{verifier}"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            login_url = FixedPkceClient("pkce").login().url
+            with patch("oidc.stepup.OpenIDClient", FixedPkceClient):
+                step_up_url, state = build_step_up_url("kc")
+
+        login_query = parse_qs(urlparse(login_url).query)
+        self.assertEqual(login_query["code_challenge"], [challenge])
+        self.assertEqual(cache.get(state_cache_key(login_query["state"][0])), verifier)
+        step_up_query = parse_qs(urlparse(step_up_url).query)
+        self.assertEqual(step_up_query["code_challenge"], [challenge])
+        self.assertEqual(
+            cache.get(_step_up_state_key(state))["code_verifier"], verifier
+        )

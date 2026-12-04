@@ -1,8 +1,14 @@
 """Tests for module oidc.utils"""
 
+import enum
+import math
 import time
+import traceback
+import uuid
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 from django.test.utils import override_settings
@@ -11,9 +17,17 @@ import jwt
 from rest_framework.test import APIRequestFactory
 
 from oidc.utils import (
+    CacheWriteFailed,
+    add_to_cache,
     authenticate_sso,
+    email_claim_is_unverified,
     get_login_query_param_allowlist,
+    has_passed,
     is_safe_login_redirect,
+    is_token,
+    new_token,
+    parse_seconds,
+    plain_text,
     str_to_bool,
 )
 from tests.error_reports import escaped_frames, reported_locals
@@ -247,3 +261,237 @@ class TestStrToBool(TestCase):
             with self.subTest(val=val):
                 with self.assertRaises(ImproperlyConfigured):
                     str_to_bool(val)
+
+
+class TestEmailClaimIsUnverified(TestCase):
+    """Tests for function email_claim_is_unverified"""
+
+    def test_each_shape_of_email_verified(self):
+        """Text and bool values, with and without the require setting."""
+        cases = [
+            ({"email_verified": True}, False, False),
+            ({"email_verified": "true"}, False, False),
+            ({"email_verified": " TRUE "}, False, False),
+            ({"email_verified": False}, False, True),
+            ({"email_verified": "false"}, False, True),
+            ({}, False, False),
+            ({"email_verified": True}, True, False),
+            ({"email_verified": False}, True, True),
+            ({}, True, True),
+        ]
+        for claims, require_claim, unverified in cases:
+            with self.subTest(claims=claims, require_claim=require_claim):
+                self.assertIs(
+                    email_claim_is_unverified(claims, require_claim), unverified
+                )
+
+    def test_an_unset_require_setting_is_returned_as_a_bool(self):
+        """str_to_bool passes None and ints through unchanged."""
+        self.assertIs(email_claim_is_unverified({}, None), False)
+        self.assertIs(email_claim_is_unverified({}, 1), True)
+
+
+class TestParseSeconds(TestCase):
+    """The one reading of every step-up time setting."""
+
+    def test_the_range_is_inclusive(self):
+        """Both ends are valid values."""
+        self.assertEqual(parse_seconds(1, 60), 1)
+        self.assertEqual(parse_seconds(60, 60), 60)
+        self.assertEqual(parse_seconds(0, 60, minimum=0), 0)
+        self.assertIsNone(parse_seconds(0, 60))
+        self.assertIsNone(parse_seconds(61, 60))
+
+    def test_text_of_ascii_digits_is_read_as_the_int(self):
+        """Settings often come from the environment."""
+        self.assertEqual(parse_seconds("60", 60), 60)
+        self.assertEqual(parse_seconds("000300", 600), 300)
+        self.assertEqual(parse_seconds("0" * 5000 + "60", 600), 60)
+
+    def test_anything_else_is_not_seconds(self):
+        """``int()`` accepts padding, underscores and other scripts' digits,
+        and raises for text of more than 4300 digits."""
+        for value in (
+            " 60",
+            "6_0",
+            "\uff16\uff10",
+            "\u00b2",
+            "-1",
+            "9" * 5000,
+            True,
+            1.5,
+            None,
+            [60],
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_seconds(value, 86400))
+
+    def test_an_enum_member_is_read_as_a_plain_int(self):
+        """urlencode sends str() of the value, and str() gives "Seconds.TEN"
+        for a member of an enum that mixes in int."""
+
+        class Seconds(int, enum.Enum):
+            TEN = 10
+
+        seconds = parse_seconds(Seconds.TEN, 60)
+
+        self.assertEqual(str(Seconds.TEN), "Seconds.TEN")
+        self.assertEqual(seconds, 10)
+        self.assertIs(type(seconds), int)
+
+
+class TestAddToCache(TestCase):
+    """Every way a write can fail reaches the caller as CacheWriteFailed."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_a_new_entry_is_stored(self):
+        """The success case, so the failure cases below are not the only
+        outcome."""
+        add_to_cache("new-key", "value", 60, "step-up grant")
+
+        self.assertEqual(cache.get("new-key"), "value")
+
+    def test_an_entry_that_exists_is_a_failed_write(self):
+        """add stores only a new key, so the caller's entry was not stored."""
+        cache.set("taken-key", "first", 60)
+
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("taken-key", "second", 60, "step-up grant")
+        self.assertEqual(cache.get("taken-key"), "first")
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_refused_write_is_a_failed_write(self):
+        """Redis and Memcached report a refused write as False."""
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+    def test_a_confirmed_write_is_not_read_back(self):
+        """A read can go to a replica that does not have the entry yet, as
+        with a database cache behind a primary and replica router. So the
+        result of add is trusted, and a read that fails does not refuse the
+        write."""
+        with patch(
+            "oidc.utils.cache.get", side_effect=ConnectionError("replica")
+        ) as read:
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+        read.assert_not_called()
+        self.assertEqual(cache.get("new-key"), "value")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_a_backend_error_is_logged_without_its_message(self):
+        """The message names the key, and a step-up state key contains the
+        state."""
+        with self.assertLogs("oidc.utils", "ERROR") as logs:
+            with self.assertRaises(CacheWriteFailed) as raised:
+                add_to_cache("secret-key", True, 60, "step-up state")
+
+        self.assertEqual(
+            logs.output,
+            ["ERROR:oidc.utils:could not store the step-up state (ConnectionError)"],
+        )
+        self.assertEqual([record.exc_info for record in logs.records], [None])
+        self.assertNotIn("secret-key", str(raised.exception))
+        # Python always keeps the backend error as the context. Only
+        # "from None" stops a traceback from printing it.
+        self.assertIsInstance(raised.exception.__context__, ConnectionError)
+        self.assertTrue(raised.exception.__suppress_context__)
+        printed = "".join(traceback.format_exception(raised.exception))
+        self.assertNotIn("secret-key", printed)
+
+
+class TestPlainText(TestCase):
+    """Tests for function plain_text"""
+
+    def test_an_enum_member_gives_its_value(self):
+        """str() gives "Level.GOLD" for a member of an enum that mixes in
+        str, though the member equals "gold"."""
+
+        class Level(str, enum.Enum):
+            GOLD = "gold"
+
+        class Rank(int, enum.Enum):
+            TWO = 2
+
+        self.assertEqual(str(Level.GOLD), "Level.GOLD")
+        self.assertEqual(plain_text(Level.GOLD), "gold")
+        self.assertIs(type(plain_text(Level.GOLD)), str)
+        self.assertEqual(plain_text(Rank.TWO), "2")
+
+    def test_other_values_give_their_text(self):
+        """The positive half: text, ints and UUIDs keep the text that str()
+        gives."""
+        value = uuid.uuid4()
+        for item, expected in (("gold", "gold"), (2, "2"), (value, str(value))):
+            with self.subTest(item=item):
+                self.assertEqual(plain_text(item), expected)
+
+    def test_a_bool_is_refused(self):
+        """Python treats True as 1, so a bool would read as the text "1"
+        and could stand for a level or a user id by accident."""
+        self.assertEqual(plain_text(1), "1")
+        for value in (True, False):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                plain_text(value)
+
+
+class TestHasPassed(TestCase):
+    """Tests for function has_passed"""
+
+    def test_a_future_deadline_has_not_passed(self):
+        """The positive half of the checks below. An entry with time left
+        stays valid."""
+        self.assertFalse(has_passed(time.time() + 60))
+
+    def test_a_past_or_unusable_deadline_has_passed(self):
+        """An unusable deadline cannot show that an entry is still valid."""
+        for deadline in (time.time() - 1, None, True, "9999999999", float("nan")):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+    def test_an_infinite_deadline_has_passed(self):
+        """A deadline that never comes would make an entry valid forever."""
+        for deadline in (math.inf, -math.inf):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+    def test_an_int_too_large_for_a_float_has_passed(self):
+        """JSON decodes a 400-digit number as an int, and isfinite() raises
+        for it. Such a deadline is as unusable as an infinite one."""
+        for deadline in (10**400, -(10**400)):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+
+class TestTokens(TestCase):
+    """``is_token`` decides whether a value from a request reaches a cache key."""
+
+    def test_each_new_token_is_accepted_and_unique(self):
+        """A collision would let one flow read another's state."""
+        tokens = {new_token() for _ in range(20)}
+
+        self.assertEqual(len(tokens), 20)
+        self.assertTrue(all(is_token(token) for token in tokens))
+
+    def test_values_of_another_shape_are_refused(self):
+        """Memcached refuses long keys, spaces and control characters."""
+        token = new_token()
+        self.assertTrue(is_token(token))
+        refused = {
+            "too long": token + "a",
+            "too short": token[:-1],
+            "another alphabet": "+" * len(token),
+            "a space": token[:-1] + " ",
+            "a newline": token[:-1] + "\n",
+            "empty": "",
+            "None": None,
+            "an int": 123,
+            "bytes": token.encode(),
+        }
+        for case, value in refused.items():
+            with self.subTest(case):
+                self.assertFalse(is_token(value))

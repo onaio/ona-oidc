@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import secrets
+import warnings
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote, urlencode
 
@@ -25,7 +26,13 @@ import requests
 from jwt.algorithms import RSAAlgorithm
 
 import oidc.settings as default
-from oidc.utils import has_email_address, parse_requests_timeout, str_to_bool
+from oidc.utils import (
+    has_email_address,
+    is_token,
+    new_token,
+    parse_requests_timeout,
+    str_to_bool,
+)
 
 REDIRECT_AFTER_AUTH = "redirect_after_auth"
 REQUEST_MODES = ("form_post", "query")
@@ -305,6 +312,12 @@ ID_TOKEN_LEEWAY_SECONDS = 30
 
 class NonceVerificationFailed(Exception):
     pass
+
+
+def _nonce_matches(presented: Any, expected: str) -> bool:
+    if not expected or not isinstance(presented, str):
+        return False
+    return secrets.compare_digest(presented.encode(), expected.encode())
 
 
 class NoJSONWebKeyFound(Exception):
@@ -640,12 +653,18 @@ class OpenIDClient:
             )
             raise TokenVerificationFailed(f"Failed to validate access token: {reason}")
 
-    def verify_and_decode_id_token(self, id_token: str) -> Optional[dict]:
+    def verify_and_decode_id_token(
+        self, id_token: str, expected_nonce: Optional[str] = None
+    ) -> Optional[dict]:
         """
         Verifies that the received ID Token was signed and sent by the
         Authorization Server and that the client is one of the audiences
         of the key. If ID Token is valid returns a dict containing the tokens
         decoded information.
+
+        A flow that keeps its own nonce passes it as ``expected_nonce``. The
+        token must then carry that nonce, and the nonces that ``login()``
+        caches are not read or consumed.
         """
         unverified_header = jwt.get_unverified_header(id_token)
 
@@ -690,6 +709,10 @@ class OpenIDClient:
         )
         if self.verify_authorized_party:
             self._verify_authorized_party(decoded_token)
+        if expected_nonce is not None:
+            if not _nonce_matches(decoded_token.get("nonce"), expected_nonce):
+                raise NonceVerificationFailed("Failed to verify returned nonce value")
+            return decoded_token
         # ``login()`` caches ``{auth_server, redirect_after}`` under the
         # nonce whenever the caller passes ``next``, even when
         # ``USE_NONCES`` is False. Consume it in both modes so the
@@ -744,8 +767,11 @@ class OpenIDClient:
         whose delete removes the entry gets it, so concurrent replays of
         one ID token cannot both pass. The nonce is echoed back by the
         IdP and can name any cache key, so entries ``login()`` did not
-        write for this provider are left alone.
+        write for this provider are left alone. A nonce that does not have
+        the shape ``login()`` gives it is not looked up.
         """
+        if not is_token(nonce):
+            return None
         cached_data = cache.get(nonce)
         if (
             not isinstance(cached_data, dict)
@@ -760,34 +786,50 @@ class OpenIDClient:
     # names, and locals added later.
     @sensitive_variables()
     def retrieve_tokens_using_auth_code(
-        self, code: str, code_verifier: Optional[str] = None
+        self,
+        code: str,
+        code_verifier: Optional[str] = None,
+        redirect_uri: Optional[str] = None,
+        *,
+        request_mode: Optional[str] = None,
     ) -> dict:
         """
         Obtain an ID Token using the Authorization Code flow
 
         :param code: Authorization code returned by the auth server
         :param code_verifier: Code verifier used in PKCE flow
+        :param redirect_uri: Overrides the configured one. RFC 6749 4.1.3
+            requires it to match the value sent on the authorize request, so
+            a flow that used a different callback, such as step-up, must pass
+            it here or the provider rejects the exchange.
+        :param request_mode: Overrides ``REQUEST_MODE``, for this request
+            only.
         :return: ID Token as a string
+        :raises ValueError: If ``request_mode`` is not None and not one of
+            ``REQUEST_MODES``. No request is sent.
         :raises TokenVerificationFailed: If the token retrieval fails
         """
+        if request_mode is not None and request_mode not in REQUEST_MODES:
+            raise ValueError(f"request_mode must be one of {REQUEST_MODES}")
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         data = {
             "grant_type": "authorization_code",
             "code": code,
             "client_id": self.client_id,
             "client_secret": self.client_secret,
-            "redirect_uri": self.redirect_uri,
+            "redirect_uri": redirect_uri or self.redirect_uri,
         }
 
         if code_verifier is not None:
             data["code_verifier"] = code_verifier
+        mode = self.request_mode if request_mode is None else request_mode
         response = None
         failure_type = None
         try:
             response = requests.post(
                 self.token_endpoint,
-                data=data if self.request_mode == "form_post" else None,
-                params=data if self.request_mode == "query" else None,
+                data=data if mode == "form_post" else None,
+                params=data if mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
             )
@@ -814,7 +856,7 @@ class OpenIDClient:
         )
         raise TokenVerificationFailed("Failed to retrieve ID Token")
 
-    def _generate_pkce_code_verifier(self) -> str:
+    def generate_pkce_code_verifier(self) -> str:
         """
         Generates a code verifier for PKCE
 
@@ -823,7 +865,7 @@ class OpenIDClient:
         length = self.pkce_code_verifier_length
         return secrets.token_urlsafe(length)[:length]
 
-    def _generate_pkce_code_challenge(self, code_verifier: str) -> str:
+    def generate_pkce_code_challenge(self, code_verifier: str) -> str:
         """
         Generates a code challenge for PKCE
 
@@ -831,6 +873,28 @@ class OpenIDClient:
         """
         digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
         return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    def _generate_pkce_code_verifier(self) -> str:
+        """Deprecated: use :meth:`generate_pkce_code_verifier`. An override of
+        this old name is not called."""
+        warnings.warn(
+            "_generate_pkce_code_verifier is deprecated; use "
+            "generate_pkce_code_verifier",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.generate_pkce_code_verifier()
+
+    def _generate_pkce_code_challenge(self, code_verifier: str) -> str:
+        """Deprecated: use :meth:`generate_pkce_code_challenge`. An override
+        of this old name is not called."""
+        warnings.warn(
+            "_generate_pkce_code_challenge is deprecated; use "
+            "generate_pkce_code_challenge",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.generate_pkce_code_challenge(code_verifier)
 
     def login(
         self,
@@ -856,8 +920,8 @@ class OpenIDClient:
             )
 
         if self.use_pkce:
-            code_verifier = self._generate_pkce_code_verifier()
-            code_challenge = self._generate_pkce_code_challenge(code_verifier)
+            code_verifier = self.generate_pkce_code_verifier()
+            code_challenge = self.generate_pkce_code_challenge(code_verifier)
             # ``state`` is generated independently of ``code_challenge`` so an
             # observer of the redirect URL cannot derive one from the other.
             # The state doubles as the cache key for the verifier we'll need
@@ -883,7 +947,7 @@ class OpenIDClient:
             params.append(("state", secrets.token_urlsafe(32)))
 
         if self.cache_nonces or redirect_after:
-            nonce = secrets.token_urlsafe(32)
+            nonce = new_token()
             cache.set(
                 nonce,
                 {"auth_server": self.auth_server, "redirect_after": redirect_after},
