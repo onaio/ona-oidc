@@ -175,6 +175,27 @@ BROKEN = {
     "a SATISFIED_BY level with a zero-width space": _case(
         _with_step_up(SATISFIED_BY=["gold\u200b"])
     ),
+    "no CLIENT_ID": _case(_with_server(CLIENT_ID=None)),
+    "a CLIENT_ID that is not text": _case(_with_server(CLIENT_ID=42)),
+    "a padded CLIENT_ID": _case(_with_server(CLIENT_ID="app ")),
+    "a CLIENT_ID with a zero-width space": _case(_with_server(CLIENT_ID="ap\u200bp")),
+    "a CLIENT_SECRET with a line break at the end": _case(
+        _with_server(CLIENT_SECRET="secret\n")
+    ),
+    "a CLIENT_SECRET that is not text": _case(_with_server(CLIENT_SECRET=1234)),
+    "a SCOPE without openid": _case(_with_server(SCOPE="profile email")),
+    "a SCOPE that is a list": _case(_with_server(SCOPE=["openid", "email"])),
+    "a SCOPE with two spaces between values": _case(
+        _with_server(SCOPE="openid  email")
+    ),
+    "an infinite REQUESTS_TIMEOUT": _case(_with_server(REQUESTS_TIMEOUT=float("inf"))),
+    "a REQUESTS_TIMEOUT over five minutes": _case(
+        _with_server(REQUESTS_TIMEOUT=(5, 301))
+    ),
+    "a PKCE verifier length with padding": _case(
+        _with_server(PKCE_CODE_VERIFIER_LENGTH=" 64")
+    ),
+    "a step-up server whose name is not text": _case({"kc": KEYCLOAK, 7: KEYCLOAK}),
 }
 
 
@@ -310,6 +331,50 @@ class TestOneRuleList(TestCase):
                     build_step_up_url("kc")
                 self.assertIn(problems[0], str(raised.exception))
                 store.assert_not_called()
+
+    def test_unset_client_secret_and_scope_are_accepted(self):
+        """A public client with PKCE has no secret. Without SCOPE the client
+        sends the default, openid."""
+        without_scope = {k: v for k, v in KEYCLOAK.items() if k != "SCOPE"}
+        for case, server in (
+            ("no CLIENT_SECRET", {**KEYCLOAK, "CLIENT_SECRET": None}),
+            ("an empty CLIENT_SECRET", {**KEYCLOAK, "CLIENT_SECRET": ""}),
+            ("no SCOPE", without_scope),
+        ):
+            with self.subTest(case), override_settings(**_case({"kc": server})):
+                self.assertEqual(step_up_problems("kc"), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_the_client_secret_is_not_in_the_problem(self):
+        """The check prints its errors, and the builder raises with them."""
+        secret = "s3cr3t-value"
+        with override_settings(**_case(_with_server(CLIENT_SECRET=f"{secret}\n"))):
+            problems = step_up_problems("kc")
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("CLIENT_SECRET", problems[0])
+        self.assertNotIn(secret, problems[0])
+
+    def test_a_pkce_verifier_length_of_digit_text_is_accepted(self):
+        """Login reads the length with int(), and settings often come from
+        the environment. The flow stores a verifier of that length."""
+        with override_settings(**_case(_with_server(PKCE_CODE_VERIFIER_LENGTH="96"))):
+            self.assertEqual(step_up_problems("kc"), [])
+            _, state = build_step_up_url("kc")
+
+        verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+        self.assertEqual(len(verifier), 96)
+
+    def test_a_requests_timeout_up_to_five_minutes_is_accepted(self):
+        """The positive half of the REQUESTS_TIMEOUT rows."""
+        for timeout in (300, 2.5, (5, 300)):
+            with (
+                self.subTest(timeout=timeout),
+                override_settings(**_case(_with_server(REQUESTS_TIMEOUT=timeout))),
+            ):
+                self.assertEqual(step_up_problems("kc"), [])
 
     def test_a_list_of_issuers_is_accepted(self):
         """A multi-tenant Microsoft Entra ID app accepts the issuer of each

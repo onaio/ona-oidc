@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core.cache.backends.dummy import DummyCache
 from django.utils.module_loading import import_string
 
+from oidc import settings as default_settings
 from oidc.client import OpenIDClient
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
@@ -21,8 +22,10 @@ from oidc.stepup_rules import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
+    client_problems,
     endpoint_query_problem,
     is_http_url,
+    is_text,
     is_word,
     issuer_problem,
     origin_of,
@@ -35,6 +38,8 @@ from oidc.stepup_rules import (
 )
 from oidc.stepup_subject import claim_map_problem, subject_binding
 from oidc.utils import parse_seconds
+
+_DEFAULT_SERVER = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
 
 
 def server_settings(auth_server: Any) -> Mapping:
@@ -80,6 +85,7 @@ def server_problems(auth_server: Any) -> List[str]:
         _jwks_endpoint_problem(server),
         issuer_problem(server),
         pkce_length_problem(server),
+        *client_problems(server, _DEFAULT_SERVER["SCOPE"]),
         text_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),
         text_problem(block, "SUBJECT_FIELD", optional=True),
@@ -117,7 +123,30 @@ def deployment_problems() -> List[str]:
         )
     problems.extend(_cache_problems())
     problems.append(claim_map_problem())
+    problems.append(_server_name_problem())
     return [problem for problem in problems if problem]
+
+
+def _server_name_problem() -> Optional[str]:
+    """The state stores the server name, and the callback refuses a state
+    whose name is not text with ``state_unknown``. A blank name means that
+    no server is found."""
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
+    if not isinstance(servers, Mapping):
+        return None
+    bad = [
+        name
+        for name, server in servers.items()
+        if isinstance(server, Mapping)
+        and server.get("STEP_UP")
+        and not (is_text(name) and name.strip())
+    ]
+    if not bad:
+        return None
+    return (
+        "each auth server with a STEP_UP block must have a name that is text, "
+        f"not {', '.join(repr(name) for name in bad)}"
+    )
 
 
 def _client_problem(auth_server: Any) -> Optional[str]:

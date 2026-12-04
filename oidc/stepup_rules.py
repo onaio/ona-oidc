@@ -168,16 +168,79 @@ def endpoint_query_problem(endpoint: str) -> Optional[str]:
 def pkce_length_problem(server) -> Optional[str]:
     """RFC 7636 section 4.1 allows a code verifier of 43 to 128 characters.
     Login uses the length only with ``USE_PKCE``, but step-up always uses
-    PKCE. An unset length gives the default."""
+    PKCE. An unset length gives the default. Text of ASCII digits, such as
+    ``"64"``, is accepted, as for the time settings."""
     if "PKCE_CODE_VERIFIER_LENGTH" not in server:
         return None
-    length = server["PKCE_CODE_VERIFIER_LENGTH"]
-    is_int = isinstance(length, int) and not isinstance(length, bool)
-    if is_int and 43 <= length <= 128:
+    if parse_seconds(server["PKCE_CODE_VERIFIER_LENGTH"], 128, 43) is not None:
         return None
     return (
-        "PKCE_CODE_VERIFIER_LENGTH must be an int from 43 to 128, because "
-        "step-up always uses PKCE"
+        "PKCE_CODE_VERIFIER_LENGTH must be an int, or text of digits, from 43 "
+        "to 128, because step-up always uses PKCE"
+    )
+
+
+#: The longest wait for the provider, in seconds. ``requests`` raises
+#: ``OverflowError`` for an infinite or very large time, after the user
+#: proves a factor.
+REQUESTS_TIMEOUT_LIMIT_SECONDS = 5 * 60
+
+
+def client_problems(server, default_scope: str) -> Tuple[Optional[str], ...]:
+    """The problems with the login settings that the code exchange sends.
+    The provider refuses each one only after the user proves a factor."""
+    return (
+        _client_id_problem(server.get("CLIENT_ID")),
+        _client_secret_problem(server.get("CLIENT_SECRET")),
+        _scope_problem(server.get("SCOPE") or default_scope),
+        _requests_timeout_problem(server.get("REQUESTS_TIMEOUT")),
+    )
+
+
+def _client_id_problem(client_id: Any) -> Optional[str]:
+    """The ID token check compares ``aud`` with the ID exactly."""
+    if is_word(client_id):
+        return None
+    return "CLIENT_ID must be text with no space or hidden character"
+
+
+def _client_secret_problem(secret: Any) -> Optional[str]:
+    """A secret from a file or a secret store can end with a line break.
+    The message does not show the secret."""
+    if secret is None or secret == "":
+        return None
+    if is_text(secret) and not has_space_or_hidden(secret[0] + secret[-1]):
+        return None
+    return "CLIENT_SECRET must be text with no space or hidden character at either end"
+
+
+def _scope_problem(scope: Any) -> Optional[str]:
+    """Without ``openid``, the provider sends no ID token."""
+    if is_word_list(scope) and "openid" in scope.split(" "):
+        return None
+    return (
+        "SCOPE must be text of values with one space between each, and no "
+        "other space or hidden character, and it must include openid"
+    )
+
+
+def _requests_timeout_problem(timeout: Any) -> Optional[str]:
+    """``OpenIDClient`` refuses a time that is not a positive number, so
+    only a positive time is checked here."""
+    times = timeout if isinstance(timeout, (list, tuple)) else [timeout]
+    too_long = [
+        value
+        for value in times
+        if isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0
+        and not value <= REQUESTS_TIMEOUT_LIMIT_SECONDS
+    ]
+    if not too_long:
+        return None
+    return (
+        "REQUESTS_TIMEOUT must be at most "
+        f"{REQUESTS_TIMEOUT_LIMIT_SECONDS} seconds, and finite"
     )
 
 

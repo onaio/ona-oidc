@@ -265,8 +265,8 @@ names on every step-up.
 Step-up always uses the authorization code flow with S256 PKCE, whatever
 the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
 are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
-an int from 43 to 128. For the default, leave the setting out. Step-up
-refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
+an int or text of digits, such as `"64"`, from 43 to 128. For the default,
+leave the setting out. Step-up refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
 `TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are absolute http or https
 URLs, and the provider client must allow the code flow. The server must
 also set `ISSUER` (see [ID token validation](#id-token-validation)). The
@@ -276,6 +276,15 @@ or hidden character anywhere. A hidden character is one that does not
 print, such as a control character, a zero-width space or a byte order
 mark. The `oidc.E003` system check and
 `build_step_up_url` refuse a URL that does not.
+
+The code exchange sends the login settings of the server, so step-up
+checks them too. `CLIENT_ID` must be text with no space or hidden
+character. When `CLIENT_SECRET` is set, it must have no space or hidden
+character at either end. A secret from a file often ends with a line
+break. The error does not show the secret. `SCOPE` must include `openid`,
+with one space between each value. `REQUESTS_TIMEOUT` must be at most 300
+seconds. The name of a server with a `STEP_UP` block must be text that is
+not blank, because the state stores it.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
