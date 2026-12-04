@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.conf import global_settings, settings
 from django.core.checks import run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
@@ -809,3 +810,35 @@ class TestChecksSurviveBadServers(TestCase):
         self.assertEqual(check_step_up_subject_field_exists(), [])
         self.assertEqual(check_step_up_email_is_verified(), [])
         self.assertEqual(check_step_up_subject_is_not_a_username(), [])
+
+
+def _oidc_message_ids():
+    """The ids of the oidc messages that all registered checks give"""
+    return sorted(m.id for m in run_checks() if (m.id or "").startswith("oidc."))
+
+
+class TestChecksWithoutStepUp(SimpleTestCase):
+    """An upgrade that adds no STEP_UP block must give no new message."""
+
+    def test_the_test_settings_give_no_oidc_message(self):
+        """The test settings have auth servers and no STEP_UP block, with
+        Django's error reporter and filter, a local-memory cache and no
+        STEP_UP_POPUP_ORIGIN. A STEP_UP block makes oidc.W002, oidc.W004 and
+        oidc.W008 fire on these settings. Thus the "no step-up" guard of
+        each check keeps them silent."""
+        servers = settings.OPENID_CONNECT_AUTH_SERVERS
+        self.assertTrue(servers)
+        self.assertFalse(any("STEP_UP" in server for server in servers.values()))
+        for name in ("DEFAULT_EXCEPTION_REPORTER", "DEFAULT_EXCEPTION_REPORTER_FILTER"):
+            self.assertEqual(getattr(settings, name), getattr(global_settings, name))
+        self.assertFalse(hasattr(settings, "STEP_UP_POPUP_ORIGIN"))
+        self.assertEqual(
+            settings.CACHES["default"]["BACKEND"],
+            "django.core.cache.backends.locmem.LocMemCache",
+        )
+
+        self.assertEqual(_oidc_message_ids(), [])
+
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS={**servers, "kc": KEYCLOAK}):
+            with_step_up = set(_oidc_message_ids())
+        self.assertLessEqual({"oidc.W002", "oidc.W004", "oidc.W008"}, with_step_up)
