@@ -8,6 +8,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
+from django.views.debug import SafeExceptionReporterFilter
 
 from oidc import stepup
 from oidc.stepup import build_step_up_url, step_up_state_auth_server
@@ -593,6 +594,39 @@ class TestStepUpCallbackMixin(TestCase):
         reported = str(reported_locals(frames[0]))
         for value in (state, "ana@example.org"):
             self.assertNotIn(value, reported)
+
+    def test_an_error_report_leaves_out_the_popup_callback_code_and_state(self):
+        """Django reads the nearest decorated caller frame. No caller here
+        is decorated, so only the method's own decorator hides its locals."""
+        from oidc.stepup_viewsets import StepUpCallbackMixin
+
+        class View(StepUpCallbackMixin):
+            step_up_popup_origin = "https://app.example"
+
+            def verify_step_up_context(self, request, context):
+                return None
+
+            def on_step_up_verified(self, request, claims, context):
+                raise RuntimeError("application failure")
+
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        frames = escaped_frames(
+            lambda: self._complete(
+                View(),
+                self._fresh(acr="gold", email="ana@example.org"),
+                state,
+                method="step_up_popup_callback",
+            ),
+            RuntimeError,
+            "step_up_popup_callback",
+        )
+
+        self.assertEqual(frames[0].f_locals.get("code"), "code")
+        self.assertEqual(frames[0].f_locals.get("state"), state)
+        reported = reported_locals(frames[0])
+        hidden = SafeExceptionReporterFilter.cleansed_substitute
+        self.assertEqual(reported["code"], hidden)
+        self.assertEqual(reported["state"], hidden)
 
 
 @override_settings(

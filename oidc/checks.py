@@ -201,17 +201,19 @@ def _verifies_no_email(block, server) -> bool:
     ):
         return False
     binding = _subject_binding(block)
-    return bool(
-        binding
-        and binding[0] in ("email", "emails")
-        and not _server_requires_email_verified(server)
-    )
+    if not binding:
+        return False
+    # email_verified covers only the email claim, not the emails list.
+    if binding[0] == "emails":
+        return True
+    return binding[0] == "email" and not _server_requires_email_verified(server)
 
 
 def check_step_up_email_is_verified(app_configs=None, **kwargs):
     """With the opt-out and the server defaults, no check covers the address.
-    An identity that holds the user's address unverified then passes step-up
-    with its own factor."""
+    The server settings never cover an ``emails`` binding. An identity that
+    holds the user's address unverified then passes step-up with its own
+    factor."""
     servers = _auth_servers()
     offenders = sorted(
         name
@@ -224,14 +226,17 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
         Warning(
             "Step-up does not check that the address is verified, for: "
             f"{', '.join(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
-            "False and the server does not require email_verified, so an "
-            "unverified address at the provider passes step-up.",
+            "False, and the server does not require email_verified or the "
+            "binding is by the emails list. An unverified address at the "
+            "provider then passes step-up.",
             hint=(
                 "Remove the opt-out, or set REQUIRE_VERIFIED_EMAIL to True on "
                 "a server whose provider sends email_verified. "
                 "CHECK_EMAIL_VERIFIED alone passes a token with no "
-                "email_verified claim. Silence oidc.W006 only when the "
-                "provider proves address ownership in a different way."
+                "email_verified claim. For an emails binding, the server "
+                "setting does not help: email_verified covers only the email "
+                "claim, so remove the opt-out. Silence oidc.W006 only when "
+                "the provider proves address ownership in a different way."
             ),
             id="oidc.W006",
         )

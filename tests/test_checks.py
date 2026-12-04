@@ -13,6 +13,7 @@ from oidc.checks import (
     check_step_up_popup_origin_is_set,
     check_step_up_subject_field_exists,
 )
+from oidc.stepup import subject_binding
 from tests.test_stepup import KEYCLOAK, SERVERS
 
 BODY_MODE_SERVERS = {
@@ -619,6 +620,27 @@ class TestEmailVerificationCheck(TestCase):
                 self.assertEqual(warning.id, "oidc.W006")
                 self.assertIn("set REQUIRE_VERIFIED_EMAIL to True", warning.hint)
 
+    def test_an_emails_binding_is_reported_whatever_the_server_requires(self):
+        """email_verified covers only the email claim. A token can mark its
+        own email claim verified and list the user's address in emails."""
+        listed = {"MAP_CLAIM_TO_MODEL": {"emails": "email"}}
+        for claim, viewset_config in (("emails", {}), (None, listed)):
+            opted_out = _with_step_up(SUBJECT_CLAIM=claim, REQUIRE_VERIFIED_EMAIL=False)
+            servers = {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": True}}
+            with (
+                self.subTest(claim=claim),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=servers,
+                    OPENID_CONNECT_VIEWSET_CONFIG=viewset_config,
+                ),
+            ):
+                self.assertEqual(subject_binding(servers["kc"]["STEP_UP"])[0], "emails")
+
+                [warning] = check_step_up_email_is_verified()
+
+                self.assertEqual(warning.id, "oidc.W006")
+                self.assertIn("emails", warning.hint)
+
     def test_a_server_value_that_login_refuses_is_silent(self):
         """OpenIDClient raises ImproperlyConfigured for it, so no step-up
         completes on that server."""
@@ -635,11 +657,13 @@ class TestEmailVerificationCheck(TestCase):
         """The step-up check, a server that requires the claim, or a binding
         that is not by email."""
         opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
+        by_default = _with_step_up(SUBJECT_CLAIM=None, REQUIRE_VERIFIED_EMAIL=False)
         for servers in (
             _with_step_up(),
             _with_step_up(REQUIRE_VERIFIED_EMAIL=True),
             {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": True}},
             {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": "true"}},
+            {"kc": {**by_default["kc"], "REQUIRE_VERIFIED_EMAIL": True}},
             {
                 "kc": {
                     **opted_out["kc"],
