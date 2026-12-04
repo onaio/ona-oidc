@@ -115,9 +115,19 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
     return uri if isinstance(uri, str) and uri.strip() else None
 
 
-def step_up_state_auth_server(state: str) -> Optional[str]:
-    """The auth server an outstanding step-up was started against."""
-    stashed = _read_state(_step_up_state_key(state)) if is_token(state) else None
+def step_up_state_auth_server(state: str, unreadable: Any = None) -> Any:
+    """The auth server an outstanding step-up was started against.
+
+    None when no outstanding state matches. ``unreadable`` when the cache
+    cannot be reached, which is None by default. Pass another value to tell
+    the two apart. A fallback to a default server after a failed read can
+    refuse a valid flow.
+    """
+    if not is_token(state):
+        return None
+    stashed = _read_state(_step_up_state_key(state))
+    if stashed is _UNREADABLE:
+        return unreadable
     return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
 
 

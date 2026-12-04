@@ -30,6 +30,8 @@ from oidc.utils import CacheWriteFailed
 
 logger = logging.getLogger(__name__)
 
+_STATE_UNREADABLE = object()
+
 
 class StepUpCallbackMixin:
     """Redeem, verify, and hand the verified claims to the application.
@@ -104,11 +106,11 @@ class StepUpCallbackMixin:
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
         returns."""
-        auth_server = (
-            auth_server
-            or step_up_state_auth_server(state)
-            or self.step_up_auth_server()
-        )
+        if not auth_server:
+            stashed = step_up_state_auth_server(state, unreadable=_STATE_UNREADABLE)
+            if stashed is _STATE_UNREADABLE:
+                return None, "storage_failed"
+            auth_server = stashed or self.step_up_auth_server()
         if not auth_server:
             logger.warning("step-up: no auth server carries a STEP_UP block")
             return None, "step_up_unavailable"

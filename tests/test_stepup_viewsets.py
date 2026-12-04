@@ -431,6 +431,46 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIsNone(reason)
         self.assertEqual(result, "granted:reveal")
 
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": KEYCLOAK, "kc2": KEYCLOAK})
+    def test_an_unreadable_state_server_is_a_storage_failure(self):
+        """A fallback to the default server would refuse a flow started
+        against the second one as ``state_unknown`` once the cache answers.
+        The flow stays open, so it completes after the outage."""
+        self.assertEqual(stepup.find_step_up_auth_server(), "kc")
+        view = self._view()
+        _, state = build_step_up_url("kc2", context={"audience": "reveal"})
+        real_get = cache.get
+        reads = []
+
+        def get_that_fails_first(key, *args, **kwargs):
+            reads.append(key)
+            if len(reads) == 1:
+                raise ConnectionError
+            return real_get(key, *args, **kwargs)
+
+        with (
+            patch.object(cache, "get", side_effect=get_that_fails_first),
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as exchange,
+            patch.object(view, "verify_step_up_context") as context_check,
+            self.assertLogs("oidc.stepup", "ERROR"),
+        ):
+            outcome = view.complete_step_up(SimpleNamespace(user=None), "code", state)
+
+        self.assertEqual(outcome, (None, "storage_failed"))
+        self.assertEqual(len(reads), 1)
+        exchange.assert_not_called()
+        context_check.assert_not_called()
+        self.assertEqual(step_up_state_auth_server(state), "kc2")
+        result, reason = self._complete(
+            view,
+            self._fresh(acr="gold", email="ana@example.org"),
+            state,
+            auth_server=None,
+        )
+        self.assertEqual((result, reason), ("granted:reveal", None))
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}})
     def test_no_step_up_server_is_reported_as_unavailable(self):
         """No server to redeem against is its own reason."""
