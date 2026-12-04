@@ -123,6 +123,7 @@ class TestGrantCacheCheck(TestCase):
         warnings = check_step_up_grants_use_a_shared_cache()
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
+        self.assertIn("the database cache", warnings[0].hint)
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=SERVERS,
