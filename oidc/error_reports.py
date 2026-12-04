@@ -16,7 +16,9 @@ from rest_framework.request import Request
 
 from oidc.error_report_redaction import (
     HIDDEN_NAMES,
+    PARAMETER_NAMES,
     SUBSTITUTE,
+    TypedList,
     is_hidden_cookie,
     is_hidden_meta_name,
     is_named_pair,
@@ -24,6 +26,7 @@ from oidc.error_report_redaction import (
     is_other_sequence,
     meta_header_name,
     redact_bytes,
+    redact_key,
     redact_meta_value,
     redact_parameters,
     redact_text,
@@ -43,8 +46,8 @@ def _not_shown(value) -> str:
 def _is_container(value) -> bool:
     return (
         isinstance(value, Mapping)
-        or type(value) in (list, tuple)
-        or is_namedtuple(value)
+        or isinstance(value, (list, tuple))
+        or is_other_sequence(value)
     )
 
 
@@ -116,7 +119,7 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return redact_text(value)
         if isinstance(value, (bytes, bytearray)):
             return redact_bytes(value)
-        if isinstance(value, ValuesView) or is_other_sequence(value):
+        if isinstance(value, ValuesView):
             # A value without its key cannot show which rule applies.
             return _not_shown(value)
         if isinstance(value, (set, frozenset, MappingView)):
@@ -136,13 +139,13 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     def _cleanse_container(self, request, value, depth):
         if isinstance(value, MultiValueDict):
             return redact_parameters(
-                value, lambda item: self._cleanse(request, item, depth)
+                value, lambda item: self._cleanse(request, item, depth), self._hides_key
             )
         if isinstance(value, Mapping):
             return self._cleanse_mapping(request, value, depth)
         if is_named_pair(value):
             key, item = value
-            return (key, self._cleanse_entry(request, key, item, depth))
+            return (redact_key(key), self._cleanse_entry(request, key, item, depth))
         if is_namedtuple(value):
             return value._replace(
                 **{
@@ -150,7 +153,10 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
                     for name, item in zip(value._fields, value)
                 }
             )
-        return type(value)(self._cleanse(request, item, depth) for item in value)
+        items = [self._cleanse(request, item, depth) for item in value]
+        if type(value) in (list, tuple):
+            return type(value)(items)
+        return TypedList(type(value).__name__, items)
 
     def _cleanse_mapping(self, request, mapping, depth):
         """A plain dict of the entries. The repr of a mapping that is not a
@@ -161,17 +167,27 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         except Exception:  # pylint: disable=broad-exception-caught
             return f"<{type(mapping).__name__}: not readable>"
         return {
-            key: self._cleanse_entry(request, key, item, depth) for key, item in items
+            redact_key(key): self._cleanse_entry(request, key, item, depth)
+            for key, item in items
         }
 
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``
         or a ``parse_qs`` result, ``request.META`` or a copy of
-        ``request.COOKIES``. A bytes key gets the rule for its text."""
-        name = text_of(key)
-        if name in HIDDEN_NAMES or is_hidden_cookie(name) or self._is_hidden_name(name):
+        ``request.COOKIES``."""
+        if self._hides_key(key):
             return SUBSTITUTE
         return self._cleanse(request, item, depth)
+
+    def _hides_key(self, key) -> bool:
+        """The rule for a key of a dict, a ``QueryDict`` or a pair. A bytes
+        key gets the rule for its text."""
+        name = text_of(key)
+        return (
+            name in PARAMETER_NAMES
+            or is_hidden_cookie(name)
+            or self._is_hidden_name(name)
+        )
 
     def _is_hidden_name(self, key) -> bool:
         """Django's rule for settings and the META table, for an upper-case

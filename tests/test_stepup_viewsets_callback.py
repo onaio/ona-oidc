@@ -661,6 +661,8 @@ class TestStepUpCallbackMixin(TestCase):
 
         for failure in ({"return_value": False}, {"side_effect": ConnectionError}):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
+            # A token from before this flow started is auth_time_stale.
+            claims = self._fresh(acr="gold", email="ana@example.org")
             with (
                 self.subTest(failure=failure),
                 patch("oidc.utils.cache.add", **failure),

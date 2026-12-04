@@ -23,16 +23,22 @@ HIDDEN_NAMES = frozenset(
         "grant",
         "client_secret",
         "session_state",
+        "id_token_hint",
     }
 )
+#: :data:`HIDDEN_NAMES` and the CSRF form field, which gives the CSRF secret.
+#: These names are hidden in a query, in the GET and POST parameters and in
+#: a dict key, but not in a traceback variable.
+PARAMETER_NAMES = HIDDEN_NAMES | {"csrfmiddlewaretoken"}
 
 SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # The SSO header carries the library's bearer JWT, and the CSRF middleware
 # puts the CSRF cookie in META. Django's rule does not match these names.
 _HIDDEN_META_KEYS = frozenset({"HTTP_SSO", "CSRF_COOKIE"})
-# A hidden name at the start of a query or after a separator.
+# A hidden name at the start of a query or after a separator. A fragment
+# starts with "#". HTML writes "&" as "&amp;", which ends with ";".
 _ASSIGNMENT = re.compile(
-    "(?:^|[?&])(?:%s)=" % "|".join(map(re.escape, sorted(HIDDEN_NAMES)))
+    "(?:^|[?&#;])(?:%s)=" % "|".join(map(re.escape, sorted(PARAMETER_NAMES)))
 )
 # How many times text can be percent-encoded and still be found.
 _DECODE_LIMIT = 3
@@ -44,7 +50,7 @@ _HEADER_NAME = re.compile(r"[A-Z0-9][A-Za-z0-9]*(?:-[A-Z0-9][A-Za-z0-9]*)*")
 
 def holds_secret(text: str) -> bool:
     """True when ``text``, or a percent-decoded copy of it, assigns a value
-    to one of :data:`HIDDEN_NAMES`."""
+    to one of :data:`PARAMETER_NAMES`."""
     for _ in range(_DECODE_LIMIT):
         if _ASSIGNMENT.search(text):
             return True
@@ -57,7 +63,7 @@ def holds_secret(text: str) -> bool:
 
 def redact_query(query: str) -> str:
     """``query`` with each value hidden that holds a credential. A value
-    holds one when its name is in :data:`HIDDEN_NAMES`, or when it holds a
+    holds one when its name is in :data:`PARAMETER_NAMES`, or when it holds a
     query with such a name, such as ``next=%2Fcb%3Fcode%3D...``."""
     pairs = parse_qsl(query, keep_blank_values=True)
     if any(holds_secret(name) for name, _ in pairs):
@@ -99,18 +105,38 @@ def redact_bytes(value):
     return type(value)(redacted.encode("latin-1"))
 
 
+def redact_key(key):
+    """``key`` through :func:`redact_text` when it is text or bytes. A key
+    can be a URL, such as the first item of ``build_step_up_url``'s
+    result."""
+    if isinstance(key, str):
+        return redact_text(key)
+    if isinstance(key, (bytes, bytearray)):
+        return redact_bytes(key)
+    return key
+
+
 def _redact_parameter(value):
     return redact_text(value) if isinstance(value, str) else value
 
 
-def redact_parameters(parameters: MultiValueDict, redact_value=_redact_parameter):
-    """A copy of ``parameters``. A name in :data:`HIDDEN_NAMES` gets the
-    substitute. Each other value goes through ``redact_value``."""
+def is_parameter_name(name) -> bool:
+    return text_of(name) in PARAMETER_NAMES
+
+
+def redact_parameters(
+    parameters: MultiValueDict,
+    redact_value=_redact_parameter,
+    hides_name=is_parameter_name,
+):
+    """A copy of ``parameters``. A name for which ``hides_name`` is true
+    gets the substitute. Each other value goes through ``redact_value``.
+    Each name goes through :func:`redact_key`."""
     return MultiValueDict(
         {
-            name: (
+            redact_key(name): (
                 [SUBSTITUTE]
-                if text_of(name) in HIDDEN_NAMES
+                if hides_name(name)
                 else [redact_value(value) for value in values]
             )
             for name, values in parameters.lists()
@@ -179,14 +205,25 @@ def is_namedtuple(value) -> bool:
 
 
 def is_other_sequence(value) -> bool:
-    """A sequence that the filter does not read, such as a ``deque``, a
-    ``UserList`` or a subclass of ``list`` or ``tuple``. Its repr shows each
-    item."""
+    """A sequence other than a ``list`` or a ``tuple``, such as a ``deque``,
+    a ``UserList`` or a form's ``ErrorList``. Its repr shows each item."""
     return (
         isinstance(value, (list, tuple, deque, UserList))
         and type(value) not in (list, tuple)
         and not is_namedtuple(value)
     )
+
+
+class TypedList(list):
+    """A list of the redacted items of another sequence. Its repr gives the
+    type of that sequence, such as ``<ErrorList: [...]>``."""
+
+    def __init__(self, type_name: str, items):
+        super().__init__(items)
+        self.type_name = type_name
+
+    def __repr__(self):
+        return f"<{self.type_name}: {super().__repr__()}>"
 
 
 def redirect_summary(response) -> str:

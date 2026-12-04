@@ -5,12 +5,15 @@ import uuid
 from collections import UserList, deque
 from collections.abc import Mapping
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, quote
+from urllib.parse import parse_qsl, quote, urlencode
 
+from django import forms
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.forms.utils import ErrorList
 from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
-from django.utils.datastructures import ImmutableList
+from django.utils.datastructures import ImmutableList, MultiValueDict
 from django.views.debug import SafeExceptionReporterFilter
 
 from oidc.error_reports import (
@@ -33,6 +36,7 @@ HIDDEN_NAMES = (
     "grant",
     "client_secret",
     "session_state",
+    "id_token_hint",
 )
 
 
@@ -56,6 +60,28 @@ class _PairsMapping(Mapping):
 
     def __repr__(self):
         return f"<_PairsMapping {self.pairs!r}>"
+
+
+class _ListSubclass(list):
+    pass
+
+
+class _TupleSubclass(tuple):
+    pass
+
+
+def _form_errors(error):
+    """The errors of a form field whose check gives ``error``."""
+
+    class _NameForm(forms.Form):
+        name = forms.CharField()
+
+        def clean_name(self):
+            raise ValidationError(error)
+
+    form = _NameForm({"name": "taken"})
+    form.is_valid()
+    return form.errors["name"]
 
 
 def _failing_exchange(values):
@@ -158,6 +184,26 @@ class TestErrorReportRedaction(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 self.assertIn(self.lang, report)
 
+    def test_a_query_dict_hides_the_keys_that_a_dict_hides(self):
+        """A cookie name, a header name and an upper-case name that Django
+        hides in its settings table. Other keys stay."""
+        hidden = _values("sessionid", "X-Step-Up-Token", "CLIENT_SECRET")
+        shown = _values("lang", "CLIENT_ID")
+        fields = hidden | shown
+        for shape, local in (
+            ("MultiValueDict", MultiValueDict({k: [v] for k, v in fields.items()})),
+            ("QueryDict", QueryDict(urlencode(fields))),
+        ):
+            with self.subTest(shape=shape):
+                self.assertEqual(local["sessionid"], hidden["sessionid"])
+
+                report = self._report(self._request(), local)
+
+                for value in hidden.values():
+                    self.assertNotIn(value, report)
+                for value in shown.values():
+                    self.assertIn(value, report)
+
     def test_a_query_dict_below_the_depth_limit_is_not_shown(self):
         """A ``QueryDict`` follows the depth rule of other containers."""
         parameters = QueryDict(f"code={self.code}&lang={self.lang}")
@@ -180,6 +226,21 @@ class TestErrorReportRedaction(SimpleTestCase):
                 f"/login?next={SUBSTITUTE}&lang={self.lang}",
             ),
             ("whole text", f"{encoded}&lang={self.lang}", None),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(self._request(), text)
+
+                self.assertNotIn(self.code, report)
+                if shown:
+                    self.assertIn(shown, report)
+
+    def test_a_hidden_name_after_a_hash_or_a_semicolon_is_hidden(self):
+        """Such as a fragment that holds the code, a value with ``;`` in it,
+        or a URL in HTML, where ``&`` is ``&amp;``. Other values stay."""
+        for shape, text, shown in (
+            ("fragment", f"https://app.example/cb#code={self.code}", None),
+            ("semicolon", f"/cb?lang={self.lang}&x=1;code={self.code}", self.lang),
+            ("HTML", f"/cb?lang={self.lang}&amp;code={self.code}", self.lang),
         ):
             with self.subTest(shape=shape):
                 report = self._report(self._request(), text)
@@ -227,6 +288,31 @@ class TestErrorReportRedaction(SimpleTestCase):
                 self.assertNotIn(csrf, report)
                 self.assertIn(trace, report)
 
+    def test_the_csrf_form_field_is_hidden(self):
+        """``csrfmiddlewaretoken`` gives the CSRF secret, as the cookie does.
+        It is hidden in the POST section and in a variable that holds the
+        parameters or the body. Other fields stay."""
+        token = f"csrf-{uuid.uuid4().hex}"
+        request = RequestFactory().post(
+            "/form",
+            urlencode({"csrfmiddlewaretoken": token, "lang": self.lang}),
+            content_type="application/x-www-form-urlencoded",
+        )
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        body = request.body
+        self.assertEqual(request.POST["csrfmiddlewaretoken"], token)
+        for shape, local in (
+            ("the POST table", None),
+            ("request.POST", request.POST),
+            ("dict", request.POST.dict()),
+            ("body", body),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                self.assertNotIn(token, report)
+                self.assertIn(self.lang, report)
+
     def test_a_header_whose_name_contains_grant_is_hidden(self):
         """Such as ``X-Step-Up-Grant``. Django hides a name that contains
         ``TOKEN``, but not ``GRANT``. Other headers stay."""
@@ -257,7 +343,8 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertNotIn(self.code, report)
 
     def test_bytes_that_hold_the_query_are_redacted(self):
-        """Bytes and byte pairs get the rule for text and for pairs. Other
+        """Bytes and byte pairs get the rule for text and for pairs. A URL
+        as the first item of a pair gets the rule for text. Other
         parameters stay."""
         # Short, so that the report does not wrap the bytes in it.
         lang = f"lang-{uuid.uuid4().hex[:8]}"
@@ -266,6 +353,7 @@ class TestErrorReportRedaction(SimpleTestCase):
             ("bytes", b"/cb?" + query),
             ("bytearray", bytearray(query)),
             ("byte pairs", parse_qsl(query)),
+            ("URL in a pair", (b"/cb?" + query, b"x")),
         ):
             with self.subTest(shape=shape):
                 self.assertIn(self.code, repr(local))
@@ -286,11 +374,19 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertIn("HttpResponseRedirect", report)
         self.assertIn(f"/cb?code={SUBSTITUTE}&lang={self.lang}", report)
 
-    def test_other_sequence_types_are_not_shown(self):
-        """Such as a ``deque``, a ``UserList`` or Django's
-        ``ImmutableList``. Their repr shows each item."""
-        pairs = [("code", self.code)]
-        for local in (deque(pairs), UserList(pairs), ImmutableList(pairs)):
+    def test_other_sequence_types_show_their_redacted_items(self):
+        """Such as a ``deque``, a ``UserList``, Django's ``ImmutableList`` or
+        a form's ``ErrorList``. The report shows a list of the redacted items
+        and the type of the sequence. Other items stay."""
+        pairs = [("code", self.code), ("lang", self.lang)]
+        for local in (
+            deque(pairs),
+            UserList(pairs),
+            ImmutableList(pairs),
+            ErrorList(pairs),
+            _ListSubclass(pairs),
+            _TupleSubclass(pairs),
+        ):
             name = type(local).__name__
             with self.subTest(shape=name):
                 self.assertIn(self.code, repr(local))
@@ -298,7 +394,8 @@ class TestErrorReportRedaction(SimpleTestCase):
                 report = self._report(self._request(), local)
 
                 self.assertNotIn(self.code, report)
-                self.assertIn(f"<{name}: not shown>", report)
+                self.assertIn(f"<{name}: [('code', {SUBSTITUTE!r}), ", report)
+                self.assertIn(self.lang, report)
 
     def test_a_variable_with_a_hidden_name_is_hidden(self):
         """Such as ``code`` or ``nonce`` in a frame. Other variables, such as
@@ -328,6 +425,9 @@ class TestErrorReportRedaction(SimpleTestCase):
         shown = _values("auth_server", "scope")
         query = "&".join(f"{k}={v}" for k, v in shown.items())
         with_query = self._request(f"/stepup/start?{query}")
+        error = f"name-{uuid.uuid4().hex}-is-taken"
+        errors = _form_errors(error)
+        self.assertIsInstance(errors, ErrorList)
         # Only the request of the "GET" shape holds the values, so that each
         # other shape shows them only through its variable.
         for shape, request, local, values in (
@@ -336,6 +436,7 @@ class TestErrorReportRedaction(SimpleTestCase):
             ("request.GET", self._request(), with_query.GET, shown),
             ("URL text", self._request(), f"https://app.example/?{query}", shown),
             ("GET", with_query, None, shown),
+            ("form errors", self._request(), errors, {"error": error}),
         ):
             with self.subTest(shape=shape):
                 report = self._report(request, local)

@@ -882,36 +882,51 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 ```
 
 They replace the values of `code`, `state`, `id_token`, `access_token`,
-`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret` and
-`session_state` in those fields and in the POST parameters. They also hide
-a parameter whose value holds a query with one of these names, such as
-`next=%2Fcb%3Fcode%3D...`. They also replace them in each `META` value and
-request header that holds the URL or the query, such as `REQUEST_URI`,
-`X-Original-URI` or `Referer`. They do this only when `DEBUG` is off, as
-Django's filter does. They also hide each cookie value, the `SSO` header,
-which holds the library's bearer token, the `CSRF_COOKIE` value in `META`
-and each header whose name contains `GRANT`, such as `X-Step-Up-Grant`. The
-report shows only the cookie names. A local that holds `request.COOKIES`
-also shows only the names.
+`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret`,
+`session_state` and `id_token_hint` in those fields and in the POST
+parameters. They also replace the CSRF form field `csrfmiddlewaretoken`
+there, because it gives the CSRF secret. They also hide a parameter whose
+value holds a query with one of these names, such as
+`next=%2Fcb%3Fcode%3D...`. A name after `#` or `;` also counts, such as in
+a fragment or in an HTML URL, where `&` is `&amp;`. They also replace them
+in each `META` value and request header that holds the URL or the query,
+such as `REQUEST_URI`, `X-Original-URI` or `Referer`. They do this only
+when `DEBUG` is off, as Django's filter does. They also hide each cookie
+value, the `SSO` header, which holds the library's bearer token, the
+`CSRF_COOKIE` value in `META` and each header whose name contains `GRANT`,
+such as `X-Step-Up-Grant`. The report shows only the cookie names. A local
+that holds `request.COOKIES` also shows only the names.
 
 The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
-traceback variables, they hide each variable with one of these names. They
-also hide the value of each key with one of these names, and of the
-session cookie, the CSRF cookie and `SSO`. They do this in a dict, in
-another mapping such as `request.headers`, in a `QueryDict`, or in a
-`(name, value)` pair. They do this also in sets, in dict views such as
+traceback variables, they hide each variable with one of these names,
+except `csrfmiddlewaretoken`. They also hide the value of each key with one
+of these names, and of the session cookie, the CSRF cookie and `SSO`. They
+do this in a dict, in another mapping such as `request.headers`, in a
+`QueryDict`, or in a `(name, value)` pair. A key or a first item that is
+text or bytes gets the rule for text, so a URL there shows without its
+credentials. They do this also in sets, in dict views such as
 `request.META.items()`, in named tuples such as a `urlsplit` result, in a
-redirect response, and in text or bytes that hold a URL or a query. These
-show only their type: a dict values view, a mapping that cannot be read, a
-sequence other than a list or a tuple, such as a `deque`, and a value that
-the filter cannot read.
+redirect response, and in text or bytes that hold a URL or a query. A
+sequence of another type, such as a `deque` or a form's `ErrorList`, shows
+as a list of its redacted items with the type, such as
+`<ErrorList: [...]>`. These show only their type: a dict values view, a
+mapping that cannot be read, and a value that the filter cannot read.
+
+The filter cannot find a bare token, which is a value with no name and
+no query. An example is the state, which is the second item of the result
+of `build_step_up_url`. Decorate each function that keeps this result or
+the state in a variable with `sensitive_variables`, as `start_step_up`
+in [Wiring a step-up callback](#wiring-a-step-up-callback) does. A
+variable with the name `state` is hidden, but a variable such as `result`
+or `flow` is not.
 
 The filter looks three levels deep into dicts, other mappings, lists,
-tuples and pairs. A deeper container shows only its type. The filter does
-not look into other objects, such as a template `Context` or an instance of
-an application class. The report shows their repr as Django shows it.
+tuples, pairs and other sequences. A deeper container shows only its type.
+The filter does not look into other objects, such as a template `Context`
+or an instance of an application class. The report shows their repr as
+Django shows it.
 
 They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`
