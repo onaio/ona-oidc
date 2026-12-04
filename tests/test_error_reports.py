@@ -105,6 +105,20 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
+    def test_an_evaluated_lazy_request_in_a_frame_is_redacted(self):
+        """A lazy object takes the class of what it wraps, so the request
+        check finds the request in it."""
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        lazy = SimpleLazyObject(lambda: request)
+        self.assertEqual(lazy.method, "GET")
+        self.assertIn(self.code, repr(lazy))
+
+        report = _rendered_report(request, CallbackExceptionReporter, lazy)
+
+        self.assertNotIn(self.code, report)
+        self.assertNotIn(self.state, report)
+        self.assertIn("<SimpleLazyObject: GET", html.unescape(report))
+
     def test_a_request_inside_a_frame_container_is_redacted(self):
         """DRF's exception handler keeps the request in a context dict."""
         request = self._get_callback(CallbackExceptionReporterFilter)
