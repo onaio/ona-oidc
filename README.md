@@ -472,7 +472,7 @@ the provider URL. Do not give `noopener` or `noreferrer` to
 `window.open`. With them, the popup has no opener.
 
 ```js
-const CALLBACK_ORIGIN = "https://api.example"; // origin of the step-up REDIRECT_URI
+const CALLBACK_ORIGIN = "https://app.example"; // origin of the step-up REDIRECT_URI
 
 function stepUp(startFlow) {
   const popup = window.open("", "step-up", "popup,width=480,height=640");
