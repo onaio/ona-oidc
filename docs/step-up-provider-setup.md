@@ -21,7 +21,10 @@ also sends these parameters:
 - `max_age`, from `STEP_UP["MAX_AGE"]`. The default `0` asks the provider to
   authenticate the user again.
 - `claims`, which asks for `auth_time` as an essential ID token claim. Some
-  providers omit `auth_time` when `max_age` is `0`.
+  providers omit `auth_time` when `max_age` is `0`. If the query of the
+  configured `AUTHORIZATION_ENDPOINT` has a `claims` parameter that holds a
+  JSON object, step-up keeps the claims in it and adds `auth_time` to its
+  `id_token` member.
 - `acr_values`, only when `CLAIM` is `acr`. It holds the `SATISFIED_BY`
   values, separated by spaces.
 - `prompt`, only when `PROMPT` is set.
@@ -215,7 +218,8 @@ stop this. Use one of these methods:
 
 ## Microsoft Entra ID
 
-The library cannot do step-up with Entra ID now.
+The library has no tests with Entra ID. This section tells what the library
+sends.
 
 Entra ID does not use `acr_values` for step-up. It uses Conditional Access
 authentication contexts:
@@ -227,10 +231,21 @@ authentication contexts:
 4. The ID token gives the satisfied contexts in the `acrs` claim, which is an
    array.
 
-The step-up `claims` parameter asks only for `auth_time`. A deployment cannot
-add `acrs` to it. The callback can read `acrs`: with `CLAIM: "acrs"`, one
-member that matches is enough. Thus support needs a change to the request
-only.
+To ask for `c1`, add an auth server only for step-up. Put a `claims`
+parameter in the query of its `AUTHORIZATION_ENDPOINT`, URL-encoded, with this
+value:
+
+```json
+{"id_token":{"acrs":{"essential":true,"value":"c1"}}}
+```
+
+Step-up keeps this request and adds `auth_time` to it, as
+[The request](#the-request) tells. Do not add the query to the endpoint of the
+login auth server, because login does not merge a query in the endpoint.
+
+Relying-party values: `CLAIM: "acrs"` and `SATISFIED_BY: ["c1"]`. One member
+of `acrs` that matches is enough. Step-up sends no `acr_values`, because
+`CLAIM` is not `acr`.
 
 Entra ID also omits `email_verified`. Read about `REQUIRE_VERIFIED_EMAIL` in
 the README.
