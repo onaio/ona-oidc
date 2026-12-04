@@ -4146,3 +4146,120 @@ class LoginBrowserBindingTestCase(TestCase):
             _, response = self._start_login_response({})
             (cookie,) = self._binding_cookies(response).values()
             self.assertEqual(cookie["samesite"], "Lax")
+
+
+@override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+class TestLoginEmailWhitespace(TestCase):
+    """
+    The callback trims the address claims before it looks up or stores them.
+    """
+
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        cache.clear()
+        self.user = User.objects.create_user(
+            username="alice", email="alice@example.org"
+        )
+
+    def _callback(self, claims: dict):
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        with patch.object(
+            OpenIDClient, "verify_and_decode_id_token", return_value=claims
+        ):
+            request = self.factory.post("/", data={"id_token": ID_TOKEN})
+            return view(request, auth_server="default")
+
+    def _assert_logged_in_as_existing_user(self, response):
+        self.assertEqual(response.status_code, 302)
+        self.user.refresh_from_db()
+        self.assertIsNotNone(self.user.last_login)
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_unpadded_email_logs_in_as_the_existing_user(self):
+        """An address without spaces matches its account, as before."""
+        response = self._callback(
+            {
+                "given_name": "Alice",
+                "email": "alice@example.org",
+                "preferred_username": "alice_idp",
+            }
+        )
+        self._assert_logged_in_as_existing_user(response)
+
+    def test_padded_email_logs_in_as_the_existing_user(self):
+        """Spaces around the ``email`` claim do not create a second account.
+
+        The username claim differs from the stored one, so a missed lookup
+        creates a new account instead of showing the username form.
+        """
+        for padded in [" alice@example.org ", "\talice@example.org\n"]:
+            with self.subTest(padded=padded):
+                self.user.last_login = None
+                self.user.save(update_fields=["last_login"])
+                response = self._callback(
+                    {
+                        "given_name": "Alice",
+                        "email": padded,
+                        "preferred_username": "alice_idp",
+                    }
+                )
+                self._assert_logged_in_as_existing_user(response)
+
+    def test_padded_emails_entry_logs_in_as_the_existing_user(self):
+        """Spaces around an ``emails`` entry do not stop the match."""
+        response = self._callback(
+            {
+                "given_name": "Alice",
+                "emails": ["other@example.org", " alice@example.org "],
+                "preferred_username": "alice_idp",
+            }
+        )
+        self._assert_logged_in_as_existing_user(response)
+
+    def test_new_user_gets_the_trimmed_email(self):
+        """A created account stores, and derives values from, the trimmed address.
+
+        Without a username claim, ``USE_EMAIL_USERNAME`` derives the
+        username from the address. The ``USER_DEFAULTS`` pattern for
+        ``@ona.io`` ends with ``$``, so it matches only a trimmed address.
+        """
+        response = self._callback({"given_name": "Bob", "email": "  bob@ona.io  "})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(User.objects.count(), 2)
+        new_user = User.objects.get(username="bob")
+        self.assertEqual(new_user.email, "bob@ona.io")
+        self.assertTrue(new_user.is_active)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            **OPENID_CONNECT_VIEWSET_CONFIG,
+            "REQUIRED_USER_CREATION_FIELDS": ["first_name", "username"],
+        }
+    )
+    def test_whitespace_only_email_is_treated_as_absent(self):
+        """An address of only spaces matches no account and is not stored.
+
+        Email is not a required field here, so the login goes on to create
+        an account. An ID token without a usable address makes the client
+        call userinfo, so the userinfo result is patched to the same claims.
+        """
+        blank = User.objects.create_user(username="blank", email="")
+        self.assertTrue(User.objects.filter(email__iexact="").exists())
+        for name, address_claims in {
+            "email": {"email": "   "},
+            "emails": {"emails": ["   ", "\t"]},
+        }.items():
+            claims = {
+                "given_name": "Carol",
+                "preferred_username": f"carol_{name}",
+                **address_claims,
+            }
+            with (
+                self.subTest(name),
+                patch.object(OpenIDClient, "tokens_to_user_info", return_value=claims),
+            ):
+                self._callback(claims)
+                blank.refresh_from_db()
+                self.assertIsNone(blank.last_login)
+                new_user = User.objects.get(username=f"carol_{name}")
+                self.assertEqual(new_user.email, "")

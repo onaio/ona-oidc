@@ -145,9 +145,11 @@ setting.
 ### Verified email addresses
 
 The callback signs a user in to the existing account whose email matches
-the `email` claim or, without one, any entry of the `emails` claim. A
-provider that lets people register can issue a token for an address they
-never proved they own. Set `CHECK_EMAIL_VERIFIED` to `True` on an auth
+the `email` claim or, without one, any entry of the `emails` claim. It
+removes spaces around each address before it looks up an account or
+stores the address on a new account. A provider that lets people
+register can issue a token for an address they never proved they own.
+Set `CHECK_EMAIL_VERIFIED` to `True` on an auth
 server to refuse such logins. The callback then refuses a login whose
 claims carry an address and an `email_verified` claim that is not `true`
 or the string `"true"`. The string may have any case and surrounding
