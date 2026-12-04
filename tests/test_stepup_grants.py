@@ -1,6 +1,8 @@
 """Tests for module oidc.stepup_grants"""
 
 import time
+import unittest
+import uuid
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -9,6 +11,7 @@ from django.test.utils import override_settings
 
 from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
 from oidc.utils import CacheWriteFailed
+from tests.caches import TEST_REDIS_URL, use_test_redis
 
 
 class TestGrants(TestCase):
@@ -50,6 +53,28 @@ class TestGrants(TestCase):
         grant = issue_grant("None", "reveal-key")
         self.assertFalse(spend_grant(None, "reveal-key", grant))
         self.assertTrue(spend_grant("None", "reveal-key", grant))
+
+    def test_a_subject_is_text_an_int_or_a_uuid(self):
+        """The key is built from str(subject). A user object prints as its
+        display name, so two users with one name would share their grants."""
+
+        class User:
+            def __init__(self, pk):
+                self.pk = pk
+
+            def __str__(self):
+                return "Ana"
+
+        for subject in (User(1), 1.0, b"1", ["1"]):
+            with self.subTest(subject=subject):
+                with self.assertRaises(ValueError):
+                    issue_grant(subject, "reveal-key")
+        grant = issue_grant(1, "reveal-key")
+        self.assertFalse(spend_grant(User(1), "reveal-key", grant))
+        for subject in ("ana", 7, uuid.uuid4()):
+            with self.subTest(subject=subject):
+                grant = issue_grant(subject, "reveal-key")
+                self.assertTrue(spend_grant(subject, "reveal-key", grant))
 
     def test_an_unreachable_cache_spends_nothing(self):
         """The gated action refuses, rather than failing with a 500."""
@@ -138,13 +163,15 @@ class TestGrants(TestCase):
 
     def test_an_expired_grant_never_spends(self):
         """Database, file and local-memory caches delete an expired key and
-        report success, so the delete alone would spend it."""
+        report success, so the delete alone would spend it. The stored
+        deadline has passed while the cache still holds the record."""
         grant = issue_grant(1, "reveal-key")
-        with (
-            patch("oidc.stepup_grants.cache.get", return_value=None),
-            patch("oidc.stepup_grants.cache.delete", return_value=True),
-        ):
-            self.assertFalse(spend_grant(1, "reveal-key", grant))
+        key = _grant_key(1, "reveal-key", grant)
+        cache.set(key, {"expires_at": time.time() - 1}, 300)
+        self.assertIsNotNone(cache.get(key))
+
+        self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertIsNone(cache.get(key))
 
     def test_a_grant_that_expires_after_the_read_never_spends(self):
         """The same backends acknowledge the delete of an entry that expired
@@ -204,3 +231,17 @@ class TestGrants(TestCase):
     def test_grants_are_not_guessable(self):
         """Short grants would be brute-forceable within the TTL."""
         self.assertGreaterEqual(len(issue_grant(1, "reveal-key")), 32)
+
+
+@unittest.skipUnless(TEST_REDIS_URL, "OIDC_TEST_REDIS_URL is not set")
+class TestGrantsOnRedis(TestCase):
+    """Single use and expiry on a cache that other processes share."""
+
+    def setUp(self):
+        use_test_redis(self)
+
+    test_a_grant_spends_only_once = TestGrants.test_a_grant_spends_only_once
+    test_two_racing_spenders_cannot_both_win = (
+        TestGrants.test_two_racing_spenders_cannot_both_win
+    )
+    test_an_expired_grant_never_spends = TestGrants.test_an_expired_grant_never_spends

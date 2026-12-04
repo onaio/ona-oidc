@@ -103,7 +103,10 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
             "Step-up is configured but CACHES['default'] is a local-memory "
             "or file-based backend, which is not shared across processes "
             "or hosts.",
-            hint="Use a shared cache (Redis or Memcached) for CACHES['default'].",
+            hint=(
+                "Use a shared cache (Redis, Memcached or the database cache) "
+                "for CACHES['default']."
+            ),
             id="oidc.W002",
         )
     ]

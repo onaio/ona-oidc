@@ -300,6 +300,14 @@ warns when the subject is `preferred_username` or the username field.
 To make the provider ask for the second factor, see
 [Identity provider setup for step-up](docs/step-up-provider-setup.md).
 
+The cache must also keep each entry until the entry expires. A cache that
+evicts entries can drop an open state or a grant under load. For example,
+the local-memory and database caches cull entries when they reach
+`MAX_ENTRIES`, which is 300 by default. Step-up then fails closed: the
+callback answers with `state_unknown`, or the grant does not spend, and the
+user must do the step-up again. Size the cache as
+[Browser binding](#browser-binding-login-csrf) tells you.
+
 ### Wiring a step-up callback
 
 1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
@@ -471,13 +479,15 @@ click handler. It opens the window before it waits for anything, because
 a browser can block a popup that opens after an `await`. `startFlow`
 sends a POST request with the CSRF token to your start view, and gives
 the provider URL. Do not give `noopener` or `noreferrer` to
-`window.open`. With them, the popup has no opener.
+`window.open`. With them, the popup has no opener. Each call opens a new
+window. A fixed window name lets two step-ups share one popup, and one
+message then settles both.
 
 ```js
-const CALLBACK_ORIGIN = "https://api.example"; // origin of the step-up REDIRECT_URI
+const CALLBACK_ORIGIN = "https://app.example"; // origin of the step-up REDIRECT_URI
 
 function stepUp(startFlow) {
-  const popup = window.open("", "step-up", "popup,width=480,height=640");
+  const popup = window.open("", "_blank", "popup,width=480,height=640");
   if (!popup) return Promise.reject(new Error("popup_blocked"));
   return new Promise((resolve, reject) => {
     let done = false;
@@ -502,7 +512,10 @@ function stepUp(startFlow) {
     }, 500);
     window.addEventListener("message", onMessage);
     startFlow().then(
-      (url) => { popup.location.href = url; },
+      (url) => {
+        if (done || popup.closed) return;
+        popup.location.href = url;
+      },
       (error) => { popup.close(); finish(reject, error); },
     );
   });

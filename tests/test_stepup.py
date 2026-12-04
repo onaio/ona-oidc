@@ -3,6 +3,7 @@
 import json
 import math
 import time
+import unittest
 import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -33,6 +34,7 @@ from oidc.stepup import (
     verify_email_verified,
     verify_subject,
 )
+from tests.caches import TEST_REDIS_URL, use_test_redis
 from tests.error_reports import escaped_frames, reported_locals
 
 
@@ -898,6 +900,44 @@ class TestRedeemStepUp(TestCase):
         self.assertIsNone(claims)
         self.assertEqual(reason, "state_unknown")
 
+    def test_two_racing_callbacks_cannot_both_exchange(self):
+        """Both callbacks read the state before either deletes it, so only the
+        delete can tell them apart.
+
+        The hook runs a competing callback just before the first delete
+        resolves. A redeem that ignored the delete's result would send two
+        code exchanges for one state.
+        """
+        _, state = build_step_up_url("kc")
+        claims = {"nonce": flow_nonce(state), "acr": "gold"}
+        competitor = []
+        entered = []
+        real_delete = cache.delete
+
+        def let_a_competitor_in(key, *args, **kwargs):
+            if not entered:
+                # Flag first: the competing callback goes through this hook.
+                entered.append(True)
+                competitor.append(
+                    redeem_step_up("kc", "code", state, check_context=_any_session)
+                )
+            return real_delete(key, *args, **kwargs)
+
+        with (
+            provider_returns(claims),
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code",
+                return_value={"id_token": "h.p.s"},
+            ) as exchange,
+            patch.object(cache, "delete", side_effect=let_a_competitor_in),
+        ):
+            first = redeem_step_up("kc", "code", state, check_context=_any_session)
+
+        self.assertTrue(entered, "delete hook never fired; the race was not exercised")
+        reasons = sorted([first[2], competitor[0][2]], key=str)
+        self.assertEqual(reasons, [None, "state_unknown"])
+        self.assertEqual(exchange.call_count, 1)
+
     def test_redemption_binds_to_the_state_s_auth_server(self):
         """The callback names the server, but the state decides it: a flow
         started for one server must not be redeemed with another's client."""
@@ -1251,6 +1291,20 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(reason, "state_unknown")
         self.assertEqual(cache.get(state_cache_key(shared)), record)
         self.assertEqual(cache.get(shared), record)
+
+
+@unittest.skipUnless(TEST_REDIS_URL, "OIDC_TEST_REDIS_URL is not set")
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+class TestRedeemStepUpOnRedis(TestCase):
+    """Single use of the state on a cache that other processes share."""
+
+    def setUp(self):
+        use_test_redis(self)
+
+    test_the_state_is_single_use = TestRedeemStepUp.test_the_state_is_single_use
+    test_two_racing_callbacks_cannot_both_exchange = (
+        TestRedeemStepUp.test_two_racing_callbacks_cannot_both_exchange
+    )
 
 
 class TestVerifyAssurance(TestCase):
