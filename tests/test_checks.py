@@ -5,9 +5,13 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
 
 from oidc.checks import (
+    check_request_mode,
     check_step_up_configuration,
     check_step_up_demands_fresh_authentication,
+    check_step_up_email_is_verified,
     check_step_up_grants_use_a_shared_cache,
+    check_step_up_popup_origin_is_set,
+    check_step_up_subject_field_exists,
 )
 from tests.test_stepup import KEYCLOAK, SERVERS
 
@@ -38,6 +42,20 @@ class RequestModeCheckTestCase(SimpleTestCase):
         self.assertEqual(len(warnings), 2)
         self.assertIn("legacy", warnings[0])
         self.assertIn("partner", warnings[1])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "broken": "not a dict",
+            "legacy": {"REQUEST_MODE": "query"},
+        }
+    )
+    def test_a_server_that_is_not_a_dict_is_skipped(self):
+        """A check that raises takes every other check down with it. The
+        other servers are still checked."""
+        warnings = check_request_mode(None)
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W003"])
+        self.assertIn("legacy", warnings[0].msg)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=None)
     def test_unset_auth_servers_do_not_crash_checks(self):
@@ -101,6 +119,22 @@ class TestGrantCacheCheck(TestCase):
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+        CACHES={
+            "default": {
+                "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+                "LOCATION": "/var/tmp/oidc-unused-cache",
+            }
+        },
+    )
+    def test_a_file_based_cache_with_step_up_is_reported(self):
+        """Login treats it as local to one host too. Processes on another
+        host would see none of these grants."""
+        warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W002"])
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_REDIS)
     def test_a_shared_cache_is_silent(self):
         """Every process sees the same grants."""
@@ -112,6 +146,39 @@ class TestGrantCacheCheck(TestCase):
     def test_no_step_up_server_means_the_cache_is_irrelevant(self):
         """Without step-up there are no grants to share."""
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+
+
+class TestPopupOriginCheck(TestCase):
+    """Without an origin, every step-up callback answers with a server
+    error. A view can set its own origin, so this is a warning."""
+
+    def test_an_unset_origin_is_reported(self):
+        """The default views read the setting."""
+        for origin in (None, ""):
+            with (
+                self.subTest(origin=origin),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN=origin
+                ),
+            ):
+                ids = [w.id for w in check_step_up_popup_origin_is_set()]
+
+                self.assertEqual(ids, ["oidc.W004"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
+    )
+    def test_a_set_origin_is_silent(self):
+        """The oidc.E003 check reports an origin that is set but not usable."""
+        self.assertEqual(check_step_up_popup_origin_is_set(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}},
+        STEP_UP_POPUP_ORIGIN=None,
+    )
+    def test_no_step_up_server_is_silent(self):
+        """Only a deployment that uses step-up needs the origin."""
+        self.assertEqual(check_step_up_popup_origin_is_set(), [])
 
 
 def _with_step_up(**overrides):
@@ -266,6 +333,8 @@ class TestStepUpConfigurationCheck(TestCase):
             "a blank SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM="  "),
             "a bool PROMPT": _with_step_up(PROMPT=True),
             "a padded PROMPT": _with_step_up(PROMPT=" login"),
+            "a PROMPT of none": _with_step_up(PROMPT="none"),
+            "a PROMPT that includes none": _with_step_up(PROMPT="login none"),
             "no SATISFIED_BY": _with_step_up(SATISFIED_BY=[]),
             "a string SATISFIED_BY": _with_step_up(SATISFIED_BY="gold"),
             "an int SATISFIED_BY": _with_step_up(SATISFIED_BY=2),
@@ -469,13 +538,89 @@ class TestStepUpConfigurationCheck(TestCase):
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
 
 
+class TestSubjectFieldCheck(TestCase):
+    """A field that the user model does not have fails every step-up after
+    the user proves a factor. An override of ``expected_subject`` can read
+    another value, so this is a warning."""
+
+    def test_a_field_the_user_model_does_not_have_is_reported(self):
+        """The field is the one the binding resolves, also when only the
+        claim is set."""
+        for servers in (
+            _with_step_up(SUBJECT_FIELD="e_mail"),
+            _with_step_up(SUBJECT_CLAIM="upn"),
+        ):
+            with (
+                self.subTest(servers=servers["kc"]["STEP_UP"]),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_subject_field_exists()]
+
+                self.assertEqual(ids, ["oidc.W005"])
+
+    def test_a_field_of_the_user_model_is_silent(self):
+        """A binding that the oidc.E003 check refuses is left to it."""
+        for servers in (
+            _with_step_up(),
+            _with_step_up(SUBJECT_CLAIM=None),
+            _with_step_up(SUBJECT_CLAIM="preferred_username"),
+            _with_step_up(SUBJECT_FIELD="username"),
+            _with_step_up(SUBJECT_CLAIM=["upn"]),
+            _with_step_up(SUBJECT_FIELD=["e_mail"]),
+        ):
+            with (
+                self.subTest(servers=servers["kc"]["STEP_UP"]),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_subject_field_exists(), [])
+
+
+class TestEmailVerificationCheck(TestCase):
+    """With the opt-out and the server defaults, nothing checks the address.
+    An identity that holds the user's address unverified then passes
+    step-up with its own factor."""
+
+    def test_an_opt_out_with_no_server_check_is_reported(self):
+        """Both email claims are covered."""
+        for claim in ("email", "emails"):
+            servers = _with_step_up(SUBJECT_CLAIM=claim, REQUIRE_VERIFIED_EMAIL=False)
+            with (
+                self.subTest(claim=claim),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_email_is_verified()]
+
+                self.assertEqual(ids, ["oidc.W006"])
+
+    def test_a_check_that_still_applies_is_silent(self):
+        """The step-up check, a server check, or a binding that is not by
+        email."""
+        opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
+        for servers in (
+            _with_step_up(),
+            _with_step_up(REQUIRE_VERIFIED_EMAIL=True),
+            {"kc": {**opted_out["kc"], "CHECK_EMAIL_VERIFIED": True}},
+            {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": "true"}},
+            _with_step_up(
+                SUBJECT_CLAIM="preferred_username", REQUIRE_VERIFIED_EMAIL=False
+            ),
+        ):
+            with (
+                self.subTest(servers=servers),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_email_is_verified(), [])
+
+
 class TestChecksSurviveBadServers(TestCase):
     """A check that raises takes every other check down with it."""
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": "not a dict"})
-    def test_a_server_that_is_not_a_dict_does_not_crash_the_step_up_checks(self):
-        """Only the step-up checks. The older request-mode check is not
-        covered here."""
+    def test_a_server_that_is_not_a_dict_does_not_crash_the_checks(self):
+        """Each check skips the server."""
+        self.assertEqual(check_request_mode(None), [])
         self.assertEqual(check_step_up_configuration(), [])
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+        self.assertEqual(check_step_up_subject_field_exists(), [])
+        self.assertEqual(check_step_up_email_is_verified(), [])

@@ -9,7 +9,7 @@ from django.core.cache import cache
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup import build_step_up_url
+from oidc.stepup import build_step_up_url, step_up_state_auth_server
 from oidc.stepup_grants import spend_grant
 from oidc.utils import new_token
 from tests.error_reports import escaped_frames, reported_locals
@@ -22,7 +22,9 @@ BY_EMAILS = {
 }
 
 
-@override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+@override_settings(
+    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
+)
 class TestStepUpCallbackMixin(TestCase):
     """Each case proves one wire is connected, and short-circuits on failure.
 
@@ -446,6 +448,24 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertIn("step_up_popup_origin is not", logs.output[0])
 
+    @override_settings(STEP_UP_POPUP_ORIGIN="")
+    def test_a_callback_with_no_usable_popup_origin_is_refused_first(self):
+        """The page could not post the result, so the state is not read. The
+        origin is found as the page finds it: the view attribute first."""
+        for attribute, expected in (
+            (None, (None, "popup_origin_unusable")),
+            ("https://other.example", ("granted:reveal", None)),
+        ):
+            view = self._view()
+            view.step_up_popup_origin = attribute
+            _, state = build_step_up_url("kc", context={"audience": "reveal"})
+            with self.subTest(attribute=attribute):
+                result = self._complete(
+                    view, self._fresh(acr="gold", email="ana@example.org"), state
+                )
+
+                self.assertEqual(result, expected)
+
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_view_attribute_sets_the_target_origin(self):
         """A view can post to an origin other than the setting's."""
@@ -571,3 +591,30 @@ class TestReadmeCallback(TestCase):
         self.assertFalse(spend_grant(1, "disable-2fa", grant))
         self.assertFalse(spend_grant(2, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
+
+    def test_an_unusable_popup_origin_leaves_the_flow_untouched(self):
+        """The page could not post the result. So the callback keeps the
+        state, sends no token request and issues no grant."""
+        for origin in ("", None, "*"):
+            binding = new_token()
+            context = {"user": 1, "action": "reveal-key", "binding": binding}
+            _, state = build_step_up_url("kc", context)
+            request = RequestFactory().get(
+                "/stepup/callback", {"code": "code", "state": state}
+            )
+            request.user = SimpleNamespace(pk=1, email="ana@example.org")
+            request.session = {"step_up_binding": binding}
+            with (
+                self.subTest(origin=origin),
+                override_settings(STEP_UP_POPUP_ORIGIN=origin),
+                patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange,
+                patch.object(StepUpCallback, "on_step_up_verified") as hook,
+            ):
+                response = StepUpCallback.as_view()(request)
+
+                self.assertEqual(response.status_code, 500)
+                exchange.assert_not_called()
+                hook.assert_not_called()
+                self.assertEqual(step_up_state_auth_server(state), "kc")

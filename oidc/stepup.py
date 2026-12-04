@@ -42,6 +42,7 @@ from django.views.decorators.debug import sensitive_variables
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
+from oidc.stepup_rules import prompt_problem, text_problem
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
@@ -158,8 +159,8 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` block, has no absolute http or https authorization or
-        token endpoint, a step-up ``REDIRECT_URI`` that the ``oidc.E003``
-        check refuses, or no valid ``SATISFIED_BY``.
+        token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM`` or ``PROMPT``
+        that the ``oidc.E003`` check refuses, or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -177,7 +178,12 @@ def build_step_up_url(
         raise ValueError(
             f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
         )
-    problem = redirect_uri_problem(config, _server_config(auth_server))
+    problems = (
+        redirect_uri_problem(config, _server_config(auth_server)),
+        text_problem(config, "CLAIM"),
+        prompt_problem(config),
+    )
+    problem = next((problem for problem in problems if problem), None)
     if problem:
         raise ValueError(f"auth server {auth_server!r}: {problem}")
     redirect_uri = step_up_redirect_uri(auth_server)
@@ -408,6 +414,10 @@ def _exchange(
     if not nonce:
         logger.warning("step-up: the state carries no nonce")
         return None, "nonce_mismatch"
+    redirect_uri = stashed.get("redirect_uri")
+    if not isinstance(redirect_uri, str) or not redirect_uri:
+        logger.warning("step-up: the state carries no callback URI")
+        return None, "state_unknown"
     try:
         # Inside the try because OpenIDClient raises for an unknown auth
         # server, and that is a refusal like any other exchange failure.
@@ -415,9 +425,7 @@ def _exchange(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            # A state without a stored URI uses the setting.
-            redirect_uri=stashed.get("redirect_uri")
-            or step_up_redirect_uri(auth_server),
+            redirect_uri=redirect_uri,
         )
         id_token = tokens.get("id_token")
         claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)

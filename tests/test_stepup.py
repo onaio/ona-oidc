@@ -150,6 +150,33 @@ class TestBuildStepUpUrl(TestCase):
         _, state = build_step_up_url("kc")
         self.assertEqual(step_up_state_auth_server(state), "kc")
 
+    def test_a_claim_or_prompt_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. The callback would refuse every
+        token after the user proves a factor, and ``prompt=none`` lets the
+        provider show no factor at all."""
+        configured = KEYCLOAK["STEP_UP"]
+        without_claim = {k: v for k, v in configured.items() if k != "CLAIM"}
+        for setting, step_up in (
+            ("CLAIM", without_claim),
+            ("CLAIM", {**configured, "CLAIM": "acr "}),
+            ("PROMPT", {**configured, "PROMPT": 5}),
+            ("PROMPT", {**configured, "PROMPT": "none"}),
+            ("PROMPT", {**configured, "PROMPT": "login none"}),
+        ):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            with (
+                self.subTest(step_up=step_up),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, setting):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""
@@ -561,16 +588,26 @@ class TestRedeemStepUp(TestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=moved):
             self.assertEqual(self._exchange_sends(state), started_with)
 
-    def test_a_state_without_a_stored_uri_sends_the_setting(self):
-        """A state stored before the URI was kept still completes."""
-        _, state = build_step_up_url("kc")
-        key = _step_up_state_key(state)
-        stored = {k: v for k, v in cache.get(key).items() if k != "redirect_uri"}
-        cache.set(key, stored, 300)
+    def test_a_state_without_a_stored_uri_is_refused(self):
+        """Every state stores the URI the builder checked. The setting may
+        have changed since, and it was not checked."""
+        for stored_uri in ({}, {"redirect_uri": None}, {"redirect_uri": ""}):
+            _, state = build_step_up_url("kc")
+            key = _step_up_state_key(state)
+            kept = {k: v for k, v in cache.get(key).items() if k != "redirect_uri"}
+            cache.set(key, {**kept, **stored_uri}, 300)
+            with (
+                self.subTest(stored_uri=stored_uri),
+                patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange,
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
 
-        self.assertEqual(
-            self._exchange_sends(state), KEYCLOAK["STEP_UP"]["REDIRECT_URI"]
-        )
+                self.assertEqual((claims, reason), (None, "state_unknown"))
+                exchange.assert_not_called()
 
     def test_an_error_report_from_a_direct_caller_hides_the_flow_secrets(self):
         """An app's own callback calls this without the mixin. A context
@@ -1691,10 +1728,17 @@ class TestProviderMisbehaviour(TestCase):
                 }
                 self.assertEqual(verify_assurance({"acr": "gold"}, config), (True, ""))
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"broken": {"CLIENT_ID": "x"}})
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "broken": {
+                k: v for k, v in KEYCLOAK.items() if k != "AUTHORIZATION_ENDPOINT"
+            }
+        }
+    )
     def test_a_server_with_no_authorization_endpoint_fails_loudly(self):
-        """Otherwise the browser is sent to "None?client_id=..."."""
-        with self.assertRaises(ValueError):
+        """Otherwise the browser is sent to "None?client_id=...". The server
+        has a STEP_UP block, so only the endpoint check can refuse it."""
+        with self.assertRaisesMessage(ValueError, "AUTHORIZATION_ENDPOINT"):
             build_step_up_url("broken")
 
 

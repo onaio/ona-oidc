@@ -15,6 +15,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import (
     find_step_up_auth_server,
+    origin_of,
     redeem_step_up,
     render_step_up_popup,
     step_up_config,
@@ -89,12 +90,27 @@ class StepUpCallbackMixin:
     def step_up_auth_server(self) -> str:
         return find_step_up_auth_server() or ""
 
+    def _popup_origin(self) -> Tuple[Any, str]:
+        """``(origin, source)``, where ``source`` names where it was read."""
+        if self.step_up_popup_origin:
+            return self.step_up_popup_origin, "step_up_popup_origin"
+        name = self.step_up_popup_origin_setting
+        return getattr(settings, name, ""), name
+
     @sensitive_variables()
     def complete_step_up(
         self, request, code: str, state: str, auth_server: Optional[str] = None
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
-        returns."""
+        returns.
+
+        Refuses with ``popup_origin_unusable`` before it reads the state when
+        the popup origin is not usable. The page could not post the result,
+        so the flow must not spend the state or reach the application.
+        """
+        origin, _source = self._popup_origin()
+        if origin_of(origin) is None:
+            return None, "popup_origin_unusable"
         auth_server = (
             auth_server
             or step_up_state_auth_server(state)
@@ -156,11 +172,7 @@ class StepUpCallbackMixin:
         the popup can lose its opener when it goes to the provider, and the
         result does not arrive.
         """
-        origin = self.step_up_popup_origin
-        source = "step_up_popup_origin"
-        if not origin:
-            origin = getattr(settings, self.step_up_popup_origin_setting, "")
-            source = self.step_up_popup_origin_setting
+        origin, source = self._popup_origin()
         request = request or getattr(self, "request", None)
         html = render_step_up_popup(
             origin,

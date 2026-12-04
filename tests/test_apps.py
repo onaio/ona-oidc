@@ -43,4 +43,15 @@ class TestChecksAreRegistered(TestCase):
         """Through run_checks, so removing a register call fails this test."""
         ids = {message.id for message in run_checks(tags=[Tags.security])}
 
-        self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002"} <= ids)
+        self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002", "oidc.W004"} <= ids)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+            SUBJECT_FIELD="e_mail", REQUIRE_VERIFIED_EMAIL=False
+        )
+    )
+    def test_the_app_registers_its_step_up_binding_checks(self):
+        """Through run_checks, so removing a register call fails this test."""
+        ids = {message.id for message in run_checks(tags=[Tags.security])}
+
+        self.assertTrue({"oidc.W005", "oidc.W006"} <= ids)

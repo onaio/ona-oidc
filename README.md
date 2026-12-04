@@ -209,9 +209,11 @@ claim, such as Microsoft Entra ID, and providers that send only `emails`,
 such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
 `False` in the server's `STEP_UP` block only for a provider that proves
 address ownership in a different way. Step-up then applies the server's
-`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. An app
-that builds its own step-up callback must call `verify_email_verified`
-itself.
+`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. Both
+are off by default. With the defaults, the opt-out turns off all checks of
+the address, and an unverified address at the provider passes step-up. The
+`oidc.W006` system check warns about this. An app that builds its own
+step-up callback must call `verify_email_verified` itself.
 
 ### Step-up authentication
 
@@ -254,7 +256,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token without a numeric `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. A numeric `auth_time` must still not be before the flow started. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model. See [Verified email addresses](#verified-email-addresses). |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
@@ -351,6 +353,11 @@ A step-up callback built on `StepUpCallbackMixin` answers with a page
 that posts the result to the window that opened it. Set
 `STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
+When neither gives an http or https origin, `complete_step_up` refuses
+with `popup_origin_unusable` before it reads the state, and the page is a
+500 error. The `oidc.W004` system check warns when step-up is configured
+and `STEP_UP_POPUP_ORIGIN` is not set. If each step-up view sets
+`step_up_popup_origin`, add `"oidc.W004"` to `SILENCED_SYSTEM_CHECKS`.
 The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 
 The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
