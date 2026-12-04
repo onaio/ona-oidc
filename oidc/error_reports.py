@@ -181,12 +181,15 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
 
     def _hides_key(self, key) -> bool:
         """The rule for a key of a dict, a ``QueryDict`` or a pair. A bytes
-        key gets the rule for its text."""
+        key gets the rule for its text. A key that holds a secret, such as
+        the URL of ``build_step_up_url``, hides its value too, because the
+        value is often the same secret."""
         name = text_of(key)
         return (
             name in PARAMETER_NAMES
             or is_hidden_cookie(name)
             or self._is_hidden_name(name)
+            or redact_key(key) != key
         )
 
     def _is_hidden_name(self, key) -> bool:

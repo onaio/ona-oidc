@@ -200,8 +200,8 @@ By default, step-up identifies the user by the claim that
 `MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
 `emails`. Step-up compares an address without regard to case, as login
 does. This applies to `email` and `emails`, and to any other claim that
-it reads into the email field of the user model, such as `upn`. The user
-model names that field in `EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the claim must
+it reads into the `email` field, such as `upn`. As login does, step-up
+ignores the user model's `EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the claim must
 be the canonical text of the UUID: lower case, with hyphens, such as
 `0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
 as upper case, braces, a `urn:uuid:` prefix or no hyphens. `sub` and
@@ -256,9 +256,7 @@ does not make the other checks.
 
 When another claim maps onto the `email` field, such as `upn`, step-up
 applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
-as login does. The same applies to the field that the user model names
-in `EMAIL_FIELD`, because step-up compares it as an address, in any
-case. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
+as login does. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
 block has no effect on it. `email_verified` covers only the `email` claim,
 so it does not prove that the user holds the address in the other claim.
 Bind such a claim only when the provider assigns it and users cannot
@@ -914,13 +912,15 @@ as a list of its redacted items with the type, such as
 `<ErrorList: [...]>`. These show only their type: a dict values view, a
 mapping that cannot be read, and a value that the filter cannot read.
 
-The filter cannot find a bare token, which is a value with no name and
-no query. An example is the state, which is the second item of the result
-of `build_step_up_url`. Decorate each function that keeps this result or
-the state in a variable with `sensitive_variables`, as `start_step_up`
-in [Wiring a step-up callback](#wiring-a-step-up-callback) does. A
-variable with the name `state` is hidden, but a variable such as `result`
-or `flow` is not.
+When the first item of a pair, or a key, holds a secret, the filter also
+hides the value. Thus the result of `build_step_up_url` shows neither the
+state in the URL nor the state that follows it. The filter cannot find a
+bare token, which is a value with no name and no query. An example is the
+state in a variable after `url, state = build_step_up_url(...)`. Decorate
+each function that keeps the state in a variable with
+`sensitive_variables`, as `start_step_up` in
+[Wiring a step-up callback](#wiring-a-step-up-callback) does. A variable
+with the name `state` is hidden, but a variable such as `flow` is not.
 
 The filter looks three levels deep into dicts, other mappings, lists,
 tuples, pairs and other sequences. A deeper container shows only its type.
