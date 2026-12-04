@@ -87,12 +87,14 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         return self._cleanse(request, value, depth=0)
 
     def _cleanse(self, request, value, depth):
-        if isinstance(value, Request):
-            # Its repr shows the full query, and it is not an HttpRequest.
-            value = value._request
+        # Django's method gives text for a lazy object whose setup raises. A
+        # type check before it runs that setup again, outside a try.
         value = super().cleanse_special_types(request, value)
         if not self.is_active(request):
             return value
+        if isinstance(value, Request):
+            # Its repr shows the full query, and it is not an HttpRequest.
+            value = value._request
         if isinstance(value, HttpRequest):
             path = redact_uri(value.get_full_path())
             return f"<{type(value).__name__}: {value.method} {path!r}>"
@@ -103,15 +105,20 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             # of DRF's exception handler does, or hold request.META itself.
             if isinstance(value, dict):
                 return {
-                    key: self._cleanse(
-                        request, _redact_meta_value(key, item), depth + 1
-                    )
+                    key: self._cleanse_entry(request, key, item, depth + 1)
                     for key, item in value.items()
                 }
             return type(value)(
                 self._cleanse(request, item, depth + 1) for item in value
             )
         return value
+
+    def _cleanse_entry(self, request, key, item, depth):
+        """A dict can hold the query parameters, such as ``request.GET.dict()``
+        or a ``parse_qs`` result."""
+        if key in CALLBACK_PARAMETERS:
+            return _SUBSTITUTE
+        return self._cleanse(request, _redact_meta_value(key, item), depth)
 
 
 class CallbackExceptionReporter(ExceptionReporter):

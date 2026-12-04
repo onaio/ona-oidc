@@ -331,11 +331,19 @@ user must do the step-up again. Size the cache as
    returns `(result, reason)`. When the provider sends `error` and no
    code, the result is `None` and the reason is `code_absent`. The code and the state arrive in the query, so set the
    reporter in [Credentials in error reports](#credentials-in-error-reports).
-   Decorate the view method with `sensitive_variables("code", "state")`.
+   Decorate the view method with `sensitive_variables()`, with no names.
    An error in `verify_step_up_context` occurs before the code exchange,
    and the report would otherwise show both values from the view's
-   variables.
-4. When the gated request arrives with the grant, call
+   variables. A list of names hides only those variables, in the view and
+   in each function it calls that has no decorator of its own. The
+   decorator with no names also hides a `result` that holds the grant.
+4. Send the grant with the gated request in a header whose name contains
+   `TOKEN`, for example `X-Step-Up-Token`. The header arrives in `META` as
+   `HTTP_X_STEP_UP_TOKEN`, and Django error reports hide a `META` value
+   whose name contains `TOKEN`. They show a header such as
+   `X-Step-Up-Grant`. Do not send the grant in the query string. Access
+   logs and error reports show the URL. Read the grant with
+   `request.headers.get("X-Step-Up-Token")`, and call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
    spent once.
 
@@ -360,7 +368,7 @@ def start_step_up(request, action):
 
 
 class StepUpCallback(StepUpCallbackMixin, View):
-    @sensitive_variables("code", "state")
+    @sensitive_variables()
     def get(self, request):
         code = request.GET.get("code", "")
         state = request.GET.get("state", "")
@@ -692,6 +700,16 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 They replace the values of `code`, `state`, `id_token` and `access_token`
 in those fields, in `REQUEST_URI`, `RAW_URI` and the POST parameters, and
 only when `DEBUG` is off, as Django's filter does.
+
+The settings apply to every error report of the application, not only to
+the callback. Each report thus hides the values of these parameters on
+every page, for example `state` in `/orders?state=pending`. It also hides
+them in a dict in the traceback variables that has one of these keys.
+
+The `oidc.W008` system check warns when step-up is configured and a
+setting does not name one of these classes or a subclass of it. A
+`reporter_class` that you set on `AdminEmailHandler` in `LOGGING` replaces
+`DEFAULT_EXCEPTION_REPORTER` for that handler.
 
 ### Forwarding query parameters to the authorization endpoint
 

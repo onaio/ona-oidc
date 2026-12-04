@@ -10,6 +10,7 @@ from django.middleware.cache import CacheMiddleware
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
 from django.views.debug import SafeExceptionReporterFilter
+from django.views.decorators.debug import sensitive_variables
 
 from oidc import stepup
 from oidc.stepup import build_step_up_url, step_up_state_auth_server
@@ -699,6 +700,36 @@ class TestStepUpCallbackMixin(TestCase):
         hidden = SafeExceptionReporterFilter.cleansed_substitute
         self.assertEqual(reported["code"], hidden)
         self.assertEqual(reported["state"], hidden)
+
+    def test_an_error_report_leaves_out_the_popup_response_grant(self):
+        """An application can call the method from its own view. A caller
+        decorated with a list of names would give the method only that
+        list, and the report would show the grant and the page."""
+        view = self._view()
+        view.step_up_popup_origin = "https://app.example"
+        grant = new_token()
+
+        @sensitive_variables("code", "state")
+        def view_with_named_variables():
+            return view.step_up_popup_response(grant)
+
+        for caller in (
+            view_with_named_variables,
+            lambda: view.step_up_popup_response(grant),
+        ):
+            with self.subTest(caller=caller.__name__):
+                with patch(
+                    "oidc.stepup_viewsets.add_never_cache_headers",
+                    side_effect=RuntimeError("application failure"),
+                ):
+                    frames = escaped_frames(
+                        caller, RuntimeError, "step_up_popup_response"
+                    )
+
+                self.assertEqual(frames[0].f_locals.get("result"), grant)
+                self.assertIn(grant, frames[0].f_locals.get("html"))
+                for frame in frames:
+                    self.assertNotIn(grant, str(reported_locals(frame)))
 
 
 # README.md starts the flow against "keycloak".

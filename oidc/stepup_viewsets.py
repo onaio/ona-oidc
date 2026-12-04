@@ -178,6 +178,7 @@ class StepUpCallbackMixin:
         result, reason = self.complete_step_up(request, code, state, auth_server)
         return self.step_up_popup_response(result, reason, request=request)
 
+    @sensitive_variables()
     def step_up_popup_response(
         self, result, reason: Optional[str] = None, request=None
     ):
