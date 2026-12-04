@@ -16,8 +16,7 @@ A step-up is an authorization code request with S256 PKCE, `state` and
 `nonce`. It uses the auth server's `SCOPE` and the step-up `REDIRECT_URI`. It
 also sends these parameters:
 
-- `response_mode=query`. It replaces a `response_mode` in the configured
-  `AUTHORIZATION_ENDPOINT`, because the callback takes a GET request.
+- `response_mode=query`, because the callback takes a GET request.
 - `max_age`, from `STEP_UP["MAX_AGE"]`. The default `0` asks the provider to
   authenticate the user again.
 - `claims`, which asks for `auth_time` as an essential ID token claim. Some
@@ -28,6 +27,15 @@ also sends these parameters:
 - `acr_values`, only when `CLAIM` is `acr`. It holds the `SATISFIED_BY`
   values, separated by spaces.
 - `prompt`, only when `PROMPT` is set.
+
+The query of the configured `AUTHORIZATION_ENDPOINT` can keep other
+parameters, such as the B2C user flow `p`. It must not set `client_id`,
+`redirect_uri`, `scope`, `response_type`, `response_mode`, `state`, `nonce`,
+`code_challenge`, `code_challenge_method`, `prompt`, `max_age`, `acr_values`,
+`id_token_hint`, `request`, `request_uri`, `registration`, `client_metadata`
+or `client_metadata_uri`. The `oidc.E003` system check and
+`build_step_up_url` refuse such a query. Step-up merges a `claims` parameter,
+as this section tells.
 
 ## The token
 
@@ -209,7 +217,9 @@ the flow name. Copy the name from a decoded token, because the case must be
 the same.
 
 B2C has no documented `max_age`. Set `PROMPT: "login"` to make the user sign in
-again. This skips single sign-on. B2C cannot ask for MFA alone.
+again. This skips single sign-on. A user flow possibly cannot ask for MFA
+without the sign-in, but a custom policy can possibly do it. Check this in the
+B2C documentation for your tenant.
 
 Make sure the flow puts `auth_time` in the token. If it does not, set
 `REQUIRE_AUTH_TIME: False`. Step-up then does not check the age of the sign-in.
@@ -234,8 +244,11 @@ lets a user with no method register one during the flow. A user flow cannot
 stop this. Use one of these methods:
 
 - Make sure that each active user has a registered method.
-- Use email as the method. The code goes to the verified address of the
-  account.
+- Use email as the method. Make sure that the code goes to an address that
+  the account had and that B2C verified before the step-up. A social or phone
+  account possibly has no such address. B2C can then possibly ask the user to
+  give and verify an address during the flow. That is also enrolment during
+  step-up. Check this for each identity provider of the flow.
 - Use a custom policy that refuses users with no registered method.
 
 ---
@@ -244,18 +257,22 @@ stop this. Use one of these methods:
 
 The library has no tests with Entra ID. Before you use step-up with Entra ID,
 complete two step-ups and decode each ID token. Make sure that each token has
-a new `auth_time`.
+a new `auth_time`, and that its `acrs` claim holds the configured context, for
+example `c1`.
 
 Entra ID does not use `acr_values` for step-up. It uses Conditional Access
 authentication contexts:
 
 1. Define an authentication context, for example `c1`.
 2. Attach a Conditional Access policy that requires MFA to that context. In
-   the policy, set the sign-in frequency to **Every time**.
+   the policy, set the sign-in frequency to **Every time**. This value
+   possibly does not apply to every scenario. Check the Conditional Access
+   documentation for your scenario.
 3. The client asks for `c1` in the `acrs` claim, through the `claims` request
    parameter.
-4. The ID token gives the satisfied contexts in the `acrs` claim, which is an
-   array.
+4. Microsoft documents `acrs` mainly as a claim of the access token. Step-up
+   reads only the ID token. Decode an ID token, and make sure that it has
+   `acrs` as an array.
 
 To ask for `c1`, add an auth server only for step-up. Put a `claims`
 parameter in the query of its `AUTHORIZATION_ENDPOINT`, URL-encoded, with this
@@ -268,9 +285,10 @@ value:
 Do not add the query to the endpoint of the login auth server, because login
 does not merge a query in the endpoint.
 
-Step-up adds `auth_time` to this `claims` request. Entra ID does not use the
-request for `auth_time`. In the app registration, add `auth_time` as an
-optional claim of the ID token. Without it, each step-up fails with
+Step-up adds `auth_time` to this `claims` request. Entra ID possibly does not
+use the request for `auth_time`. Thus, in the app registration, add
+`auth_time` as an optional claim of the ID token, and decode a token to make
+sure that it has `auth_time`. Without it, each step-up fails with
 `auth_time_absent`.
 
 Set `PROMPT: "login"`. Without a new sign-in, the token has the `auth_time`
