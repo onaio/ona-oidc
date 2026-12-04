@@ -140,8 +140,11 @@ Entra ID that value contains your tenant id — tokens never carry the
 literal `common`, so a multi-tenant app on the `common` endpoint
 cannot use a single exact-match `ISSUER`. Set it to the list of the
 issuers of the tenants that you accept. For login only, you can leave it
-unset. A server with a `STEP_UP` block must set `ISSUER`, as text or a
-list of text with no space at either end. The `oidc.E003` system check
+unset. A server with a `STEP_UP` block must set `ISSUER`, as one issuer
+URL or a list of them. Each must be an http or https URL with a valid host,
+no user name or password, no brace and no space or hidden character. A
+brace shows a template, such as `{tenantid}`, that no token carries. The
+`oidc.E003` system check
 and `build_step_up_url` refuse a server without it. Without the `iss`
 check, a user of another tenant who holds the user's address could pass
 step-up with their own factor.
@@ -269,7 +272,9 @@ URLs, and the provider client must allow the code flow. The server must
 also set `ISSUER` (see [ID token validation](#id-token-validation)). The
 callback gets the keys that verify the ID token from `JWKS_ENDPOINT`.
 Each URL must have a valid host, no user name or password, and no space
-or control character anywhere. The `oidc.E003` system check and
+or hidden character anywhere. A hidden character is one that does not
+print, such as a control character, a zero-width space or a byte order
+mark. The `oidc.E003` system check and
 `build_step_up_url` refuse a URL that does not.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
@@ -310,16 +315,16 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space or control character. It must not go to the login callback. |
-| `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
-| `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space or hidden character. It must not go to the login callback. |
+| `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. |
+| `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no space or hidden character. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
-| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. Text with no space at either end, which must not include `none`. `None` or `""` sends no `prompt`. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. Text of values with one space between each and no other space or hidden character. It must not include `none`. `None` or `""` sends no `prompt`. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with no `auth_time`, or with a null one, and does not apply `MAX_AUTH_AGE_SECONDS`. It still refuses an `auth_time` that is not a number, with `auth_time_invalid`. A numeric `auth_time` must still not be before the flow started. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. `None` or `""` means unset. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`, or when the field is `USERNAME_FIELD` and the claim is not `sub`, `email` or `emails`. See [Verified email addresses](#verified-email-addresses). |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`, or when the field is `USERNAME_FIELD` and the claim is not `sub`, `email` or `emails`. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 Step-up reads only these keys. The `oidc.W010` system check warns about
@@ -510,7 +515,7 @@ that posts the result to the window that opened it. Set
 `STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
 Each is an http or https URL with a valid host, no user name or password
-and no space or control character, such as `https://app.example`. Only the
+and no space or hidden character, such as `https://app.example`. Only the
 origin of the URL is used. When neither gives such a URL,
 `step_up_popup_callback`
 answers with a 500 error before it reads the state. The state stays

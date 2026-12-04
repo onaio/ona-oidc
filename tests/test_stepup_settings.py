@@ -1,6 +1,8 @@
 """Tests for module oidc.stepup_settings"""
 
+import enum
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
@@ -25,6 +27,12 @@ def _case(servers=None, **other):
         "CACHES": _LOCMEM,
         **other,
     }
+
+
+class _Url(str, enum.Enum):
+    """str() of a member gives "_Url.STEP_UP", and urlencode sends that."""
+
+    STEP_UP = "https://app.example/stepup/callback"
 
 
 _NO_REPLY = {
@@ -133,7 +141,133 @@ BROKEN = {
     "a login REQUIRE_VERIFIED_EMAIL that is not a bool": _case(
         _with_server(REQUIRE_VERIFIED_EMAIL="maybe")
     ),
+    "a REDIRECT_URI with a zero-width space": _case(
+        _with_step_up(REDIRECT_URI="https://app.example/step\u200bup/callback")
+    ),
+    "a REDIRECT_URI that is an enum member": _case(
+        _with_step_up(REDIRECT_URI=_Url.STEP_UP)
+    ),
+    "a TOKEN_ENDPOINT with a byte order mark": _case(
+        _with_server(TOKEN_ENDPOINT="\ufeffhttps://kc.example/realms/r/token")
+    ),
+    "a popup origin with a zero-width space": _case(
+        STEP_UP_POPUP_ORIGIN="https://app\u200b.example"
+    ),
+    "an ISSUER with a zero-width space": _case(
+        _with_server(ISSUER="https://kc.example/realms/r\u200b")
+    ),
+    "an ISSUER with a space inside": _case(
+        _with_server(ISSUER="https://kc.example/realms/my realm")
+    ),
+    "an ISSUER that is not a URL": _case(_with_server(ISSUER="kc")),
+    "an ISSUER that is a template": _case(
+        _with_server(ISSUER="https://login.microsoftonline.com/{tenantid}/v2.0")
+    ),
+    "a CLAIM with a soft hyphen": _case(_with_step_up(CLAIM="ac\u00adr")),
+    "a SUBJECT_CLAIM with a zero-width joiner": _case(
+        _with_step_up(SUBJECT_CLAIM="em\u200dail")
+    ),
+    "a SUBJECT_FIELD with a space inside": _case(_with_step_up(SUBJECT_FIELD="e mail")),
+    "a PROMPT with a word joiner": _case(_with_step_up(PROMPT="login\u2060")),
+    "a PROMPT with two spaces between values": _case(
+        _with_step_up(PROMPT="login  consent")
+    ),
+    "a SATISFIED_BY level with a zero-width space": _case(
+        _with_step_up(SATISFIED_BY=["gold\u200b"])
+    ),
 }
+
+
+_TENANT = "5b3c6a3e-1f2d-4c5b-9a8e-0d1c2b3a4f5e"
+_B2C = "https://t.b2clogin.com/t.onmicrosoft.com"
+_ENTRA = f"https://login.microsoftonline.com/{_TENANT}"
+
+
+def _provider(issuer, endpoints, client_id, **step_up):
+    """A step-up server with the shape of a documented provider."""
+    authorize, token, keys = endpoints
+    return {
+        **KEYCLOAK,
+        "ISSUER": issuer,
+        "AUTHORIZATION_ENDPOINT": authorize,
+        "TOKEN_ENDPOINT": token,
+        "JWKS_ENDPOINT": keys,
+        "CLIENT_ID": client_id,
+        "SCOPE": "openid email",
+        "STEP_UP": {**KEYCLOAK["STEP_UP"], **step_up},
+    }
+
+
+#: The real values of each documented provider. Each new rule must accept
+#: them all.
+DOCUMENTED_PROVIDERS = {
+    "keycloak": KEYCLOAK,
+    "wso2": _provider(
+        "https://is.example:9443/oauth2/token",
+        (
+            "https://is.example:9443/oauth2/authorize",
+            "https://is.example:9443/oauth2/token",
+            "https://is.example:9443/oauth2/jwks",
+        ),
+        "Xw3_kq9ZfJ0aLmN1pQrStUvWxYz",
+        CLAIM="amr",
+        SATISFIED_BY=["totp"],
+    ),
+    "b2c": _provider(
+        f"https://t.b2clogin.com/{_TENANT}/v2.0/",
+        (
+            f"{_B2C}/oauth2/v2.0/authorize?p=b2c_1_stepup",
+            f"{_B2C}/oauth2/v2.0/token?p=b2c_1_stepup",
+            f"{_B2C}/discovery/v2.0/keys?p=b2c_1_stepup",
+        ),
+        _TENANT,
+        CLAIM="tfp",
+        SATISFIED_BY=["B2C_1_stepup"],
+        PROMPT="login",
+        SUBJECT_CLAIM="emails",
+    ),
+    "entra": _provider(
+        f"{_ENTRA}/v2.0",
+        (
+            f"{_ENTRA}/oauth2/v2.0/authorize",
+            f"{_ENTRA}/oauth2/v2.0/token",
+            f"{_ENTRA}/discovery/v2.0/keys",
+        ),
+        _TENANT,
+        CLAIM="acrs",
+        SATISFIED_BY=["c1"],
+        SUBJECT_CLAIM="oid",
+        SUBJECT_FIELD="email",
+    ),
+}
+
+
+class TestDocumentedProviders(TestCase):
+    """Every rule must accept the real settings of each documented
+    provider: Keycloak 26, WSO2 IS 7.x, Azure AD B2C and single-tenant
+    Microsoft Entra ID."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_each_documented_provider_passes_the_check_and_starts_a_flow(self):
+        """A rule that refuses one of them breaks a supported setup. The
+        B2C user flow stays in the query of the authorization URL."""
+        with override_settings(**_case(DOCUMENTED_PROVIDERS)):
+            for name, server in DOCUMENTED_PROVIDERS.items():
+                with self.subTest(name):
+                    self.assertEqual(step_up_problems(name), [])
+                    url, state = build_step_up_url(name)
+
+                    self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+                    self.assertEqual(
+                        parse_qs(urlparse(url).query)["client_id"],
+                        [server["CLIENT_ID"]],
+                    )
+            self.assertEqual(check_step_up_configuration(), [])
+            b2c_url, _ = build_step_up_url("b2c")
+
+        self.assertEqual(parse_qs(urlparse(b2c_url).query)["p"], ["b2c_1_stepup"])
 
 
 class TestOneRuleList(TestCase):

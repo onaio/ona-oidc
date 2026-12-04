@@ -23,7 +23,7 @@ from oidc.stepup_rules import (
     TIME_SETTING_LIMIT_SECONDS,
     endpoint_query_problem,
     is_http_url,
-    is_trimmed_text,
+    is_word,
     issuer_problem,
     origin_of,
     parse_levels,
@@ -104,7 +104,7 @@ def deployment_problems() -> List[str]:
     if popup_origin and origin_of(popup_origin) is None:
         problems.append(
             "STEP_UP_POPUP_ORIGIN must be an http or https URL with a valid "
-            "host, no credentials and no space or control character, such as "
+            "host, no credentials and no space or hidden character, such as "
             "https://app.example. Only its origin is used"
         )
     # None and "" select the default, as grant_ttl() reads them.
@@ -142,11 +142,12 @@ def _binding_problem(block) -> Optional[str]:
     ):
         return None
     claim, field = subject_binding(block)
-    if is_trimmed_text(claim) and is_trimmed_text(field):
+    if is_word(claim) and is_word(field):
         return None
     return (
-        "the subject claim and user field must be text with no space at either "
-        f"end, but STEP_UP and MAP_CLAIM_TO_MODEL give {claim!r} and {field!r}"
+        "the subject claim and user field must be text with no space or hidden "
+        f"character, but STEP_UP and MAP_CLAIM_TO_MODEL give {claim!r} and "
+        f"{field!r}"
     )
 
 
@@ -157,7 +158,7 @@ def _authorization_endpoint_problem(server) -> Optional[str]:
         return endpoint_query_problem(endpoint)
     return (
         "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
-        "valid host, no credentials and no space or control character"
+        "valid host, no credentials and no space or hidden character"
     )
 
 
@@ -167,7 +168,7 @@ def _token_endpoint_problem(server) -> Optional[str]:
         return None
     return (
         "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or control character, because "
+        "host, no credentials and no space or hidden character, because "
         "step-up uses the code flow"
     )
 
@@ -178,7 +179,7 @@ def _jwks_endpoint_problem(server) -> Optional[str]:
         return None
     return (
         "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or control character, because "
+        "host, no credentials and no space or hidden character, because "
         "step-up verifies the ID token with its keys"
     )
 

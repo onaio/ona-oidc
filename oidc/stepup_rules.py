@@ -66,52 +66,87 @@ DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 
+def has_space_or_hidden(value: str) -> bool:
+    """Whether ``value`` holds whitespace or a character that does not
+    print, such as a control character or a zero-width space.
+
+    ``urlsplit`` drops a tab or a line break anywhere, and IDNA drops some
+    characters from a host, so the parts that they give can pass where the
+    text does not. The provider gets the text. A claim name with such a
+    character never matches.
+    """
+    return any(char.isspace() or not char.isprintable() for char in value)
+
+
+def is_text(value: Any) -> bool:
+    """Whether ``value`` is a string that ``str()`` gives unchanged. For a
+    member of an enum that mixes in ``str``, ``str()`` and ``urlencode``
+    give ``Class.MEMBER``, not the value."""
+    return isinstance(value, str) and str(value) == str.__str__(value)
+
+
+def is_word(value: Any) -> bool:
+    """Whether ``value`` is text that is not empty, with no space and no
+    character that does not print."""
+    return is_text(value) and bool(value) and not has_space_or_hidden(value)
+
+
+def is_word_list(value: Any) -> bool:
+    """Whether ``value`` is words with one space between each, as OAuth
+    sends ``scope`` and ``prompt``."""
+    return is_text(value) and all(is_word(word) for word in value.split(" "))
+
+
 def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
-    """Claim names are compared exactly, so padding makes them never match.
-    For an ``optional`` setting, None and ``""`` mean unset, as they do at
-    run time."""
+    """Claim names are compared exactly, so a space or a hidden character
+    makes them never match. For an ``optional`` setting, None and ``""``
+    mean unset, as they do at run time."""
     value = block.get(key)
     if optional and (value is None or value == ""):
         return None
-    if value is not None and not isinstance(value, str):
+    if value is not None and not is_text(value):
         return f"STEP_UP[{key!r}] must be a string"
     if not value:
         return f"STEP_UP[{key!r}] is unset"
-    if not value.strip() or value != value.strip():
-        return f"STEP_UP[{key!r}] must be text with no space at either end"
+    if has_space_or_hidden(value):
+        return f"STEP_UP[{key!r}] must be text with no space or hidden character"
     return None
-
-
-def is_trimmed_text(value: Any) -> bool:
-    """Whether ``value`` is text that is not blank, with no space at either
-    end."""
-    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
 def issuer_problem(server) -> Optional[str]:
     """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
     another tenant of a multi-tenant provider could then hold the user's
     address and pass step-up with their own factor. A list holds the
-    issuer of each tenant that the app accepts."""
+    issuer of each tenant that the app accepts. A brace shows a template,
+    such as ``{tenantid}``, that no token carries."""
     issuer = server.get("ISSUER")
     issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
-    if issuers and all(is_trimmed_text(value) for value in issuers):
+    if issuers and all(_is_issuer(value) for value in issuers):
         return None
     return (
-        "ISSUER must be the issuer of the provider, or a list of them, as text "
-        "with no space at either end, because step-up checks the iss claim"
+        "ISSUER must be the issuer URL of the provider, or a list of them. "
+        "Each must be an http or https URL with a valid host, no credentials, "
+        "no brace and no space or hidden character, because step-up checks "
+        "the iss claim"
     )
+
+
+def _is_issuer(value: Any) -> bool:
+    return is_http_url(value) and "{" not in value and "}" not in value
 
 
 def prompt_problem(block) -> Optional[str]:
     """``""`` means no prompt at run time, as ``None`` does. With ``none``
     the provider shows no prompt, so the user cannot prove a factor."""
-    if block.get("PROMPT") in (None, ""):
+    prompt = block.get("PROMPT")
+    if prompt in (None, ""):
         return None
-    problem = text_problem(block, "PROMPT")
-    if problem:
-        return problem
-    if "none" in block["PROMPT"].split():
+    if not is_word_list(prompt):
+        return (
+            "STEP_UP['PROMPT'] must be text of values with one space between "
+            "each, and no other space or hidden character"
+        )
+    if "none" in prompt.split(" "):
         return "STEP_UP['PROMPT'] must not include none"
     return None
 
@@ -165,19 +200,11 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
-def has_space_or_control(value: str) -> bool:
-    """Whether ``value`` holds a space or an ASCII control character.
-    ``urlsplit`` drops a tab or a line break anywhere, and a control
-    character at the start, so the parts that it gives can pass where the
-    text does not. The provider gets the text."""
-    return any(char.isspace() or char < " " or char == "\x7f" for char in value)
-
-
 def is_http_url(value: Any) -> bool:
     """Whether ``value`` is an absolute http or https URL with no space or
-    control character, no credentials and no host that is clearly
+    hidden character, no credentials and no host that is clearly
     invalid."""
-    if not isinstance(value, str) or has_space_or_control(value):
+    if not is_text(value) or has_space_or_hidden(value):
         return False
     try:
         parts = urlsplit(value)
@@ -221,12 +248,13 @@ def as_level(value: Any) -> Optional[str]:
     Text, because a level configured as ``2`` is sent in ``acr_values`` as
     "2" and comes back as the string "2". Never a bool, because Python treats
     True as 1 and it would satisfy a level by accident. Never blank or with
-    whitespace, because ``acr_values`` separates levels with spaces.
+    whitespace, because ``acr_values`` separates levels with spaces. Never
+    with a hidden character, because the provider does not send it back.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
     text = plain_text(value)
-    if not text or any(char.isspace() for char in text):
+    if not text or has_space_or_hidden(text):
         return None
     return text
 
@@ -253,7 +281,10 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
     if not parsed:
         raise ValueError("must list at least one level")
     if len(levels) != len(parsed):
-        raise ValueError("must hold only ints, or non-blank text with no spaces")
+        raise ValueError(
+            "must hold only ints, or non-blank text with no space or hidden "
+            "character"
+        )
     if isinstance(value, (set, frozenset)):
         return tuple(sorted(levels))
     return tuple(levels)

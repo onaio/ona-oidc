@@ -137,7 +137,12 @@ def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
 def plain_text(value: Any) -> str:
     """``value`` as the text that it holds. For a member of an enum that
     mixes in ``str`` or ``int``, ``str()`` gives ``Class.MEMBER``, not the
-    value that it compares equal to."""
+    value that it compares equal to.
+
+    :raises TypeError: for a bool, which Python treats as 1 or 0.
+    """
+    if isinstance(value, bool):
+        raise TypeError("a bool is not text")
     if isinstance(value, str):
         return str.__str__(value)
     if isinstance(value, int):
@@ -155,7 +160,8 @@ def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
     Text of ASCII digits, such as ``"300"``, is accepted, because settings
     often come from the environment. Text with more significant digits than
     ``maximum`` is refused before ``int()``, which raises for more than 4300
-    digits. A bool or a fraction is not a number of seconds.
+    digits. A bool or a fraction is not a number of seconds. The result is
+    a plain int, also for a member of an enum that mixes in ``int``.
     """
     if isinstance(value, str):
         if not (value.isascii() and value.isdigit()):
@@ -166,7 +172,7 @@ def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
         value = int(significant)
     if isinstance(value, bool) or not isinstance(value, int):
         return None
-    return value if minimum <= value <= maximum else None
+    return int(value) if minimum <= value <= maximum else None
 
 
 def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:

@@ -326,6 +326,19 @@ class TestParseSeconds(TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(parse_seconds(value, 86400))
 
+    def test_an_enum_member_is_read_as_a_plain_int(self):
+        """urlencode sends str() of the value, and str() gives "Seconds.TEN"
+        for a member of an enum that mixes in int."""
+
+        class Seconds(int, enum.Enum):
+            TEN = 10
+
+        seconds = parse_seconds(Seconds.TEN, 60)
+
+        self.assertEqual(str(Seconds.TEN), "Seconds.TEN")
+        self.assertEqual(seconds, 10)
+        self.assertIs(type(seconds), int)
+
 
 class TestAddToCache(TestCase):
     """Every way a write can fail reaches the caller as CacheWriteFailed."""
@@ -416,6 +429,14 @@ class TestPlainText(TestCase):
         for item, expected in (("gold", "gold"), (2, "2"), (value, str(value))):
             with self.subTest(item=item):
                 self.assertEqual(plain_text(item), expected)
+
+    def test_a_bool_is_refused(self):
+        """Python treats True as 1, so a bool would read as the text "1"
+        and could stand for a level or a user id by accident."""
+        self.assertEqual(plain_text(1), "1")
+        for value in (True, False):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                plain_text(value)
 
 
 class TestHasPassed(TestCase):
