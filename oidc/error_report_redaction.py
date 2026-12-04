@@ -109,14 +109,22 @@ def _redact_parameter(value):
     return redact_text(value) if isinstance(value, str) else value
 
 
-def redact_parameters(parameters: MultiValueDict, redact_value=_redact_parameter):
-    """A copy of ``parameters``. A name in :data:`PARAMETER_NAMES` gets the
-    substitute. Each other value goes through ``redact_value``."""
+def is_parameter_name(name) -> bool:
+    return text_of(name) in PARAMETER_NAMES
+
+
+def redact_parameters(
+    parameters: MultiValueDict,
+    redact_value=_redact_parameter,
+    hides_name=is_parameter_name,
+):
+    """A copy of ``parameters``. A name for which ``hides_name`` is true
+    gets the substitute. Each other value goes through ``redact_value``."""
     return MultiValueDict(
         {
             name: (
                 [SUBSTITUTE]
-                if text_of(name) in PARAMETER_NAMES
+                if hides_name(name)
                 else [redact_value(value) for value in values]
             )
             for name, values in parameters.lists()

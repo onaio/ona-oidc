@@ -137,7 +137,7 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     def _cleanse_container(self, request, value, depth):
         if isinstance(value, MultiValueDict):
             return redact_parameters(
-                value, lambda item: self._cleanse(request, item, depth)
+                value, lambda item: self._cleanse(request, item, depth), self._hides_key
             )
         if isinstance(value, Mapping):
             return self._cleanse_mapping(request, value, depth)
@@ -168,15 +168,20 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``
         or a ``parse_qs`` result, ``request.META`` or a copy of
-        ``request.COOKIES``. A bytes key gets the rule for its text."""
+        ``request.COOKIES``."""
+        if self._hides_key(key):
+            return SUBSTITUTE
+        return self._cleanse(request, item, depth)
+
+    def _hides_key(self, key) -> bool:
+        """The rule for a key of a dict, a ``QueryDict`` or a pair. A bytes
+        key gets the rule for its text."""
         name = text_of(key)
-        if (
+        return (
             name in PARAMETER_NAMES
             or is_hidden_cookie(name)
             or self._is_hidden_name(name)
-        ):
-            return SUBSTITUTE
-        return self._cleanse(request, item, depth)
+        )
 
     def _is_hidden_name(self, key) -> bool:
         """Django's rule for settings and the META table, for an upper-case

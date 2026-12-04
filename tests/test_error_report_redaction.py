@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, quote, urlencode
 from django.core.cache import cache
 from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
-from django.utils.datastructures import ImmutableList
+from django.utils.datastructures import ImmutableList, MultiValueDict
 from django.views.debug import SafeExceptionReporterFilter
 
 from oidc.error_reports import (
@@ -158,6 +158,26 @@ class TestErrorReportRedaction(SimpleTestCase):
 
                 self.assertNotIn(self.code, report)
                 self.assertIn(self.lang, report)
+
+    def test_a_query_dict_hides_the_keys_that_a_dict_hides(self):
+        """A cookie name, a header name and an upper-case name that Django
+        hides in its settings table. Other keys stay."""
+        hidden = _values("sessionid", "X-Step-Up-Token", "CLIENT_SECRET")
+        shown = _values("lang", "CLIENT_ID")
+        fields = hidden | shown
+        for shape, local in (
+            ("MultiValueDict", MultiValueDict({k: [v] for k, v in fields.items()})),
+            ("QueryDict", QueryDict(urlencode(fields))),
+        ):
+            with self.subTest(shape=shape):
+                self.assertEqual(local["sessionid"], hidden["sessionid"])
+
+                report = self._report(self._request(), local)
+
+                for value in hidden.values():
+                    self.assertNotIn(value, report)
+                for value in shown.values():
+                    self.assertIn(value, report)
 
     def test_a_query_dict_below_the_depth_limit_is_not_shown(self):
         """A ``QueryDict`` follows the depth rule of other containers."""
