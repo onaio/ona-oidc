@@ -18,25 +18,9 @@ from oidc.error_reports import (
     CallbackExceptionReporterFilter,
 )
 from oidc.stepup import build_step_up_url
+from tests.error_reports import rendered_report
 from tests.readme_views import StepUpCallback
 from tests.stepup_fixtures import SERVERS
-
-
-def _failing_hook(request):
-    raise RuntimeError("the application hook failed")
-
-
-def _rendered_report(request, reporter_class, hook_argument=None) -> str:
-    """The text and HTML reports for an error that escapes a callback.
-
-    Takes only the request, so that no local here holds the credentials.
-    """
-    try:
-        _failing_hook(request if hook_argument is None else hook_argument)
-    except RuntimeError:
-        reporter = reporter_class(request, *sys.exc_info())
-        return reporter.get_traceback_text() + reporter.get_traceback_html()
-    raise AssertionError("the hook should raise")
 
 
 class _UnreadableMapping(Mapping):
@@ -96,7 +80,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         """The leak the reporter and filter exist for."""
         request = self._get_callback(SafeExceptionReporterFilter)
 
-        report = _rendered_report(request, ExceptionReporter)
+        report = rendered_report(request, ExceptionReporter)
 
         self.assertIn(self.code, report)
         self.assertIn(self.state, report)
@@ -106,7 +90,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         each frame are all redacted. Other parameters stay."""
         request = self._get_callback(CallbackExceptionReporterFilter)
 
-        report = _rendered_report(request, CallbackExceptionReporter)
+        report = rendered_report(request, CallbackExceptionReporter)
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
@@ -119,7 +103,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         request = self._get_callback(CallbackExceptionReporterFilter)
         self.assertIn(self.code, repr(Request(request)))
 
-        report = _rendered_report(
+        report = rendered_report(
             request, CallbackExceptionReporter, hook_argument=Request(request)
         )
 
@@ -134,7 +118,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertEqual(lazy.method, "GET")
         self.assertIn(self.code, repr(lazy))
 
-        report = _rendered_report(request, CallbackExceptionReporter, lazy)
+        report = rendered_report(request, CallbackExceptionReporter, lazy)
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
@@ -146,7 +130,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         context = {"view": None, "request": Request(request)}
         self.assertIn(self.code, repr(context))
 
-        report = _rendered_report(
+        report = rendered_report(
             request, CallbackExceptionReporter, hook_argument=context
         )
 
@@ -161,7 +145,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertIn(self.code, meta["QUERY_STRING"])
         self.assertIn(self.code, meta["REQUEST_URI"])
 
-        report = _rendered_report(request, CallbackExceptionReporter, meta)
+        report = rendered_report(request, CallbackExceptionReporter, meta)
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
@@ -178,9 +162,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             with self.subTest(parameters=type(parameters["code"]).__name__):
                 self.assertIn(self.code, repr(parameters))
 
-                report = _rendered_report(
-                    request, CallbackExceptionReporter, parameters
-                )
+                report = rendered_report(request, CallbackExceptionReporter, parameters)
 
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
@@ -199,7 +181,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             with self.subTest(source=source):
                 self.assertIn(("code", self.code), pairs)
 
-                report = _rendered_report(request, CallbackExceptionReporter, pairs)
+                report = rendered_report(request, CallbackExceptionReporter, pairs)
 
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
@@ -219,7 +201,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertEqual(meta["HTTP_X_STEP_UP_TOKEN"], grant)
         request = self._get_callback(CallbackExceptionReporterFilter)
 
-        report = _rendered_report(request, CallbackExceptionReporter, meta)
+        report = rendered_report(request, CallbackExceptionReporter, meta)
 
         self.assertNotIn(grant, report)
         self.assertIn(trace, report)
@@ -232,7 +214,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         pairs = [("HTTP_X_STEP_UP_TOKEN", grant), ("HTTP_X_TRACE_ID", trace)]
         request = self._get_callback(CallbackExceptionReporterFilter)
 
-        report = _rendered_report(request, CallbackExceptionReporter, pairs)
+        report = rendered_report(request, CallbackExceptionReporter, pairs)
 
         self.assertNotIn(grant, report)
         self.assertIn(trace, report)
@@ -273,7 +255,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("pairs", list(headers.items())),
         ):
             with self.subTest(shape=shape):
-                report = _rendered_report(request, CallbackExceptionReporter, local)
+                report = rendered_report(request, CallbackExceptionReporter, local)
 
                 self.assertNotIn(grant, report)
                 self.assertNotIn(session, report)
@@ -289,7 +271,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertIn(secret, repr(mapping))
         request = self._get_callback(CallbackExceptionReporterFilter)
 
-        report = _rendered_report(request, CallbackExceptionReporter, mapping)
+        report = rendered_report(request, CallbackExceptionReporter, mapping)
 
         self.assertIn("the application hook failed", report)
         self.assertIn("_UnreadableMapping: not readable", html.unescape(report))
@@ -312,7 +294,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("pairs", list(values.items())),
         ):
             with self.subTest(shape=shape):
-                report = _rendered_report(request, CallbackExceptionReporter, local)
+                report = rendered_report(request, CallbackExceptionReporter, local)
 
                 for value in values.values():
                     self.assertIn(value, report)
@@ -331,7 +313,7 @@ class TestCallbackErrorReports(SimpleTestCase):
 
         user = SimpleLazyObject(unavailable_session_store)
 
-        report = _rendered_report(request, CallbackExceptionReporter, user)
+        report = rendered_report(request, CallbackExceptionReporter, user)
 
         self.assertIn("while evaluating", report)
         self.assertIn(f"ConnectionError({outage!r})", html.unescape(report))
@@ -346,7 +328,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         )
         request.exception_reporter_filter = CallbackExceptionReporterFilter()
 
-        report = _rendered_report(request, CallbackExceptionReporter)
+        report = rendered_report(request, CallbackExceptionReporter)
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
@@ -389,12 +371,12 @@ class TestCallbackErrorReports(SimpleTestCase):
         ``csrftoken``. The ``SSO`` cookie and header carry a bearer JWT. The
         cookie names stay in the text and the HTML report."""
         request, values = self._get_with_cookies(SafeExceptionReporterFilter)
-        default = _rendered_report(request, ExceptionReporter)
+        default = rendered_report(request, ExceptionReporter)
         self.assertIn(values["sso"], default)
         self.assertIn(values["header"], default)
         request.exception_reporter_filter = CallbackExceptionReporterFilter()
 
-        report = html.unescape(_rendered_report(request, CallbackExceptionReporter))
+        report = html.unescape(rendered_report(request, CallbackExceptionReporter))
 
         for value in values.values():
             self.assertNotIn(value, report)
@@ -420,7 +402,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         ):
             with self.subTest(shape=shape):
                 report = html.unescape(
-                    _rendered_report(request, CallbackExceptionReporter, local)
+                    rendered_report(request, CallbackExceptionReporter, local)
                 )
 
                 for value in values.values():
@@ -448,7 +430,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("request.META", request.META),
         ):
             with self.subTest(shape=shape):
-                report = _rendered_report(request, CallbackExceptionReporter, local)
+                report = rendered_report(request, CallbackExceptionReporter, local)
 
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
@@ -464,7 +446,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         request = self._get_callback(CallbackExceptionReporterFilter)
 
         report = html.unescape(
-            _rendered_report(request, CallbackExceptionReporter, nested)
+            rendered_report(request, CallbackExceptionReporter, nested)
         )
 
         self.assertNotIn(self.code, report)
@@ -489,7 +471,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             with self.subTest(shape=shape):
                 self.assertIn(self.code, repr(local))
 
-                report = _rendered_report(request, CallbackExceptionReporter, local)
+                report = rendered_report(request, CallbackExceptionReporter, local)
 
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
@@ -510,7 +492,7 @@ class TestCallbackErrorReports(SimpleTestCase):
         request = self._get_callback(CallbackExceptionReporterFilter)
         for shape, local in (("request.headers", headers), ("dict", dict(headers))):
             with self.subTest(shape=shape):
-                report = _rendered_report(request, CallbackExceptionReporter, local)
+                report = rendered_report(request, CallbackExceptionReporter, local)
 
                 self.assertNotIn(token, report)
                 self.assertIn(trace, report)
@@ -542,7 +524,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("server settings", {"kc": hidden | shown}),
         ):
             with self.subTest(shape=shape):
-                report = _rendered_report(request, CallbackExceptionReporter, local)
+                report = rendered_report(request, CallbackExceptionReporter, local)
 
                 for value in hidden.values():
                     self.assertNotIn(value, report)
