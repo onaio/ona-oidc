@@ -52,7 +52,7 @@ from oidc.stepup_rules import (
     text_problem,
 )
 from oidc.stepup_settings import server_settings, step_up_problems
-from oidc.stepup_subject import verify_email_verified
+from oidc.stepup_subject import subject_binding, verify_email_verified
 from oidc.utils import CacheWriteFailed, add_to_cache, has_passed, is_token, new_token
 
 logger = logging.getLogger(__name__)
@@ -642,5 +642,6 @@ def render_step_up_popup(
 __all__ = [
     "CacheWriteFailed",
     "build_step_up_url",
+    "subject_binding",
     "verify_email_verified",
 ]

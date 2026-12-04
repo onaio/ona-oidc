@@ -313,9 +313,13 @@ step-up.
 In `oidc.stepup`, in each other `oidc.stepup_` module, in
 `oidc.error_reports` and in `oidc.error_report_redaction`, only the names
 that this README documents are public API. Other module-level names can change in any release. Thus
-`verify_subject` and `subject_binding` in `oidc.stepup_subject` are not
-public. Build each step-up callback on `StepUpCallbackMixin`, which calls
-them.
+`verify_subject` in `oidc.stepup_subject` is not public. Build each step-up
+callback on `StepUpCallbackMixin`, which calls it.
+
+`oidc.stepup.subject_binding(config)` is public. It returns the
+`(claim, field)` pair that step-up compares to identify the user, for the
+`STEP_UP` block `config`. Use it to find the user field that a change must
+gate with a step-up.
 
 Add a `STEP_UP` block to the auth server:
 

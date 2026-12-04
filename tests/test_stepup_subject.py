@@ -267,6 +267,17 @@ class TestSubjectBinding(TestCase):
         it, but login never looks a user up by it."""
         self.assertEqual(subject_binding({}), ("email", "email"))
 
+    def test_it_is_public_in_oidc_stepup(self):
+        """The README documents ``oidc.stepup.subject_binding`` for apps that
+        gate a change to the bound field."""
+        import oidc.stepup
+
+        self.assertIs(oidc.stepup.subject_binding, subject_binding)
+        self.assertIn("subject_binding", oidc.stepup.__all__)
+        self.assertEqual(
+            oidc.stepup.subject_binding({"SUBJECT_CLAIM": "sub"}), ("sub", "sub")
+        )
+
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
     )
