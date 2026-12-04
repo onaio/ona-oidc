@@ -445,6 +445,17 @@ closes and the result does not arrive. Serve the opening page with a
 policy that keeps the connection, for example `same-origin-allow-popups`
 when the provider uses `unsafe-none`.
 
+The callback page runs one inline script. The script gets its
+Content-Security-Policy nonce from `request.csp_nonce`, the attribute
+that django-csp sets. With django-csp, put the nonce in the `script-src`
+directive. If the request has no `csp_nonce`, the script has no nonce,
+and a policy such as `script-src 'self'` blocks it. The popup then shows
+"You can close this window", and the opening page gets no message. In
+that case, set `request.csp_nonce` in a middleware to the nonce that your
+Content-Security-Policy header uses. Or serve the callback path with a
+policy that lets the script run. A hash does not work, because the script
+contains the result.
+
 This example is for the page that opens the popup. Call `stepUp` in the
 click handler. It opens the window before it waits for anything, because
 a browser can block a popup that opens after an `await`. `startFlow`
