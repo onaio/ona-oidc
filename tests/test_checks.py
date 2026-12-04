@@ -102,6 +102,19 @@ class TestFreshAuthenticationCheck(TestCase):
 
         self.assertEqual([w.id for w in warnings], ["oidc.W001"])
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"kc": {"STEP_UP": {"MAX_AGE": 600}}}
+    )
+    def test_the_warning_says_what_step_up_then_does(self):
+        """An answer from the session carries the old auth_time, and redeem
+        refuses it. The warning must name that refusal, and must not say
+        that the claim is accepted."""
+        [warning] = check_step_up_demands_fresh_authentication()
+
+        self.assertIn("auth_time_stale", warning.msg)
+        self.assertIn("REQUIRE_AUTH_TIME", warning.msg)
+        self.assertNotIn("still returning the assurance claim", warning.msg)
+
     def test_the_warning_follows_the_value_that_is_sent(self):
         """A bad ``MAX_AGE`` is sent as 0, so it forces the prompt. Text of
         digits is sent as it reads."""

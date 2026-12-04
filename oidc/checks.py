@@ -85,9 +85,12 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     return [
         Warning(
             "Step-up does not force a fresh authentication for: "
-            f"{', '.join(offenders)}. The identity provider may satisfy the "
-            "request from the existing session and prompt for nothing, while "
-            "still returning the assurance claim.",
+            f"{', '.join(offenders)}. The identity provider can answer from "
+            "the existing session with no prompt. That token has the "
+            "auth_time of the earlier sign-in, so step-up refuses it with "
+            "auth_time_stale. A user who signed in within MAX_AGE then cannot "
+            "step up. With REQUIRE_AUTH_TIME False, a token with no auth_time "
+            "passes with no new factor.",
             hint="Set STEP_UP['MAX_AGE'] = 0 on these auth servers.",
             id="oidc.W001",
         )
