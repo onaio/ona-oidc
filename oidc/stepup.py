@@ -236,6 +236,11 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
         raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
     if not isinstance(config, Mapping):
         raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
+    server = _server_config(auth_server)
+    # Before the client, which converts the length with int().
+    pkce_problem = pkce_length_problem(server)
+    if pkce_problem:
+        raise ValueError(f"auth server {auth_server!r}: {pkce_problem}")
     client = OpenIDClient(auth_server)
     if not is_http_url(client.authorization_endpoint):
         raise ValueError(
@@ -252,9 +257,8 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
             f"auth server {auth_server!r} has no http or https JWKS_ENDPOINT"
         )
     problems = (
-        redirect_uri_problem(config, _server_config(auth_server)),
+        redirect_uri_problem(config, server),
         endpoint_query_problem(client.authorization_endpoint),
-        pkce_length_problem(_server_config(auth_server)),
         text_problem(config, "CLAIM"),
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),

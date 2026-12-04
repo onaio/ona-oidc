@@ -546,6 +546,28 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_a_pkce_verifier_length_the_client_cannot_read_is_a_value_error(self):
+        """The client converts the length with int(), which raises TypeError
+        for None. A start view that catches the documented ValueError would
+        then answer with a server error. An omitted length gives the
+        default."""
+        for length in (None, [], "abc"):
+            server = {**KEYCLOAK, "PKCE_CODE_VERIFIER_LENGTH": length}
+            with (
+                self.subTest(length=length),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "PKCE_CODE_VERIFIER_LENGTH"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+        self.assertNotIn("PKCE_CODE_VERIFIER_LENGTH", KEYCLOAK)
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": KEYCLOAK}):
+            _, state = build_step_up_url("kc")
+
+        self.assertEqual(len(cache.get(_step_up_state_key(state))["code_verifier"]), 64)
+
     def test_the_state_carries_the_callers_context(self):
         """The provider returns to a URL, not to the control the user
         clicked, so intent has to survive the round trip."""

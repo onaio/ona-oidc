@@ -354,6 +354,20 @@ class TestStepUpConfigurationCheck(TestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertEqual(check_step_up_configuration(), [])
 
+    def test_an_explicit_null_pkce_verifier_length_is_an_error(self):
+        """The client cannot convert None or a list to an int, so the URL
+        builder refuses them. The check names the setting for both."""
+        for length in (None, []):
+            server = {**KEYCLOAK, "PKCE_CODE_VERIFIER_LENGTH": length}
+            with (
+                self.subTest(length=length),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+            ):
+                errors = check_step_up_configuration()
+
+                self.assertEqual([e.id for e in errors], ["oidc.E003"])
+                self.assertIn("PKCE_CODE_VERIFIER_LENGTH", errors[0].msg)
+
     def test_an_endpoint_query_that_sets_a_request_parameter_is_an_error(self):
         """The provider would apply prompt=none from the query and refuse
         every step-up, or read a request object and ignore the parameters
