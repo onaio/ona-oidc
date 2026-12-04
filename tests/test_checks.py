@@ -8,6 +8,7 @@ from oidc.checks import (
     check_step_up_configuration,
     check_step_up_demands_fresh_authentication,
     check_step_up_grants_use_a_shared_cache,
+    check_step_up_popup_origin_is_set,
 )
 from tests.test_stepup import KEYCLOAK, SERVERS
 
@@ -112,6 +113,39 @@ class TestGrantCacheCheck(TestCase):
     def test_no_step_up_server_means_the_cache_is_irrelevant(self):
         """Without step-up there are no grants to share."""
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+
+
+class TestPopupOriginCheck(TestCase):
+    """Without an origin, every step-up callback answers with a server
+    error. A view can set its own origin, so this is a warning."""
+
+    def test_an_unset_origin_is_reported(self):
+        """The default views read the setting."""
+        for origin in (None, ""):
+            with (
+                self.subTest(origin=origin),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN=origin
+                ),
+            ):
+                ids = [w.id for w in check_step_up_popup_origin_is_set()]
+
+                self.assertEqual(ids, ["oidc.W004"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
+    )
+    def test_a_set_origin_is_silent(self):
+        """The oidc.E003 check reports an origin that is set but not usable."""
+        self.assertEqual(check_step_up_popup_origin_is_set(), [])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}},
+        STEP_UP_POPUP_ORIGIN=None,
+    )
+    def test_no_step_up_server_is_silent(self):
+        """Only a deployment that uses step-up needs the origin."""
+        self.assertEqual(check_step_up_popup_origin_is_set(), [])
 
 
 def _with_step_up(**overrides):

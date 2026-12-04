@@ -103,6 +103,24 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     ]
 
 
+def check_step_up_popup_origin_is_set(app_configs=None, **kwargs):
+    """Without an origin, each step-up callback answers with a server error.
+    A view can set ``step_up_popup_origin``, so silence this warning when
+    every step-up view sets it."""
+    if not _step_up_blocks() or getattr(settings, "STEP_UP_POPUP_ORIGIN", None):
+        return []
+    return [
+        Warning(
+            "Step-up is configured but STEP_UP_POPUP_ORIGIN is not set.",
+            hint=(
+                "Set STEP_UP_POPUP_ORIGIN to the origin of the window that "
+                "opens the step-up popup, such as https://app.example."
+            ),
+            id="oidc.W004",
+        )
+    ]
+
+
 def _default_cache_is(backend_class) -> bool:
     caches = getattr(settings, "CACHES", {}) or {}
     path = caches.get("default", {}).get("BACKEND", "")

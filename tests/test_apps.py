@@ -43,4 +43,4 @@ class TestChecksAreRegistered(TestCase):
         """Through run_checks, so removing a register call fails this test."""
         ids = {message.id for message in run_checks(tags=[Tags.security])}
 
-        self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002"} <= ids)
+        self.assertTrue({"oidc.E003", "oidc.W001", "oidc.W002", "oidc.W004"} <= ids)

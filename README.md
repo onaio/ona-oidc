@@ -346,6 +346,11 @@ A step-up callback built on `StepUpCallbackMixin` answers with a page
 that posts the result to the window that opened it. Set
 `STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
+When neither gives an http or https origin, `complete_step_up` refuses
+with `popup_origin_unusable` before it reads the state, and the page is a
+500 error. The `oidc.W004` system check warns when step-up is configured
+and `STEP_UP_POPUP_ORIGIN` is not set. If each step-up view sets
+`step_up_popup_origin`, add `"oidc.W004"` to `SILENCED_SYSTEM_CHECKS`.
 The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 
 The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,

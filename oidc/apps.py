@@ -26,6 +26,7 @@ class oidcConfig(AppConfig):
             check_step_up_configuration,
             check_step_up_demands_fresh_authentication,
             check_step_up_grants_use_a_shared_cache,
+            check_step_up_popup_origin_is_set,
         )
         from oidc.client import check_login_binding_cache
 
@@ -33,4 +34,5 @@ class oidcConfig(AppConfig):
         register(check_step_up_configuration, Tags.security)
         register(check_step_up_demands_fresh_authentication, Tags.security)
         register(check_step_up_grants_use_a_shared_cache, Tags.security)
+        register(check_step_up_popup_origin_is_set, Tags.security)
         check_login_binding_cache()
