@@ -23,11 +23,7 @@ from oidc.stepup import (
     verify_assurance,
 )
 from oidc.stepup_rules import origin_of
-from oidc.stepup_subject import (
-    subject_binding,
-    verify_email_verified,
-    verify_subject,
-)
+from oidc.stepup_subject import subject_binding, verify_email_verified, verify_subject
 from oidc.utils import CacheWriteFailed
 
 logger = logging.getLogger(__name__)
