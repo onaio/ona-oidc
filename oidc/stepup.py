@@ -42,6 +42,7 @@ from django.views.decorators.debug import sensitive_variables
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
+from oidc.stepup_rules import prompt_problem, text_problem
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
@@ -158,8 +159,8 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` block, has no absolute http or https authorization or
-        token endpoint, a step-up ``REDIRECT_URI`` that the ``oidc.E003``
-        check refuses, or no valid ``SATISFIED_BY``.
+        token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM`` or ``PROMPT``
+        that the ``oidc.E003`` check refuses, or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -177,7 +178,12 @@ def build_step_up_url(
         raise ValueError(
             f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
         )
-    problem = redirect_uri_problem(config, _server_config(auth_server))
+    problems = (
+        redirect_uri_problem(config, _server_config(auth_server)),
+        text_problem(config, "CLAIM"),
+        prompt_problem(config),
+    )
+    problem = next((problem for problem in problems if problem), None)
     if problem:
         raise ValueError(f"auth server {auth_server!r}: {problem}")
     redirect_uri = step_up_redirect_uri(auth_server)

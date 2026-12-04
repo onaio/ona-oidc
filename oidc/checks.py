@@ -21,6 +21,7 @@ from oidc.stepup import (
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
+from oidc.stepup_rules import prompt_problem, text_problem
 from oidc.utils import parse_seconds
 
 
@@ -119,20 +120,6 @@ def _satisfied_by_problem(value):
     return None
 
 
-def _text_problem(block, key: str, optional: bool = False):
-    """Claim names are compared exactly, so padding makes them never match."""
-    value = block.get(key)
-    if optional and value is None:
-        return None
-    if value is not None and not isinstance(value, str):
-        return f"STEP_UP[{key!r}] must be a string"
-    if not value:
-        return f"STEP_UP[{key!r}] is unset"
-    if not value.strip() or value != value.strip():
-        return f"STEP_UP[{key!r}] must be text with no space at either end"
-    return None
-
-
 def _bool_problem(block, key: str):
     if key in block and not isinstance(block[key], bool):
         return f"STEP_UP[{key!r}] must be True or False"
@@ -182,13 +169,6 @@ def _token_endpoint_problem(server):
     )
 
 
-def _prompt_problem(block):
-    """``""`` means no prompt at run time, as ``None`` does."""
-    if block.get("PROMPT") in (None, ""):
-        return None
-    return _text_problem(block, "PROMPT")
-
-
 def _cache_problems() -> list:
     """With ``default_noreply``, pymemcache reports success for an ``add`` or a
     ``delete`` without waiting for the server. Two requests could then both
@@ -211,10 +191,10 @@ def _step_up_problems(block, server) -> list:
         redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
-        _text_problem(block, "CLAIM"),
-        _text_problem(block, "SUBJECT_CLAIM", optional=True),
-        _text_problem(block, "SUBJECT_FIELD", optional=True),
-        _prompt_problem(block),
+        text_problem(block, "CLAIM"),
+        text_problem(block, "SUBJECT_CLAIM", optional=True),
+        text_problem(block, "SUBJECT_FIELD", optional=True),
+        prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
         *_seconds_problems(block),
         _bool_problem(block, "REQUIRE_AUTH_TIME"),

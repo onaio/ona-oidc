@@ -266,6 +266,8 @@ class TestStepUpConfigurationCheck(TestCase):
             "a blank SUBJECT_CLAIM": _with_step_up(SUBJECT_CLAIM="  "),
             "a bool PROMPT": _with_step_up(PROMPT=True),
             "a padded PROMPT": _with_step_up(PROMPT=" login"),
+            "a PROMPT of none": _with_step_up(PROMPT="none"),
+            "a PROMPT that includes none": _with_step_up(PROMPT="login none"),
             "no SATISFIED_BY": _with_step_up(SATISFIED_BY=[]),
             "a string SATISFIED_BY": _with_step_up(SATISFIED_BY="gold"),
             "an int SATISFIED_BY": _with_step_up(SATISFIED_BY=2),

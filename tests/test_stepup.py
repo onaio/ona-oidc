@@ -150,6 +150,33 @@ class TestBuildStepUpUrl(TestCase):
         _, state = build_step_up_url("kc")
         self.assertEqual(step_up_state_auth_server(state), "kc")
 
+    def test_a_claim_or_prompt_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. The callback would refuse every
+        token after the user proves a factor, and ``prompt=none`` lets the
+        provider show no factor at all."""
+        configured = KEYCLOAK["STEP_UP"]
+        without_claim = {k: v for k, v in configured.items() if k != "CLAIM"}
+        for setting, step_up in (
+            ("CLAIM", without_claim),
+            ("CLAIM", {**configured, "CLAIM": "acr "}),
+            ("PROMPT", {**configured, "PROMPT": 5}),
+            ("PROMPT", {**configured, "PROMPT": "none"}),
+            ("PROMPT", {**configured, "PROMPT": "login none"}),
+        ):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            with (
+                self.subTest(step_up=step_up),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, setting):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""
