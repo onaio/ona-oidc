@@ -1,6 +1,9 @@
 """Tests for module oidc.stepup_settings"""
 
+import enum
+import json
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
@@ -25,6 +28,15 @@ def _case(servers=None, **other):
         "CACHES": _LOCMEM,
         **other,
     }
+
+
+_KC_AUTH = KEYCLOAK["AUTHORIZATION_ENDPOINT"]
+
+
+class _Url(str, enum.Enum):
+    """str() of a member gives "_Url.STEP_UP", and urlencode sends that."""
+
+    STEP_UP = "https://app.example/stepup/callback"
 
 
 _NO_REPLY = {
@@ -133,7 +145,178 @@ BROKEN = {
     "a login REQUIRE_VERIFIED_EMAIL that is not a bool": _case(
         _with_server(REQUIRE_VERIFIED_EMAIL="maybe")
     ),
+    "a REDIRECT_URI with a zero-width space": _case(
+        _with_step_up(REDIRECT_URI="https://app.example/step\u200bup/callback")
+    ),
+    "a REDIRECT_URI that is an enum member": _case(
+        _with_step_up(REDIRECT_URI=_Url.STEP_UP)
+    ),
+    "a TOKEN_ENDPOINT with a byte order mark": _case(
+        _with_server(TOKEN_ENDPOINT="\ufeffhttps://kc.example/realms/r/token")
+    ),
+    "a popup origin with a zero-width space": _case(
+        STEP_UP_POPUP_ORIGIN="https://app\u200b.example"
+    ),
+    "an ISSUER with a zero-width space": _case(
+        _with_server(ISSUER="https://kc.example/realms/r\u200b")
+    ),
+    "an ISSUER with a space inside": _case(
+        _with_server(ISSUER="https://kc.example/realms/my realm")
+    ),
+    "an ISSUER that is not a URL": _case(_with_server(ISSUER="kc")),
+    "an ISSUER that is a template": _case(
+        _with_server(ISSUER="https://login.microsoftonline.com/{tenantid}/v2.0")
+    ),
+    "a CLAIM with a soft hyphen": _case(_with_step_up(CLAIM="ac\u00adr")),
+    "a SUBJECT_CLAIM with a zero-width joiner": _case(
+        _with_step_up(SUBJECT_CLAIM="em\u200dail")
+    ),
+    "a SUBJECT_FIELD with a space inside": _case(_with_step_up(SUBJECT_FIELD="e mail")),
+    "a PROMPT with a word joiner": _case(_with_step_up(PROMPT="login\u2060")),
+    "a PROMPT with two spaces between values": _case(
+        _with_step_up(PROMPT="login  consent")
+    ),
+    "a SATISFIED_BY level with a zero-width space": _case(
+        _with_step_up(SATISFIED_BY=["gold\u200b"])
+    ),
+    "no CLIENT_ID": _case(_with_server(CLIENT_ID=None)),
+    "a CLIENT_ID that is not text": _case(_with_server(CLIENT_ID=42)),
+    "a padded CLIENT_ID": _case(_with_server(CLIENT_ID="app ")),
+    "a CLIENT_ID with a zero-width space": _case(_with_server(CLIENT_ID="ap\u200bp")),
+    "a CLIENT_SECRET with a line break at the end": _case(
+        _with_server(CLIENT_SECRET="secret\n")
+    ),
+    "a CLIENT_SECRET that is not text": _case(_with_server(CLIENT_SECRET=1234)),
+    "a SCOPE without openid": _case(_with_server(SCOPE="profile email")),
+    "a SCOPE that is a list": _case(_with_server(SCOPE=["openid", "email"])),
+    "a SCOPE with two spaces between values": _case(
+        _with_server(SCOPE="openid  email")
+    ),
+    "an infinite REQUESTS_TIMEOUT": _case(_with_server(REQUESTS_TIMEOUT=float("inf"))),
+    "a REQUESTS_TIMEOUT over five minutes": _case(
+        _with_server(REQUESTS_TIMEOUT=(5, 301))
+    ),
+    "a PKCE verifier length with padding": _case(
+        _with_server(PKCE_CODE_VERIFIER_LENGTH=" 64")
+    ),
+    "a step-up server whose name is not text": _case({"kc": KEYCLOAK, 7: KEYCLOAK}),
+    "an endpoint claims query that is not JSON": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=not%20json")
+    ),
+    "an endpoint claims query that is a JSON list": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%5B1%5D")
+    ),
+    "an endpoint claims query whose id_token is not an object": _case(
+        _with_server(
+            AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%7B%22id_token%22%3A%22x%22%7D"
+        )
+    ),
+    "a blank endpoint claims query": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=")
+    ),
+    "an endpoint with two claims queries": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%7B%7D&claims=%7B%7D")
+    ),
+    "an endpoint query that sets Prompt in another case": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?Prompt=none")
+    ),
+    "a PROMPT of none in capitals": _case(_with_step_up(PROMPT="login NONE")),
+    "an endpoint claims query in another case": _case(
+        _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?Claims=%7B%7D")
+    ),
 }
+
+
+_TENANT = "5b3c6a3e-1f2d-4c5b-9a8e-0d1c2b3a4f5e"
+_B2C = "https://t.b2clogin.com/t.onmicrosoft.com"
+_ENTRA = f"https://login.microsoftonline.com/{_TENANT}"
+
+
+def _provider(issuer, endpoints, client_id, **step_up):
+    """A step-up server with the shape of a documented provider."""
+    authorize, token, keys = endpoints
+    return {
+        **KEYCLOAK,
+        "ISSUER": issuer,
+        "AUTHORIZATION_ENDPOINT": authorize,
+        "TOKEN_ENDPOINT": token,
+        "JWKS_ENDPOINT": keys,
+        "CLIENT_ID": client_id,
+        "SCOPE": "openid email",
+        "STEP_UP": {**KEYCLOAK["STEP_UP"], **step_up},
+    }
+
+
+#: The real values of each documented provider. Each new rule must accept
+#: them all.
+DOCUMENTED_PROVIDERS = {
+    "keycloak": KEYCLOAK,
+    "wso2": _provider(
+        "https://is.example:9443/oauth2/token",
+        (
+            "https://is.example:9443/oauth2/authorize",
+            "https://is.example:9443/oauth2/token",
+            "https://is.example:9443/oauth2/jwks",
+        ),
+        "Xw3_kq9ZfJ0aLmN1pQrStUvWxYz",
+        CLAIM="amr",
+        SATISFIED_BY=["totp"],
+    ),
+    "b2c": _provider(
+        f"https://t.b2clogin.com/{_TENANT}/v2.0/",
+        (
+            f"{_B2C}/oauth2/v2.0/authorize?p=b2c_1_stepup",
+            f"{_B2C}/oauth2/v2.0/token?p=b2c_1_stepup",
+            f"{_B2C}/discovery/v2.0/keys?p=b2c_1_stepup",
+        ),
+        _TENANT,
+        CLAIM="tfp",
+        SATISFIED_BY=["B2C_1_stepup"],
+        PROMPT="login",
+        SUBJECT_CLAIM="emails",
+    ),
+    "entra": _provider(
+        f"{_ENTRA}/v2.0",
+        (
+            f"{_ENTRA}/oauth2/v2.0/authorize",
+            f"{_ENTRA}/oauth2/v2.0/token",
+            f"{_ENTRA}/discovery/v2.0/keys",
+        ),
+        _TENANT,
+        CLAIM="acrs",
+        SATISFIED_BY=["c1"],
+        SUBJECT_CLAIM="oid",
+        SUBJECT_FIELD="email",
+    ),
+}
+
+
+class TestDocumentedProviders(TestCase):
+    """Every rule must accept the real settings of each documented
+    provider: Keycloak 26, WSO2 IS 7.x, Azure AD B2C and single-tenant
+    Microsoft Entra ID."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_each_documented_provider_passes_the_check_and_starts_a_flow(self):
+        """A rule that refuses one of them breaks a supported setup. The
+        B2C user flow stays in the query of the authorization URL."""
+        with override_settings(**_case(DOCUMENTED_PROVIDERS)):
+            for name, server in DOCUMENTED_PROVIDERS.items():
+                with self.subTest(name):
+                    self.assertEqual(step_up_problems(name), [])
+                    url, state = build_step_up_url(name)
+
+                    self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+                    self.assertEqual(
+                        parse_qs(urlparse(url).query)["client_id"],
+                        [server["CLIENT_ID"]],
+                    )
+            self.assertEqual(check_step_up_configuration(), [])
+            b2c_url, _ = build_step_up_url("b2c")
+
+        self.assertEqual(parse_qs(urlparse(b2c_url).query)["p"], ["b2c_1_stepup"])
 
 
 class TestOneRuleList(TestCase):
@@ -176,6 +359,67 @@ class TestOneRuleList(TestCase):
                     build_step_up_url("kc")
                 self.assertIn(problems[0], str(raised.exception))
                 store.assert_not_called()
+
+    def test_unset_client_secret_and_scope_are_accepted(self):
+        """A public client with PKCE has no secret. Without SCOPE the client
+        sends the default, openid."""
+        without_scope = {k: v for k, v in KEYCLOAK.items() if k != "SCOPE"}
+        for case, server in (
+            ("no CLIENT_SECRET", {**KEYCLOAK, "CLIENT_SECRET": None}),
+            ("an empty CLIENT_SECRET", {**KEYCLOAK, "CLIENT_SECRET": ""}),
+            ("no SCOPE", without_scope),
+        ):
+            with self.subTest(case), override_settings(**_case({"kc": server})):
+                self.assertEqual(step_up_problems("kc"), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_the_client_secret_is_not_in_the_problem(self):
+        """The check prints its errors, and the builder raises with them."""
+        secret = "s3cr3t-value"
+        with override_settings(**_case(_with_server(CLIENT_SECRET=f"{secret}\n"))):
+            problems = step_up_problems("kc")
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("CLIENT_SECRET", problems[0])
+        self.assertNotIn(secret, problems[0])
+
+    def test_a_pkce_verifier_length_of_digit_text_is_accepted(self):
+        """Login reads the length with int(), and settings often come from
+        the environment. The flow stores a verifier of that length."""
+        with override_settings(**_case(_with_server(PKCE_CODE_VERIFIER_LENGTH="96"))):
+            self.assertEqual(step_up_problems("kc"), [])
+            _, state = build_step_up_url("kc")
+
+        verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+        self.assertEqual(len(verifier), 96)
+
+    def test_a_requests_timeout_up_to_five_minutes_is_accepted(self):
+        """The positive half of the REQUESTS_TIMEOUT rows."""
+        for timeout in (300, 2.5, (5, 300)):
+            with (
+                self.subTest(timeout=timeout),
+                override_settings(**_case(_with_server(REQUESTS_TIMEOUT=timeout))),
+            ):
+                self.assertEqual(step_up_problems("kc"), [])
+
+    def test_an_endpoint_claims_query_without_id_token_is_accepted(self):
+        """Step-up adds the id_token member. The positive half of the claims
+        rows."""
+        endpoint = f"{_KC_AUTH}?claims=%7B%22userinfo%22%3A%7B%22email%22%3Anull%7D%7D"
+        with override_settings(**_case(_with_server(AUTHORIZATION_ENDPOINT=endpoint))):
+            self.assertEqual(step_up_problems("kc"), [])
+            url, _ = build_step_up_url("kc")
+
+        claims = parse_qs(urlparse(url).query)["claims"]
+        self.assertEqual(
+            json.loads(claims[0]),
+            {
+                "userinfo": {"email": None},
+                "id_token": {"auth_time": {"essential": True}},
+            },
+        )
 
     def test_a_list_of_issuers_is_accepted(self):
         """A multi-tenant Microsoft Entra ID app accepts the issuer of each

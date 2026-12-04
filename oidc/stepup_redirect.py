@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from django.conf import settings
 from django.urls import Resolver404, resolve
 
-from oidc.stepup_rules import has_space_or_control, is_http_url
+from oidc.stepup_rules import has_space_or_hidden, is_http_url, is_text
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -68,10 +68,10 @@ def redirect_uri_problem(block, server) -> Optional[str]:
     user proves a factor.
     """
     uri = block.get("REDIRECT_URI")
-    if not isinstance(uri, str) or not uri.strip():
+    if not is_text(uri) or not uri.strip():
         return "STEP_UP['REDIRECT_URI'] must be a URL"
-    if has_space_or_control(uri):
-        return "STEP_UP['REDIRECT_URI'] must have no space or control character"
+    if has_space_or_hidden(uri):
+        return "STEP_UP['REDIRECT_URI'] must have no space or hidden character"
     # RFC 6749 section 3.1.2 forbids a fragment, even an empty one.
     if "#" in uri:
         return "STEP_UP['REDIRECT_URI'] must have no fragment"

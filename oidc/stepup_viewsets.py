@@ -89,10 +89,11 @@ class StepUpCallbackMixin:
         Read the value from the server side, for example the user record.
         Never derive it from ``claims``. A value such as ``claims["email"]``
         always matches the token, and the subject check then accepts any
-        account.
+        account. A field that is not text names no value, so the check
+        refuses with ``subject_unverifiable``.
         """
         _claim, field = subject_binding(config)
-        return getattr(request.user, field, None)
+        return getattr(request.user, field, None) if isinstance(field, str) else None
 
     def step_up_auth_server(self) -> str:
         """The auth server to complete against when the caller and the state

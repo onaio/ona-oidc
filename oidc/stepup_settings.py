@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core.cache.backends.dummy import DummyCache
 from django.utils.module_loading import import_string
 
+from oidc import settings as default_settings
 from oidc.client import OpenIDClient
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
@@ -21,9 +22,11 @@ from oidc.stepup_rules import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
+    client_problems,
     endpoint_query_problem,
     is_http_url,
-    is_trimmed_text,
+    is_text,
+    is_word,
     issuer_problem,
     origin_of,
     parse_levels,
@@ -35,6 +38,8 @@ from oidc.stepup_rules import (
 )
 from oidc.stepup_subject import claim_map_problem, subject_binding
 from oidc.utils import parse_seconds
+
+_DEFAULT_SERVER = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
 
 
 def server_settings(auth_server: Any) -> Mapping:
@@ -80,6 +85,7 @@ def server_problems(auth_server: Any) -> List[str]:
         _jwks_endpoint_problem(server),
         issuer_problem(server),
         pkce_length_problem(server),
+        *client_problems(server, _DEFAULT_SERVER["SCOPE"]),
         text_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),
         text_problem(block, "SUBJECT_FIELD", optional=True),
@@ -104,7 +110,7 @@ def deployment_problems() -> List[str]:
     if popup_origin and origin_of(popup_origin) is None:
         problems.append(
             "STEP_UP_POPUP_ORIGIN must be an http or https URL with a valid "
-            "host, no credentials and no space or control character, such as "
+            "host, no credentials and no space or hidden character, such as "
             "https://app.example. Only its origin is used"
         )
     # None and "" select the default, as grant_ttl() reads them.
@@ -117,7 +123,30 @@ def deployment_problems() -> List[str]:
         )
     problems.extend(_cache_problems())
     problems.append(claim_map_problem())
+    problems.append(_server_name_problem())
     return [problem for problem in problems if problem]
+
+
+def _server_name_problem() -> Optional[str]:
+    """The state stores the server name, and the callback refuses a state
+    whose name is not text with ``state_unknown``. A blank name means that
+    no server is found."""
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
+    if not isinstance(servers, Mapping):
+        return None
+    bad = [
+        name
+        for name, server in servers.items()
+        if isinstance(server, Mapping)
+        and server.get("STEP_UP")
+        and not (is_text(name) and name.strip())
+    ]
+    if not bad:
+        return None
+    return (
+        "each auth server with a STEP_UP block must have a name that is text, "
+        f"not {', '.join(repr(name) for name in bad)}"
+    )
 
 
 def _client_problem(auth_server: Any) -> Optional[str]:
@@ -142,11 +171,12 @@ def _binding_problem(block) -> Optional[str]:
     ):
         return None
     claim, field = subject_binding(block)
-    if is_trimmed_text(claim) and is_trimmed_text(field):
+    if is_word(claim) and is_word(field):
         return None
     return (
-        "the subject claim and user field must be text with no space at either "
-        f"end, but STEP_UP and MAP_CLAIM_TO_MODEL give {claim!r} and {field!r}"
+        "the subject claim and user field must be text with no space or hidden "
+        f"character, but STEP_UP and MAP_CLAIM_TO_MODEL give {claim!r} and "
+        f"{field!r}"
     )
 
 
@@ -157,7 +187,7 @@ def _authorization_endpoint_problem(server) -> Optional[str]:
         return endpoint_query_problem(endpoint)
     return (
         "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
-        "valid host, no credentials and no space or control character"
+        "valid host, no credentials and no space or hidden character"
     )
 
 
@@ -167,7 +197,7 @@ def _token_endpoint_problem(server) -> Optional[str]:
         return None
     return (
         "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or control character, because "
+        "host, no credentials and no space or hidden character, because "
         "step-up uses the code flow"
     )
 
@@ -178,7 +208,7 @@ def _jwks_endpoint_problem(server) -> Optional[str]:
         return None
     return (
         "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or control character, because "
+        "host, no credentials and no space or hidden character, because "
         "step-up verifies the ID token with its keys"
     )
 
@@ -232,8 +262,10 @@ def _seconds_problems(block) -> List[str]:
 def _cache_problems() -> List[str]:
     """With ``default_noreply``, pymemcache reports success for an ``add`` or a
     ``delete`` without waiting for the server. Two requests could then both
-    spend one grant or redeem one state. The dummy cache stores nothing, so
-    every step-up fails after the user proves a factor."""
+    spend one grant or redeem one state. The dummy cache reports success and
+    stores nothing, so every step-up fails after the user proves a factor.
+    :func:`oidc.utils.add_to_cache` trusts a confirmed write, so this rule is
+    the guard for both."""
     caches = getattr(settings, "CACHES", {}) or {}
     options = caches.get("default", {}).get("OPTIONS") or {}
     problems = []

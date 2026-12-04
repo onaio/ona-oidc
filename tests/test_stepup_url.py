@@ -346,8 +346,10 @@ class TestBuildStepUpUrl(TestCase):
             },
         )
 
-    def test_unusable_endpoint_claims_are_replaced(self):
-        """A value that is not a JSON object cannot be merged."""
+    def test_unusable_endpoint_claims_are_refused(self):
+        """A value that is not a JSON object cannot be merged. Replaced, it
+        would drop a claim that the subject check needs, and the step-up
+        would fail after the user proves a factor."""
         for value in ("not json", "[1]", '{"id_token": "x"}'):
             endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
             with (
@@ -357,11 +359,12 @@ class TestBuildStepUpUrl(TestCase):
                         "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
                     }
                 ),
+                patch("oidc.stepup.add_to_cache") as store,
             ):
-                url, _ = build_step_up_url("kc")
+                with self.assertRaisesMessage(ValueError, "claims"):
+                    build_step_up_url("kc")
 
-                claims = json.loads(parse_qs(urlparse(url).query)["claims"][0])
-                self.assertEqual(claims["id_token"], {"auth_time": {"essential": True}})
+                store.assert_not_called()
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -644,13 +647,6 @@ class TestBuildStepUpUrl(TestCase):
     def test_an_unreachable_cache_is_a_failed_write(self):
         """Callers handle CacheWriteFailed, so a lost connection must not
         reach them as another error."""
-        with self.assertRaises(CacheWriteFailed):
-            build_step_up_url("kc")
-
-    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
-    def test_a_state_the_cache_acknowledged_and_did_not_keep_is_not_returned(self):
-        """The add reports success, so only a read of the state shows that
-        the callback would answer with state_unknown."""
         with self.assertRaises(CacheWriteFailed):
             build_step_up_url("kc")
 

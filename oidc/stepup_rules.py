@@ -2,6 +2,7 @@
 builder."""
 
 import ipaddress
+import json
 import re
 from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
@@ -66,52 +67,88 @@ DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 
+def has_space_or_hidden(value: str) -> bool:
+    """Whether ``value`` holds whitespace or a character that does not
+    print, such as a control character or a zero-width space.
+
+    ``urlsplit`` drops a tab or a line break anywhere, and IDNA drops some
+    characters from a host, so the parts that they give can pass where the
+    text does not. The provider gets the text. A claim name with such a
+    character never matches.
+    """
+    return any(char.isspace() or not char.isprintable() for char in value)
+
+
+def is_text(value: Any) -> bool:
+    """Whether ``value`` is a string that ``str()`` gives unchanged. For a
+    member of an enum that mixes in ``str``, ``str()`` and ``urlencode``
+    give ``Class.MEMBER``, not the value."""
+    return isinstance(value, str) and str(value) == str.__str__(value)
+
+
+def is_word(value: Any) -> bool:
+    """Whether ``value`` is text that is not empty, with no space and no
+    character that does not print."""
+    return is_text(value) and bool(value) and not has_space_or_hidden(value)
+
+
+def is_word_list(value: Any) -> bool:
+    """Whether ``value`` is words with one space between each, as OAuth
+    sends ``scope`` and ``prompt``."""
+    return is_text(value) and all(is_word(word) for word in value.split(" "))
+
+
 def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
-    """Claim names are compared exactly, so padding makes them never match.
-    For an ``optional`` setting, None and ``""`` mean unset, as they do at
-    run time."""
+    """Claim names are compared exactly, so a space or a hidden character
+    makes them never match. For an ``optional`` setting, None and ``""``
+    mean unset, as they do at run time."""
     value = block.get(key)
     if optional and (value is None or value == ""):
         return None
-    if value is not None and not isinstance(value, str):
+    if value is not None and not is_text(value):
         return f"STEP_UP[{key!r}] must be a string"
     if not value:
         return f"STEP_UP[{key!r}] is unset"
-    if not value.strip() or value != value.strip():
-        return f"STEP_UP[{key!r}] must be text with no space at either end"
+    if has_space_or_hidden(value):
+        return f"STEP_UP[{key!r}] must be text with no space or hidden character"
     return None
-
-
-def is_trimmed_text(value: Any) -> bool:
-    """Whether ``value`` is text that is not blank, with no space at either
-    end."""
-    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
 def issuer_problem(server) -> Optional[str]:
     """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
     another tenant of a multi-tenant provider could then hold the user's
     address and pass step-up with their own factor. A list holds the
-    issuer of each tenant that the app accepts."""
+    issuer of each tenant that the app accepts. It does not bind a user to
+    one tenant, because each listed tenant can issue any address. A brace
+    shows a template, such as ``{tenantid}``, that no token carries."""
     issuer = server.get("ISSUER")
     issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
-    if issuers and all(is_trimmed_text(value) for value in issuers):
+    if issuers and all(_is_issuer(value) for value in issuers):
         return None
     return (
-        "ISSUER must be the issuer of the provider, or a list of them, as text "
-        "with no space at either end, because step-up checks the iss claim"
+        "ISSUER must be the issuer URL of the provider, or a list of them. "
+        "Each must be an http or https URL with a valid host, no credentials, "
+        "no brace and no space or hidden character, because step-up checks "
+        "the iss claim"
     )
+
+
+def _is_issuer(value: Any) -> bool:
+    return is_http_url(value) and "{" not in value and "}" not in value
 
 
 def prompt_problem(block) -> Optional[str]:
     """``""`` means no prompt at run time, as ``None`` does. With ``none``
     the provider shows no prompt, so the user cannot prove a factor."""
-    if block.get("PROMPT") in (None, ""):
+    prompt = block.get("PROMPT")
+    if prompt in (None, ""):
         return None
-    problem = text_problem(block, "PROMPT")
-    if problem:
-        return problem
-    if "none" in block["PROMPT"].split():
+    if not is_word_list(prompt):
+        return (
+            "STEP_UP['PROMPT'] must be text of values with one space between "
+            "each, and no other space or hidden character"
+        )
+    if "none" in prompt.lower().split(" "):
         return "STEP_UP['PROMPT'] must not include none"
     return None
 
@@ -121,28 +158,113 @@ def endpoint_query_problem(endpoint: str) -> Optional[str]:
     ``AUTHORIZATION_ENDPOINT``, or None. Step-up sends no ``prompt`` unless
     ``PROMPT`` is set, so a ``prompt=none`` there applies. With ``request``
     or ``request_uri``, the provider ignores the parameters that step-up
-    sends."""
-    query = urlsplit(endpoint).query
-    names = {name for name, _ in parse_qsl(query, keep_blank_values=True)}
+    sends. Names are compared in any case, because a provider can read
+    ``Prompt`` as ``prompt``."""
+    pairs = parse_qsl(urlsplit(endpoint).query, keep_blank_values=True)
+    names = {name.lower() for name, _ in pairs}
     reserved = sorted(names & STEP_UP_REQUEST_PARAMETERS)
     if reserved:
         return f"AUTHORIZATION_ENDPOINT must not set {', '.join(reserved)} in its query"
-    return None
+    return _claims_query_problem(
+        [pair for pair in pairs if pair[0].lower() == "claims"]
+    )
+
+
+def _claims_query_problem(pairs: list) -> Optional[str]:
+    """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
+    value that it cannot merge would be lost, with a claim that the subject
+    check can need."""
+    if not pairs:
+        return None
+    try:
+        claims = json.loads(pairs[0][1])
+    except ValueError:
+        claims = None
+    usable = isinstance(claims, dict) and isinstance(claims.get("id_token", {}), dict)
+    if pairs == [("claims", pairs[0][1])] and usable:
+        return None
+    return (
+        "AUTHORIZATION_ENDPOINT must set claims at most once in its query, in "
+        "lower case, as a JSON object whose id_token, if any, is an object"
+    )
 
 
 def pkce_length_problem(server) -> Optional[str]:
     """RFC 7636 section 4.1 allows a code verifier of 43 to 128 characters.
     Login uses the length only with ``USE_PKCE``, but step-up always uses
-    PKCE. An unset length gives the default."""
+    PKCE. An unset length gives the default. Text of ASCII digits, such as
+    ``"64"``, is accepted, as for the time settings."""
     if "PKCE_CODE_VERIFIER_LENGTH" not in server:
         return None
-    length = server["PKCE_CODE_VERIFIER_LENGTH"]
-    is_int = isinstance(length, int) and not isinstance(length, bool)
-    if is_int and 43 <= length <= 128:
+    if parse_seconds(server["PKCE_CODE_VERIFIER_LENGTH"], 128, 43) is not None:
         return None
     return (
-        "PKCE_CODE_VERIFIER_LENGTH must be an int from 43 to 128, because "
-        "step-up always uses PKCE"
+        "PKCE_CODE_VERIFIER_LENGTH must be an int, or text of digits, from 43 "
+        "to 128, because step-up always uses PKCE"
+    )
+
+
+#: The longest wait for the provider, in seconds. ``requests`` raises
+#: ``OverflowError`` for an infinite or very large time, after the user
+#: proves a factor.
+REQUESTS_TIMEOUT_LIMIT_SECONDS = 5 * 60
+
+
+def client_problems(server, default_scope: str) -> Tuple[Optional[str], ...]:
+    """The problems with the login settings that the code exchange sends.
+    The provider refuses each one only after the user proves a factor."""
+    return (
+        _client_id_problem(server.get("CLIENT_ID")),
+        _client_secret_problem(server.get("CLIENT_SECRET")),
+        _scope_problem(server.get("SCOPE") or default_scope),
+        _requests_timeout_problem(server.get("REQUESTS_TIMEOUT")),
+    )
+
+
+def _client_id_problem(client_id: Any) -> Optional[str]:
+    """The ID token check compares ``aud`` with the ID exactly."""
+    if is_word(client_id):
+        return None
+    return "CLIENT_ID must be text with no space or hidden character"
+
+
+def _client_secret_problem(secret: Any) -> Optional[str]:
+    """A secret from a file or a secret store can end with a line break.
+    The message does not show the secret."""
+    if secret is None or secret == "":
+        return None
+    if is_text(secret) and not has_space_or_hidden(secret[0] + secret[-1]):
+        return None
+    return "CLIENT_SECRET must be text with no space or hidden character at either end"
+
+
+def _scope_problem(scope: Any) -> Optional[str]:
+    """Without ``openid``, the provider sends no ID token."""
+    if is_word_list(scope) and "openid" in scope.split(" "):
+        return None
+    return (
+        "SCOPE must be text of values with one space between each, and no "
+        "other space or hidden character, and it must include openid"
+    )
+
+
+def _requests_timeout_problem(timeout: Any) -> Optional[str]:
+    """``OpenIDClient`` refuses a time that is not a positive number, so
+    only a positive time is checked here."""
+    times = timeout if isinstance(timeout, (list, tuple)) else [timeout]
+    too_long = [
+        value
+        for value in times
+        if isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0
+        and not value <= REQUESTS_TIMEOUT_LIMIT_SECONDS
+    ]
+    if not too_long:
+        return None
+    return (
+        "REQUESTS_TIMEOUT must be at most "
+        f"{REQUESTS_TIMEOUT_LIMIT_SECONDS} seconds, and finite"
     )
 
 
@@ -165,19 +287,11 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
-def has_space_or_control(value: str) -> bool:
-    """Whether ``value`` holds a space or an ASCII control character.
-    ``urlsplit`` drops a tab or a line break anywhere, and a control
-    character at the start, so the parts that it gives can pass where the
-    text does not. The provider gets the text."""
-    return any(char.isspace() or char < " " or char == "\x7f" for char in value)
-
-
 def is_http_url(value: Any) -> bool:
     """Whether ``value`` is an absolute http or https URL with no space or
-    control character, no credentials and no host that is clearly
+    hidden character, no credentials and no host that is clearly
     invalid."""
-    if not isinstance(value, str) or has_space_or_control(value):
+    if not is_text(value) or has_space_or_hidden(value):
         return False
     try:
         parts = urlsplit(value)
@@ -221,12 +335,13 @@ def as_level(value: Any) -> Optional[str]:
     Text, because a level configured as ``2`` is sent in ``acr_values`` as
     "2" and comes back as the string "2". Never a bool, because Python treats
     True as 1 and it would satisfy a level by accident. Never blank or with
-    whitespace, because ``acr_values`` separates levels with spaces.
+    whitespace, because ``acr_values`` separates levels with spaces. Never
+    with a hidden character, because the provider does not send it back.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
     text = plain_text(value)
-    if not text or any(char.isspace() for char in text):
+    if not text or has_space_or_hidden(text):
         return None
     return text
 
@@ -253,7 +368,10 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
     if not parsed:
         raise ValueError("must list at least one level")
     if len(levels) != len(parsed):
-        raise ValueError("must hold only ints, or non-blank text with no spaces")
+        raise ValueError(
+            "must hold only ints, or non-blank text with no space or hidden "
+            "character"
+        )
     if isinstance(value, (set, frozenset)):
         return tuple(sorted(levels))
     return tuple(levels)

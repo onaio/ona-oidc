@@ -331,7 +331,8 @@ class TestStepUpConfigurationCheck(TestCase):
             (0, True),
             (32, True),
             (True, True),
-            ("64", True),
+            ("64", False),
+            (" 64", True),
             (64.0, True),
         ):
             server = {**KEYCLOAK}

@@ -326,6 +326,19 @@ class TestParseSeconds(TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(parse_seconds(value, 86400))
 
+    def test_an_enum_member_is_read_as_a_plain_int(self):
+        """urlencode sends str() of the value, and str() gives "Seconds.TEN"
+        for a member of an enum that mixes in int."""
+
+        class Seconds(int, enum.Enum):
+            TEN = 10
+
+        seconds = parse_seconds(Seconds.TEN, 60)
+
+        self.assertEqual(str(Seconds.TEN), "Seconds.TEN")
+        self.assertEqual(seconds, 10)
+        self.assertIs(type(seconds), int)
+
 
 class TestAddToCache(TestCase):
     """Every way a write can fail reaches the caller as CacheWriteFailed."""
@@ -356,26 +369,18 @@ class TestAddToCache(TestCase):
         with self.assertRaises(CacheWriteFailed):
             add_to_cache("new-key", "value", 60, "step-up grant")
 
-    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
-    def test_a_write_the_cache_does_not_keep_is_a_failed_write(self):
-        """The entry is read back. A cache with ``default_noreply``, or one
-        that drops the entry at once, reports success for it."""
-        with self.assertRaises(CacheWriteFailed):
+    def test_a_confirmed_write_is_not_read_back(self):
+        """A read can go to a replica that does not have the entry yet, as
+        with a database cache behind a primary and replica router. So the
+        result of add is trusted, and a read that fails does not refuse the
+        write."""
+        with patch(
+            "oidc.utils.cache.get", side_effect=ConnectionError("replica")
+        ) as read:
             add_to_cache("new-key", "value", 60, "step-up grant")
 
-    def test_a_read_back_that_fails_is_a_failed_write(self):
-        """The add succeeds and the read raises, as for a lost connection.
-        The log gives only the error type, because the message can contain
-        the key."""
-        with (
-            patch("oidc.utils.cache.get", side_effect=ConnectionError("secret-key")),
-            self.assertLogs("oidc.utils", "ERROR") as logs,
-            self.assertRaises(CacheWriteFailed),
-        ):
-            add_to_cache("secret-key", "value", 60, "step-up grant")
-
-        self.assertEqual(cache.get("secret-key"), "value")
-        self.assertNotIn("secret-key", "".join(logs.output))
+        read.assert_not_called()
+        self.assertEqual(cache.get("new-key"), "value")
 
     @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
     def test_a_backend_error_is_logged_without_its_message(self):
@@ -424,6 +429,14 @@ class TestPlainText(TestCase):
         for item, expected in (("gold", "gold"), (2, "2"), (value, str(value))):
             with self.subTest(item=item):
                 self.assertEqual(plain_text(item), expected)
+
+    def test_a_bool_is_refused(self):
+        """Python treats True as 1, so a bool would read as the text "1"
+        and could stand for a level or a user id by accident."""
+        self.assertEqual(plain_text(1), "1")
+        for value in (True, False):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                plain_text(value)
 
 
 class TestHasPassed(TestCase):

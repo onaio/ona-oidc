@@ -140,13 +140,6 @@ class TestGrants(TestCase):
         with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
 
-    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
-    def test_a_grant_the_cache_acknowledged_and_did_not_keep_is_not_returned(self):
-        """The add reports success, so only a read of the grant shows that
-        it would fail on its first use."""
-        with self.assertRaises(CacheWriteFailed):
-            issue_grant(1, "reveal-key")
-
     def test_a_colon_cannot_move_the_subject_audience_boundary(self):
         """Unescaped, subject "1:x" with audience "y" and subject "1" with
         audience "x:y" build the same key."""
