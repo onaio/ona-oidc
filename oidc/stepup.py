@@ -595,7 +595,8 @@ def render_step_up_popup(
     ``reason`` is sent as ``state_unbound``, as in :func:`redeem_step_up`.
 
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
-    ``'unsafe-inline'`` blocks the script otherwise.
+    ``'unsafe-inline'`` blocks the script otherwise. A nonce that is not text
+    is left out.
     """
     origin = origin_of(target_origin)
     if not origin:
@@ -611,7 +612,7 @@ def render_step_up_popup(
     # "<" stops a "</script>" inside it from ending the block early.
     payload = json.dumps(message).replace("<", "\\u003c")
     target = json.dumps(origin).replace("<", "\\u003c")
-    nonce_attr = f' nonce="{escape(nonce)}"' if nonce else ""
+    nonce_attr = f' nonce="{escape(nonce)}"' if isinstance(nonce, str) and nonce else ""
     return (
         f"<!doctype html><title>Verification</title><script{nonce_attr}>"
         f"window.opener && window.opener.postMessage({payload}, {target});"

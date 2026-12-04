@@ -73,6 +73,20 @@ class TestPopupRendering(TestCase):
         self.assertIn('<script nonce="n&quot;&gt;&lt;script&gt;x">', html)
         self.assertEqual(html.count("<script"), 1)
 
+    def test_a_nonce_that_is_not_text_is_left_out(self):
+        """The page is made after the state is spent, so an error here is a
+        server error with no message to the opener. The page still posts
+        the result, as it does with no nonce. A text nonce is sent, as the
+        test above shows."""
+        for nonce in (b"n-1", 5, ["n-1"]):
+            with self.subTest(nonce=nonce):
+                html = render_step_up_popup(
+                    "https://app.example", grant="g", nonce=nonce
+                )
+
+                self.assertIn("<script>", html)
+                self.assertIn('"grant": "g"', html)
+
     def test_an_empty_grant_is_not_sent(self):
         """An empty string is no grant. The step-up is verified alone."""
         html = render_step_up_popup("https://app.example", grant="")

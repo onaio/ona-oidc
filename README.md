@@ -515,8 +515,9 @@ when the provider uses `unsafe-none`.
 The callback page runs one inline script. The script gets its
 Content-Security-Policy nonce from `request.csp_nonce`, the attribute
 that django-csp sets. With django-csp, put the nonce in the `script-src`
-directive. If the request has no `csp_nonce`, the script has no nonce,
-and a policy such as `script-src 'self'` blocks it. The popup then shows
+directive. If the request has no `csp_nonce`, or one that is not text,
+the script has no nonce, and a policy such as `script-src 'self'` blocks
+it. The popup then shows
 "You can close this window", and the opening page gets no message. In
 that case, set `request.csp_nonce` in a middleware to the nonce that your
 Content-Security-Policy header uses. Or serve the callback path with a
