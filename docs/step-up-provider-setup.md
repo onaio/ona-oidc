@@ -50,6 +50,9 @@ The callback accepts the token only when all of these conditions are true:
   email, can take longer.
 - `auth_time` is not older than `MAX_AUTH_AGE_SECONDS`. The default is 300
   seconds.
+- `auth_time` is not more than 60 seconds after the time of this server. A
+  later `auth_time` fails with `auth_time_stale`. Keep the clocks of the
+  server and the provider correct.
 - `auth_time` is not before the start of the step-up request.
   `AUTH_TIME_SKEW_SECONDS` allows for a slow provider clock. The default is 0.
 - The subject claim matches the signed-in user. By default, it is the claim
@@ -59,7 +62,8 @@ The callback accepts the token only when all of these conditions are true:
   UUID: lower case, with hyphens. Step-up refuses other forms, such as upper
   case.
 - For an `email` or `emails` subject, the `email` claim is the matched
-  address, and `email_verified` is `true` or the string `"true"` in any case.
+  address, and `email_verified` is `true` or the string `"true"` in any case,
+  with or without surrounding whitespace.
 - For another claim mapped onto the `email` field, such as `upn`, the
   server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL` apply, as they
   do for login. `email_verified` covers only the `email` claim, so it does not
