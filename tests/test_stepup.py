@@ -848,7 +848,8 @@ class TestRedeemStepUp(TestCase):
     def test_a_state_of_the_wrong_shape_is_refused_before_it_is_spent(self):
         """A state without a numeric start time would skip the start-of-flow
         auth_time check, or raise after the state is spent. Every field the
-        flow reads is checked first, so each gives the same reason."""
+        flow reads is checked before the delete, so each gives the same reason
+        and leaves the state in the cache."""
         missing = object()
         cases = {
             "no started_at": ("started_at", missing),
@@ -880,6 +881,7 @@ class TestRedeemStepUp(TestCase):
 
                 self.assertEqual((claims, reason), (None, "state_unknown"))
                 exchange.assert_not_called()
+                self.assertEqual(cache.get(key), entry)
 
         _, state = build_step_up_url("kc")
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
