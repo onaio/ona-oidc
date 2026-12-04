@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Mapping
 from html import escape
 from typing import Any, Callable, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -132,10 +133,13 @@ def _delete_state(key: str) -> Optional[bool]:
 
 
 def find_step_up_auth_server() -> Optional[str]:
-    """The first configured auth server carrying a ``STEP_UP`` block."""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
+    """The first configured auth server carrying a ``STEP_UP`` block. A
+    server that is not a dict is skipped."""
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
+    if not isinstance(servers, Mapping):
+        return None
     for name, config in servers.items():
-        if (config or {}).get("STEP_UP"):
+        if isinstance(config, Mapping) and config.get("STEP_UP"):
             return name
     return None
 

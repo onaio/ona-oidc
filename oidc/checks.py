@@ -34,12 +34,19 @@ def _auth_servers() -> Mapping:
 
 
 def _step_up_blocks() -> dict:
-    """Each auth server's ``STEP_UP`` block, for the servers that set one."""
-    return {
-        name: server.get("STEP_UP")
+    """Each auth server's ``STEP_UP`` block, for the servers that set one,
+    in the order of the server names as text. A name can be an int, which
+    cannot be sorted with text."""
+    blocks = (
+        (name, server.get("STEP_UP"))
         for name, server in _auth_servers().items()
         if isinstance(server, Mapping) and server.get("STEP_UP")
-    }
+    )
+    return dict(sorted(blocks, key=lambda item: str(item[0])))
+
+
+def _names(names) -> str:
+    return ", ".join(str(name) for name in names)
 
 
 def check_request_mode(app_configs, **kwargs):
@@ -66,18 +73,18 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
     ``redeem_step_up`` catches a replayed session only when the provider
     returns ``auth_time``.
     """
-    offenders = sorted(
+    offenders = [
         name
         for name, block in _step_up_blocks().items()
         if isinstance(block, Mapping)
         and (seconds_setting(block, "MAX_AGE", 0, minimum=0) or 0) > 0
-    )
+    ]
     if not offenders:
         return []
     return [
         Warning(
             "Step-up does not force a fresh authentication for: "
-            f"{', '.join(offenders)}. The identity provider can answer from "
+            f"{_names(offenders)}. The identity provider can answer from "
             "the existing session with no prompt. That token has the "
             "auth_time of the earlier sign-in, so step-up refuses it with "
             "auth_time_stale. A user who signed in within MAX_AGE then cannot "
@@ -94,17 +101,17 @@ def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
     The browser can change ``max_age`` and ``prompt`` in the request, so only
     the provider's policy can force a new sign-in. A deployment whose
     provider policy does that can silence this."""
-    offenders = sorted(
+    offenders = [
         name
         for name, block in _step_up_blocks().items()
         if isinstance(block, Mapping) and block.get("REQUIRE_AUTH_TIME") is False
-    )
+    ]
     if not offenders:
         return []
     return [
         Warning(
             "Step-up accepts a token with no auth_time, for: "
-            f"{', '.join(offenders)}. For such a token, step-up cannot show "
+            f"{_names(offenders)}. For such a token, step-up cannot show "
             "that the user signed in again.",
             hint=(
                 "The browser can change max_age and prompt in the request. "
@@ -189,8 +196,7 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
         return []
     user_model = get_user_model()
     missing = {
-        name: _missing_user_field(block, user_model)
-        for name, block in sorted(blocks.items())
+        name: _missing_user_field(block, user_model) for name, block in blocks.items()
     }
     offenders = [f"{name} ({field!r})" for name, field in missing.items() if field]
     if not offenders:
@@ -198,7 +204,7 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     return [
         Warning(
             "Step-up compares a field that the user model does not have, for: "
-            f"{', '.join(offenders)}. Every step-up then fails after the user "
+            f"{_names(offenders)}. Every step-up then fails after the user "
             "proves a factor.",
             hint=(
                 "Set STEP_UP['SUBJECT_FIELD'] to a field of the user model. If "
@@ -233,8 +239,7 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
         return []
     user_model = get_user_model()
     bindings = {
-        name: _binds_a_username(block, user_model)
-        for name, block in sorted(blocks.items())
+        name: _binds_a_username(block, user_model) for name, block in blocks.items()
     }
     offenders = [f"{name} ({binding})" for name, binding in bindings.items() if binding]
     if not offenders:
@@ -242,7 +247,7 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
     return [
         Warning(
             "Step-up identifies the user by a username, for: "
-            f"{', '.join(offenders)}. Another provider account can hold the "
+            f"{_names(offenders)}. Another provider account can hold the "
             "same value and pass step-up with its own factor.",
             hint=(
                 "Bind a claim that the provider assigns, that is unique, and "
@@ -336,17 +341,17 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
     with its own factor. Only the server's REQUIRE_VERIFIED_EMAIL makes step-up
     verify the address that matched."""
     servers = _auth_servers()
-    offenders = sorted(
+    offenders = [
         name
         for name, block in _step_up_blocks().items()
         if _verifies_no_email(block, servers[name])
-    )
+    ]
     if not offenders:
         return []
     return [
         Warning(
             "Step-up does not check that the address is verified, for: "
-            f"{', '.join(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
+            f"{_names(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
             "False, and the server does not require email_verified. An "
             "unverified address at the provider then passes step-up.",
             hint=(
@@ -370,9 +375,7 @@ def check_step_up_configuration(app_configs=None, **kwargs):
     if not blocks:
         return []
     problems = [
-        f"{name}: {problem}"
-        for name in sorted(blocks)
-        for problem in server_problems(name)
+        f"{name}: {problem}" for name in blocks for problem in server_problems(name)
     ]
     problems.extend(deployment_problems())
     return [
