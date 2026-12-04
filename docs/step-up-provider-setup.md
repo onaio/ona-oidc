@@ -131,9 +131,10 @@ the account console.
 
 ## WSO2 Identity Server
 
-WSO2 puts the names of the authenticators that ran in the `amr` claim. Examples
-are `totp`, `email-otp-authenticator` and `sms-otp-authenticator`. WSO2 sets
-`acr` only when an adaptive script sets it. Use option A or option B.
+WSO2 puts the names of the authenticators that ran in the `amr` claim. The
+names depend on the WSO2 version and the authenticator. Complete a sign-in
+with the second factor and read the names from the decoded ID token. WSO2
+sets `acr` only when an adaptive script sets it. Use option A or option B.
 
 **Option A: ask for the factor at each login.** Make the login flow of the
 application two steps:
@@ -143,8 +144,9 @@ application two steps:
    SMS OTP.
 
 Do not add a conditional script that skips step 2. Relying-party values:
-`CLAIM: "amr"` and `SATISFIED_BY: ["totp"]`. List only the names of
-second-factor authenticators. Never list the password authenticator.
+`CLAIM: "amr"`, and in `SATISFIED_BY` the name of each second-factor
+authenticator, as the decoded token gives it. Never list the password
+authenticator.
 
 **Option B: ask for the factor only on a step-up.** Keep the two steps. Add an
 adaptive authentication script that runs step 2 only for the higher ACR:
@@ -171,7 +173,8 @@ essential claim. The library always asks for it. Make sure that an issued
 token has `auth_time`.
 
 **Stop enrolment during step-up:** by default, WSO2 lets a user with no TOTP
-authenticator scan a new QR code during login. The token then reports `totp`.
+authenticator scan a new QR code during login. The token then names the TOTP
+authenticator.
 Turn off progressive enrolment:
 
 - On Identity Server 7.x, clear **Enable TOTP Device Progressive Enrollment**
