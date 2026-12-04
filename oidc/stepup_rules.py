@@ -237,6 +237,40 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     )
 
 
+def endpoint_claims(endpoint: str) -> dict:
+    """The ``claims`` request in the query of ``endpoint``, or ``{}`` when
+    there is none or it is not a JSON object."""
+    configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
+    try:
+        claims = json.loads(configured) if configured else {}
+    except ValueError:
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def requested_level_problem(
+    endpoint: str, claim: str, levels: Tuple[str, ...]
+) -> Optional[str]:
+    """The ``claims`` query of the endpoint can ask for a value of
+    ``claim``, as Microsoft Entra ID asks for an authentication context.
+    The provider then sends that value, so each value that the query asks
+    for must be in ``SATISFIED_BY``."""
+    id_token = endpoint_claims(endpoint).get("id_token")
+    request = id_token.get(claim) if isinstance(id_token, dict) else None
+    if not isinstance(request, dict):
+        return None
+    asked = [request["value"]] if "value" in request else []
+    if "values" in request:
+        values = request["values"]
+        asked.extend(values if isinstance(values, list) else [values])
+    if all(as_level(value) in levels for value in asked):
+        return None
+    return (
+        f"the claims query of AUTHORIZATION_ENDPOINT asks for a {claim} value "
+        "that STEP_UP['SATISFIED_BY'] does not hold"
+    )
+
+
 def pkce_length_problem(server) -> Optional[str]:
     """RFC 7636 section 4.1 allows a code verifier of 43 to 128 characters.
     Login uses the length only with ``USE_PKCE``, but step-up always uses

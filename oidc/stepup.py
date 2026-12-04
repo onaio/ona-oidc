@@ -46,6 +46,7 @@ from oidc.stepup_rules import (
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     STEP_UP_STATE_TTL,
     as_level,
+    endpoint_claims,
     origin_of,
     parse_levels,
     seconds_setting,
@@ -270,13 +271,7 @@ def _claims_request(endpoint: str) -> str:
     requests are kept, because a provider can release a subject claim only on
     request. :func:`_checked_settings` refuses a value that cannot be merged.
     """
-    configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
-    try:
-        claims = json.loads(configured) if configured else {}
-    except ValueError:
-        claims = {}
-    if not isinstance(claims, dict):
-        claims = {}
+    claims = endpoint_claims(endpoint)
     id_token = claims.get("id_token")
     if not isinstance(id_token, dict):
         id_token = {}

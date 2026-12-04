@@ -32,6 +32,7 @@ from oidc.stepup_rules import (
     parse_levels,
     pkce_length_problem,
     prompt_problem,
+    requested_level_problem,
     seconds_setting,
     state_ttl_problem,
     text_problem,
@@ -92,6 +93,7 @@ def server_problems(auth_server: Any) -> List[str]:
         _binding_problem(block),
         prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
+        _requested_level_problem(server, block),
         *_seconds_problems(block),
         _bool_problem(block, "REQUIRE_AUTH_TIME"),
         _bool_problem(block, "REQUIRE_VERIFIED_EMAIL"),
@@ -220,6 +222,22 @@ def _satisfied_by_problem(value) -> Optional[str]:
     except ValueError as error:
         return f"STEP_UP['SATISFIED_BY'] {error}"
     return None
+
+
+def _requested_level_problem(server, block) -> Optional[str]:
+    """Compared only with a valid endpoint, ``CLAIM`` and ``SATISFIED_BY``,
+    so one bad setting is one problem."""
+    if (
+        _authorization_endpoint_problem(server)
+        or text_problem(block, "CLAIM")
+        or _satisfied_by_problem(block.get("SATISFIED_BY"))
+    ):
+        return None
+    return requested_level_problem(
+        server["AUTHORIZATION_ENDPOINT"],
+        block["CLAIM"],
+        parse_levels(block["SATISFIED_BY"]),
+    )
 
 
 def _bool_problem(block, key: str) -> Optional[str]:

@@ -299,7 +299,13 @@ not blank, because the state stores it.
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
 `claims` parameter. It must occur only once, in lower case, as a JSON
-object. Its `id_token` member, if any, must be an object. The query must
+object. Its `id_token` member, if any, must be an object. When it asks
+for a value of `CLAIM`, with `value` or `values`, `SATISFIED_BY` must hold
+each value. The provider sends the value that the query asks for, so
+another value would fail each step-up with `claim_unmatched`. For
+example, Microsoft Entra ID asks for an authentication context with
+`{"id_token":{"acrs":{"essential":true,"value":"c1"}}}`, and
+`SATISFIED_BY` must then hold `"c1"`. The query must
 not set a parameter that step-up sends, or one that makes the provider
 ignore them, in any case: `client_id`, `redirect_uri`,
 `scope`, `response_type`, `response_mode`, `state`, `nonce`,
