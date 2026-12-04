@@ -486,7 +486,11 @@ def _state_is_well_formed(stashed: Any) -> bool:
 def _is_finite_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value)
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An int too large for a float, such as a 400-digit JSON number.
+        return False
 
 
 @sensitive_variables()
@@ -526,11 +530,9 @@ def _exchange(
 
 
 def _auth_time(claims: dict) -> Optional[float]:
-    try:
-        auth_time = float(claims["auth_time"])
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
-    return auth_time if math.isfinite(auth_time) else None
+    """``auth_time`` when it is a finite JSON number, else None."""
+    auth_time = claims.get("auth_time")
+    return float(auth_time) if _is_finite_number(auth_time) else None
 
 
 def _max_auth_age(config: dict) -> int:

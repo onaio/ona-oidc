@@ -1495,14 +1495,31 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
 
-    def test_a_non_finite_auth_time_does_not_satisfy(self):
-        """NaN compares false both ways, so it would pass every age check."""
-        satisfied, reason = verify_assurance(
-            {"acr": "gold", "auth_time": float("nan")}, KEYCLOAK["STEP_UP"]
-        )
+    def test_an_auth_time_that_is_not_a_finite_number_is_absent(self):
+        """auth_time is a JSON number (OpenID Connect Core 2). Text of a
+        fresh time is not one. Python treats True as 1, which would give
+        auth_time_stale. NaN compares false both ways, so it would pass
+        every age check."""
+        now = int(time.time())
+        for value in (str(now), True, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                satisfied, reason = verify_assurance(
+                    {"acr": "gold", "auth_time": value}, KEYCLOAK["STEP_UP"]
+                )
 
-        self.assertFalse(satisfied)
-        self.assertEqual(reason, "auth_time_absent")
+                self.assertFalse(satisfied)
+                self.assertEqual(reason, "auth_time_absent")
+
+    def test_an_int_or_a_float_auth_time_is_read(self):
+        """The counterpart of the test above: a fresh number passes."""
+        for value in (int(time.time()), time.time()):
+            with self.subTest(value=type(value).__name__):
+                self.assertEqual(
+                    verify_assurance(
+                        {"acr": "gold", "auth_time": value}, KEYCLOAK["STEP_UP"]
+                    ),
+                    (True, ""),
+                )
 
     def test_only_false_turns_off_the_auth_time_check(self):
         """A null setting must not drop the freshness proof."""
