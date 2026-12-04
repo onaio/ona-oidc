@@ -304,10 +304,19 @@ def client_problems(server, default_scope: str) -> Tuple[Optional[str], ...]:
 
 
 def _client_id_problem(client_id: Any) -> Optional[str]:
-    """The ID token check compares ``aud`` with the ID exactly."""
-    if is_word(client_id):
+    """The ID token check compares ``aud`` with the ID exactly. RFC 6749
+    allows a space inside a client ID."""
+    if (
+        is_text(client_id)
+        and client_id
+        and not has_space_or_hidden(client_id[0] + client_id[-1])
+        and not any(is_hidden(char) for char in client_id)
+    ):
         return None
-    return "CLIENT_ID must be text with no space or hidden character"
+    return (
+        "CLIENT_ID must be text that is not empty, with no hidden character "
+        "and no space at either end"
+    )
 
 
 def _client_secret_problem(secret: Any) -> Optional[str]:

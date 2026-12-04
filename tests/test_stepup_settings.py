@@ -225,6 +225,11 @@ BROKEN = {
     "a CLIENT_ID that is not text": _case(_with_server(CLIENT_ID=42)),
     "a padded CLIENT_ID": _case(_with_server(CLIENT_ID="app ")),
     "a CLIENT_ID with a zero-width space": _case(_with_server(CLIENT_ID="ap\u200bp")),
+    "an empty CLIENT_ID": _case(_with_server(CLIENT_ID="")),
+    "a CLIENT_ID with a tab inside": _case(_with_server(CLIENT_ID="my\tapp")),
+    "a CLIENT_ID with a line break at the start": _case(
+        _with_server(CLIENT_ID="\napp")
+    ),
     "a CLIENT_SECRET with a line break at the end": _case(
         _with_server(CLIENT_SECRET="secret\n")
     ),
@@ -444,6 +449,16 @@ class TestOneRuleList(TestCase):
                 _, state = build_step_up_url("kc")
 
                 self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_a_client_id_with_a_space_inside_is_accepted(self):
+        """RFC 6749 allows a space in a client ID, and the aud check
+        compares the text exactly. The positive half of the CLIENT_ID
+        rows."""
+        with override_settings(**_case(_with_server(CLIENT_ID="my app"))):
+            self.assertEqual(step_up_problems("kc"), [])
+            url, _ = build_step_up_url("kc")
+
+        self.assertEqual(parse_qs(urlparse(url).query)["client_id"], ["my app"])
 
     def test_the_client_secret_is_not_in_the_problem(self):
         """The check prints its errors, and the builder raises with them."""

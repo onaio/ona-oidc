@@ -288,8 +288,9 @@ check and
 `build_step_up_url` refuse a URL that does not.
 
 The code exchange sends the login settings of the server, so step-up
-checks them too. `CLIENT_ID` must be text with no space or hidden
-character. When `CLIENT_SECRET` is set, it must have no space or hidden
+checks them too. `CLIENT_ID` must be text that is not empty, with no
+hidden character and no space at either end. A space inside it is
+accepted. When `CLIENT_SECRET` is set, it must have no space or hidden
 character at either end. A secret from a file often ends with a line
 break. The error does not show the secret. `SCOPE` must include `openid`,
 with one space between each value. `REQUESTS_TIMEOUT` must be at most 300
