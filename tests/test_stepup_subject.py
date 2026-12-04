@@ -2,6 +2,8 @@
 
 import enum
 import uuid
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.test.utils import override_settings
@@ -34,21 +36,67 @@ class TestVerifySubject(TestCase):
         self.assertTrue(satisfied)
 
     def test_an_opaque_subject_must_match_exactly(self):
-        """Some providers treat ``sub`` as case-sensitive. Two subjects that
-        differ only by case can be two accounts. That holds when the subject
-        is read into the email field too."""
+        """Some providers treat ``sub`` and Entra's ``oid`` as
+        case-sensitive. Two subjects that differ only by case can be two
+        accounts. That holds when the subject is read into the email field
+        too."""
+        for claim in ("sub", "oid"):
+            for config in (
+                {"SUBJECT_CLAIM": claim},
+                {"SUBJECT_CLAIM": claim, "SUBJECT_FIELD": "email"},
+            ):
+                with self.subTest(config=config):
+                    self.assertEqual(
+                        verify_subject({claim: "AbC123"}, "abc123", config),
+                        (False, "subject_mismatch"),
+                    )
+                    self.assertEqual(
+                        verify_subject({claim: "AbC123"}, "AbC123", config),
+                        (True, ""),
+                    )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
+    )
+    def test_an_address_read_into_the_email_field_matches_in_any_case(self):
+        """Login finds the account with ``email__iexact``, so an Entra
+        ``upn`` mapped onto the email field can differ in case from the
+        stored address. Exact, every step-up of that user fails after the
+        factor."""
         for config in (
-            {"SUBJECT_CLAIM": "sub"},
-            {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "email"},
+            {"SUBJECT_CLAIM": "upn"},
+            {"SUBJECT_CLAIM": "preferred_username", "SUBJECT_FIELD": "email"},
         ):
+            claim = config["SUBJECT_CLAIM"]
             with self.subTest(config=config):
+                self.assertEqual(subject_binding(config), (claim, "email"))
                 self.assertEqual(
-                    verify_subject({"sub": "AbC123"}, "abc123", config),
+                    verify_subject(
+                        {claim: "ana@example.org"}, "Ana@Example.ORG", config
+                    ),
+                    (True, ""),
+                )
+                self.assertEqual(
+                    verify_subject(
+                        {claim: "bo@example.org"}, "Ana@Example.ORG", config
+                    ),
                     (False, "subject_mismatch"),
                 )
-                self.assertEqual(
-                    verify_subject({"sub": "AbC123"}, "AbC123", config), (True, "")
-                )
+
+    def test_the_email_field_of_a_custom_user_model_matches_in_any_case(self):
+        """The user model names its email field in ``EMAIL_FIELD``. Another
+        field still matches exactly."""
+        config = {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "mail"}
+        claims = {"upn": "ana@example.org"}
+        self.assertEqual(
+            verify_subject(claims, "Ana@Example.org", config),
+            (False, "subject_mismatch"),
+        )
+        user_model = SimpleNamespace(get_email_field_name=lambda: "mail")
+        with patch("oidc.stepup_subject.get_user_model", return_value=user_model):
+            self.assertEqual(
+                verify_subject(claims, "Ana@Example.org", config), (True, "")
+            )
 
     def test_a_uuid_field_matches_only_the_canonical_text(self):
         """A UUIDField user attribute is a UUID object. The claim must be its

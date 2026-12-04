@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any, Optional, Tuple
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 
 from oidc import settings as default_settings
 from oidc.client import OpenIDClient
@@ -95,7 +96,7 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     Only the ID token is read. A provider that releases the claim only from
     its UserInfo endpoint must be configured to put it in the ID token.
     """
-    claim, _field = subject_binding(config)
+    claim, field = subject_binding(config)
     presented = _presented(claims, claim)
     if isinstance(expected, uuid.UUID):
         # Only the canonical text matches. Another spelling that uuid.UUID
@@ -103,9 +104,7 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
         candidates = {value for value in presented if _is_uuid_text(value)}
         wanted = str(expected)
     else:
-        # Chosen by the claim, not the field. A ``sub`` read into the email
-        # field is still an opaque, case-sensitive identifier.
-        is_email = claim in ("email", "emails")
+        is_email = _folds_case(claim, field)
         candidates = {_comparable(value, is_email) for value in presented} - {None}
         wanted = _comparable(expected, is_email)
 
@@ -119,6 +118,25 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
         logger.warning("step-up: token subject is not the signed-in user")
         return False, "subject_mismatch"
     return True, ""
+
+
+#: Opaque identifiers that can be read into the email field. They stay
+#: case-sensitive there.
+_OPAQUE_CLAIMS = ("sub", "oid")
+
+
+def _folds_case(claim: str, field: str) -> bool:
+    """Whether the binding compares an email address, which login looks up
+    with ``email__iexact``. That is so for ``email`` and ``emails``, and for
+    another claim read into the email field of the user model, such as
+    ``upn``. ``sub`` and ``oid`` are opaque, so they match exactly."""
+    if claim in ("email", "emails"):
+        return True
+    if claim in _OPAQUE_CLAIMS:
+        return False
+    user_model = get_user_model()
+    email_field = getattr(user_model, "get_email_field_name", lambda: "email")()
+    return field in (email_field, "email")
 
 
 def _presented(claims: dict, claim: str) -> list:
@@ -155,9 +173,10 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
     """``value`` as text to compare, or None when it cannot name a user.
 
     Only email addresses are lowercased, because login looks them up without
-    regard to case. Login does not trim an address, so this does not trim
-    it. Other identifiers, such as ``sub``, can be case-sensitive, so they
-    must match exactly.
+    regard to case. :func:`_folds_case` tells which bindings compare an
+    address. Login does not trim an address, so this does not trim it. Other
+    identifiers, such as ``sub``, can be case-sensitive, so they must match
+    exactly.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
