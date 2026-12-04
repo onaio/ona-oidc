@@ -189,6 +189,21 @@ class TestErrorReportRedaction(SimpleTestCase):
                 if shown:
                     self.assertIn(shown, report)
 
+    def test_a_hidden_name_after_a_hash_or_a_semicolon_is_hidden(self):
+        """Such as a fragment that holds the code, a value with ``;`` in it,
+        or a URL in HTML, where ``&`` is ``&amp;``. Other values stay."""
+        for shape, text, shown in (
+            ("fragment", f"https://app.example/cb#code={self.code}", None),
+            ("semicolon", f"/cb?lang={self.lang}&x=1;code={self.code}", self.lang),
+            ("HTML", f"/cb?lang={self.lang}&amp;code={self.code}", self.lang),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(self._request(), text)
+
+                self.assertNotIn(self.code, report)
+                if shown:
+                    self.assertIn(shown, report)
+
     def test_a_copy_of_the_cookies_hides_the_session_and_csrf_cookies(self):
         """Such as ``dict(request.COOKIES)``. The names come from the
         settings. Other cookies stay."""

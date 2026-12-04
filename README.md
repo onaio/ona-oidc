@@ -867,16 +867,18 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 
 They replace the values of `code`, `state`, `id_token`, `access_token`,
 `refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret`,
-`session_state` and `id_token_hint` in those fields and in the POST parameters. They also hide
-a parameter whose value holds a query with one of these names, such as
-`next=%2Fcb%3Fcode%3D...`. They also replace them in each `META` value and
-request header that holds the URL or the query, such as `REQUEST_URI`,
-`X-Original-URI` or `Referer`. They do this only when `DEBUG` is off, as
-Django's filter does. They also hide each cookie value, the `SSO` header,
-which holds the library's bearer token, the `CSRF_COOKIE` value in `META`
-and each header whose name contains `GRANT`, such as `X-Step-Up-Grant`. The
-report shows only the cookie names. A local that holds `request.COOKIES`
-also shows only the names.
+`session_state` and `id_token_hint` in those fields and in the POST
+parameters. They also hide a parameter whose value holds a query with one
+of these names, such as `next=%2Fcb%3Fcode%3D...`. A name after `#` or `;`
+also counts, such as in a fragment or in an HTML URL, where `&` is `&amp;`.
+They also replace them in each `META` value and request header that holds
+the URL or the query, such as `REQUEST_URI`, `X-Original-URI` or `Referer`.
+They do this only when `DEBUG` is off, as Django's filter does. They also
+hide each cookie value, the `SSO` header, which holds the library's bearer
+token, the `CSRF_COOKIE` value in `META` and each header whose name
+contains `GRANT`, such as `X-Step-Up-Grant`. The report shows only the
+cookie names. A local that holds `request.COOKIES` also shows only the
+names.
 
 The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on

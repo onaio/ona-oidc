@@ -31,9 +31,10 @@ SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # The SSO header carries the library's bearer JWT, and the CSRF middleware
 # puts the CSRF cookie in META. Django's rule does not match these names.
 _HIDDEN_META_KEYS = frozenset({"HTTP_SSO", "CSRF_COOKIE"})
-# A hidden name at the start of a query or after a separator.
+# A hidden name at the start of a query or after a separator. A fragment
+# starts with "#". HTML writes "&" as "&amp;", which ends with ";".
 _ASSIGNMENT = re.compile(
-    "(?:^|[?&])(?:%s)=" % "|".join(map(re.escape, sorted(HIDDEN_NAMES)))
+    "(?:^|[?&#;])(?:%s)=" % "|".join(map(re.escape, sorted(HIDDEN_NAMES)))
 )
 # How many times text can be percent-encoded and still be found.
 _DECODE_LIMIT = 3
