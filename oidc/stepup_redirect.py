@@ -51,7 +51,7 @@ def _routes_to_login_callback(path: str) -> bool:
 
 def _is_uri(candidate, target: tuple) -> bool:
     """Whether ``candidate`` is the URI ``target`` came from. A login URI that
-    cannot be parsed is not the step-up one, and its own check reports it."""
+    cannot be parsed is not the step-up one."""
     if not isinstance(candidate, str):
         return False
     try:

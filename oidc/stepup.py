@@ -55,8 +55,10 @@ from oidc.utils import CacheWriteFailed, add_to_cache, has_passed, is_token, new
 
 logger = logging.getLogger(__name__)
 
-#: Clock skew tolerated between this server and the provider when comparing
-#: ``auth_time`` with local time.
+#: How far ``auth_time`` may be after the time of this server, for a provider
+#: clock that runs ahead. It applies only to the age check of
+#: :func:`verify_assurance`. ``AUTH_TIME_SKEW_SECONDS`` is the allowance for
+#: a provider clock that runs behind.
 AUTH_TIME_LEEWAY_SECONDS = 60
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
@@ -81,7 +83,9 @@ def step_up_config(auth_server: str) -> dict:
 
 
 def step_up_redirect_uri(auth_server: str) -> Optional[str]:
-    """The step-up callback, never the login one.
+    """``STEP_UP["REDIRECT_URI"]`` when it is text that is not blank, else
+    None. It does not check the URI. :func:`build_step_up_url` refuses a URI
+    that is not valid or that goes to the login callback.
 
     The authorize request and the code exchange must carry the same value
     (RFC 6749 4.1.3), and the login callback establishes a session, so a

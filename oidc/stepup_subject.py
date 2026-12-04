@@ -42,9 +42,11 @@ def _claim_map() -> Mapping:
 def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
     """``(claim, user_field)`` step-up should compare to identify the user.
 
-    Defaults to the email field, read from whichever claim
-    ``MAP_CLAIM_TO_MODEL`` maps onto it, because that is how login resolves
-    accounts. A username is not safe to default to: login rewrites it, lets
+    Defaults to the email field, because login finds the account by email.
+    The claim is the last one that ``MAP_CLAIM_TO_MODEL`` maps onto the
+    field. Login keeps the value of the mapped claim that comes last in the
+    token, so with more than one such claim, set ``SUBJECT_CLAIM``. A
+    username is not safe to default to: login rewrites it, lets
     the user pick another on a clash, and an identity provider may let anyone
     choose theirs.
 
@@ -175,8 +177,8 @@ def verify_email_verified(
     :func:`verify_subject` with its own factor.
 
     Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
-    a provider that proves address ownership in a different way, or that
-    sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
+    a provider that proves address ownership in a different way. The
+    server's ``CHECK_EMAIL_VERIFIED`` and
     ``REQUIRE_VERIFIED_EMAIL`` then apply. When they check, this refuses a
     token whose ``email_verified`` covers an address other than
     ``expected``. A token with no ``email_verified`` passes unless the server

@@ -199,9 +199,11 @@ such as `sub` or a `upn` mapped onto `email`, must match exactly. A list
 value names the user only in `emails`. In any other claim, a list names
 nobody. When both `email` and `emails` map onto the
 field, step-up reads `email`, which falls back to `emails`. When another
-claim maps onto the field too, the last such entry in
-`MAP_CLAIM_TO_MODEL` wins. Set `SUBJECT_CLAIM` to choose the claim
-yourself. Do not map `emails` onto `email`. Login then puts the list in
+claim maps onto the field too, step-up reads the claim of the last such
+entry in `MAP_CLAIM_TO_MODEL`. Login instead keeps the value of the
+mapped claim that comes last in the token, so the two can differ. When
+more than one claim maps onto the field, set `SUBJECT_CLAIM` to choose
+the claim yourself. Do not map `emails` onto `email`. Login then puts the list in
 the `email` field and drops it, because it is not a string. Without a
 mapping, login and step-up read `email` and fall back to `emails`.
 
@@ -234,9 +236,11 @@ with `REQUIRE_VERIFIED_EMAIL`. Thus only `REQUIRE_VERIFIED_EMAIL` makes
 sure that the address that matched is verified, for an `email` or an
 `emails` binding. With it, a provider that sends only `emails`, such as
 Azure AD B2C, fails step-up. The `oidc.W006` system check warns when the
-opt-out is set and the server does not set `REQUIRE_VERIFIED_EMAIL`. An
-app that builds its own step-up callback must call `verify_email_verified`
-itself.
+opt-out is set and the server does not set `REQUIRE_VERIFIED_EMAIL`.
+Build each step-up callback on `StepUpCallbackMixin`. Its
+`complete_step_up` makes this check, and it also checks the subject and
+the assurance level. A callback that calls only `verify_email_verified`
+does not make the other checks.
 
 When another claim maps onto the `email` field, such as `upn`, step-up
 applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
@@ -310,12 +314,12 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
-| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
-| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. Text with no space at either end, which must not include `none`. `None` or `""` sends no `prompt`. |
+| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with no `auth_time`, or with a null one, and does not apply `MAX_AUTH_AGE_SECONDS`. It still refuses an `auth_time` that is not a number, with `auth_time_invalid`. A numeric `auth_time` must still not be before the flow started. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. `None` or `""` means unset. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns about such a binding. See [Verified email addresses](#verified-email-addresses). |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. `None` or `""` means unset. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`, or when the field is `USERNAME_FIELD` and the claim is not `sub`, `email` or `emails`. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
 Step-up reads only these keys. The `oidc.W010` system check warns about
@@ -364,6 +368,11 @@ user must do the step-up again. Size the cache as
    request. The default refuses every callback with `state_unbound`.
    Override `on_step_up_verified` to return what the proven factor gives,
    for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
+   Override `expected_subject(request, claims, config)` when the value
+   that identifies the user is not the `SUBJECT_FIELD` attribute of
+   `request.user`. `config` is the `STEP_UP` block of the server. Read the
+   value from the server side, such as the user record. Never read it from
+   `claims`, because a value from the token always matches the token.
 3. In the view, read `code` and `state` from the callback, and return
    `step_up_popup_callback(request, code, state)`. It calls
    `complete_step_up` and answers with the popup page. An application
@@ -481,8 +490,12 @@ way until you change the settings or the provider:
 - `subject_unverifiable`: the token has no subject claim, or the user
   record has no value to compare.
 
-If `exchange_failed` or `auth_time_stale` occurs again on each new flow,
-examine the provider client and its `max_age` support.
+A reason in the first list can also show a configuration problem when it
+occurs again on each new flow. For `exchange_failed` or `auth_time_stale`,
+examine the provider client and its `max_age` support. For
+`email_unverified`, examine whether the provider sends `email_verified`
+(see [Verified email addresses](#verified-email-addresses)). For
+`subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`.
 `verify_step_up_context` can also return reasons of its own.
 
 ### Step-up popup
@@ -524,8 +537,8 @@ Content-Security-Policy nonce from `request.csp_nonce`, the attribute
 that django-csp sets. With django-csp, put the nonce in the `script-src`
 directive. If the request has no `csp_nonce`, or one that is not text,
 the script has no nonce, and a policy such as `script-src 'self'` blocks
-it. The popup then shows
-"You can close this window", and the opening page gets no message. In
+it. The popup then shows "You can close this window", and the opening
+page gets no message. In
 that case, set `request.csp_nonce` in a middleware to the nonce that your
 Content-Security-Policy header uses. Or serve the callback path with a
 policy that lets the script run. A hash does not work, because the script
@@ -755,7 +768,9 @@ the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they also hide the value of each of these keys in a
 dict, in another mapping such as `request.headers`, or in a
-`(name, value)` pair. A mapping that cannot be read shows only its type.
+`(name, value)` pair. They look into containers up to three levels deep.
+A container that is nested deeper shows its values. A mapping that cannot
+be read shows only its type.
 They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`
 name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
@@ -896,8 +911,9 @@ OPENID_IMPORT_USER = {
 
 `login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
 check looks up only a nonce of that shape. A subclass that overrides
-`login()` and makes its own nonce fails every login while `USE_NONCES` is
-on. While it is off, the `next` redirect is lost. Make the nonce with
+`login()` and makes a nonce of another shape, such as a UUID, fails every
+login while `USE_NONCES` is on. While it is off, such a subclass loses the
+`next` redirect that it stores under the nonce. Make the nonce with
 `new_token()`.
 
 ### The PKCE helpers are public
