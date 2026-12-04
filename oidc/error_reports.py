@@ -5,6 +5,8 @@ the query. Django's report shows that query in the request URL, the GET
 parameters, ``QUERY_STRING`` and every request object in the traceback.
 """
 
+import re
+from typing import Optional
 from urllib.parse import parse_qsl, urlencode
 
 from django.http import HttpRequest
@@ -22,6 +24,9 @@ _CONTAINER_DEPTH = 3
 _QUERY_META_KEYS = frozenset({"QUERY_STRING"})
 # Servers that copy the raw request line into the environ.
 _URI_META_KEYS = frozenset({"REQUEST_URI", "RAW_URI"})
+#: A header name as ``request.headers`` gives it, such as ``Cookie`` or
+#: ``X-Step-Up-Token``.
+_HEADER_NAME = re.compile(r"[A-Z0-9][a-z0-9]*(?:-[A-Z0-9][a-z0-9]*)*")
 
 
 def redact_query(query: str) -> str:
@@ -62,6 +67,18 @@ def _redact_meta_value(key, value):
     if key in _URI_META_KEYS:
         return redact_uri(value)
     return value
+
+
+def _meta_header_name(key) -> Optional[str]:
+    """The META name of a request header, such as ``HTTP_X_STEP_UP_TOKEN``
+    for ``X-Step-Up-Token``, or None for a key that names no header."""
+    if not isinstance(key, str):
+        return None
+    if key.startswith("HTTP_"):
+        return key
+    if _HEADER_NAME.fullmatch(key):
+        return "HTTP_" + key.upper().replace("-", "_")
+    return None
 
 
 def _is_named_pair(value) -> bool:
@@ -130,15 +147,13 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         return self._cleanse(request, _redact_meta_value(key, item), depth)
 
     def _is_hidden_name(self, key) -> bool:
-        """Django's rule for the META table, for a request header only, such
-        as ``HTTP_X_STEP_UP_TOKEN``. For other keys, such as ``auth_server``,
-        the rule would hide values on every page. ``cleanse_setting`` also
-        applies the rule, but it makes a plain dict of a ``QueryDict``."""
-        return (
-            isinstance(key, str)
-            and key.startswith("HTTP_")
-            and bool(self.hidden_settings.search(key))
-        )
+        """Django's rule for the META table, for a request header only. The
+        key can be the META name or the ``request.headers`` name. For other
+        keys, such as ``auth_server``, the rule would hide values on every
+        page. ``cleanse_setting`` also applies the rule, but it makes a plain
+        dict of a ``QueryDict``."""
+        meta_name = _meta_header_name(key)
+        return meta_name is not None and bool(self.hidden_settings.search(meta_name))
 
 
 class CallbackExceptionReporter(ExceptionReporter):

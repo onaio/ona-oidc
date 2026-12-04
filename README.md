@@ -248,9 +248,21 @@ names on every step-up.
 
 Step-up always uses the authorization code flow with S256 PKCE, whatever
 the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
-are. The server needs an `AUTHORIZATION_ENDPOINT` and a `TOKEN_ENDPOINT`
-that are absolute http or https URLs, and the provider client must allow
-the code flow.
+are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
+an int from 43 to 128. The server needs an `AUTHORIZATION_ENDPOINT` and a
+`TOKEN_ENDPOINT` that are absolute http or https URLs, and the provider
+client must allow the code flow. Each URL must have a valid host, no user
+name or password, and no space at either end.
+
+The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
+the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
+`claims` parameter. The query must not set a parameter that step-up sends,
+or one that makes the provider ignore them: `client_id`, `redirect_uri`,
+`scope`, `response_type`, `response_mode`, `state`, `nonce`,
+`code_challenge`, `code_challenge_method`, `prompt`, `max_age`,
+`acr_values`, `id_token_hint`, `request`, `request_uri`, `registration`,
+`client_metadata` or `client_metadata_uri`. The `oidc.E003` system check
+and `build_step_up_url` refuse such a query.
 
 Step-up makes its own `OpenIDClient` for the auth server. It does not call
 the `_get_client` method of `BaseOpenIDConnectViewset`. Thus a client
@@ -287,7 +299,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
-| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token without a numeric `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. A numeric `auth_time` must still not be before the flow started. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with no `auth_time`, or with a null one, and does not apply `MAX_AUTH_AGE_SECONDS`. It still refuses an `auth_time` that is not a number, with `auth_time_invalid`. A numeric `auth_time` must still not be before the flow started. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. |
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns about such a binding. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
 
@@ -445,6 +457,8 @@ way until you change the settings or the provider:
 - `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
 - `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
   `auth_time` in the ID token.
+- `auth_time_invalid`: the provider sends an `auth_time` that is not a
+  JSON number, such as text.
 - `subject_unverifiable`: the token has no subject claim, or the user
   record has no value to compare.
 
@@ -717,10 +731,13 @@ The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they also hide the value of each of these keys in a
-dict or in a `(name, value)` pair. They hide the value of a key that starts
-with `HTTP_` there too, if Django hides that name in its `META` table, for
-example `HTTP_AUTHORIZATION` or `HTTP_X_STEP_UP_TOKEN`. Other keys, such as
-`auth_server`, show their values.
+dict or in a `(name, value)` pair. They also hide the value of a request
+header there, if Django hides its `META` name. The key can be the `META`
+name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
+as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
+has this case: each part starts with a capital letter and parts are joined
+with `-`. Other keys, such as `auth_server` or `x-step-up-token`, show their
+values.
 
 The `oidc.W008` system check warns when step-up is configured and a
 setting does not name one of these classes or a subclass of it. A

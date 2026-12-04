@@ -136,6 +136,46 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_an_endpoint_with_padding_credentials_or_a_bad_host_is_refused(self):
+        """Padding is not part of the URL that the provider serves. User
+        credentials in the authorization endpoint go into the browser's
+        address bar and history. A host with a space is not a host."""
+        for setting in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT"):
+            good = KEYCLOAK[setting]
+            for endpoint in (
+                f"{good} ",
+                f" {good}",
+                good.replace("https://", "https://user:pass@"),
+                good.replace("kc.example", "k c.example"),
+            ):
+                servers = {"kc": {**KEYCLOAK, setting: endpoint}}
+                with (
+                    self.subTest(setting=setting, endpoint=endpoint),
+                    override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                    patch("oidc.stepup.add_to_cache") as store,
+                ):
+                    with self.assertRaisesMessage(ValueError, setting):
+                        build_step_up_url("kc")
+
+                    store.assert_not_called()
+
+    def test_an_endpoint_with_a_port_and_a_path_is_accepted(self):
+        """The counterpart of the test above. A port and a path are part of
+        a valid endpoint, and the authorization URL keeps both."""
+        servers = {
+            "kc": {
+                **KEYCLOAK,
+                "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
+                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            url, _ = build_step_up_url("kc")
+
+        parts = urlparse(url)
+        self.assertEqual(parts.netloc, "kc.example:8443")
+        self.assertEqual(parts.path, "/realms/r/auth")
+
     def test_a_callback_uri_the_system_check_refuses_is_refused(self):
         """System checks may not have run. The provider would refuse the
         request, or send the user where the state cannot be redeemed."""
@@ -492,6 +532,42 @@ class TestBuildStepUpUrl(TestCase):
             parse_qs(urlparse(url).query)["code_challenge_method"], ["S256"]
         )
 
+    def test_a_pkce_verifier_length_outside_the_rfc_range_is_refused(self):
+        """RFC 7636 4.1 allows 43 to 128 characters. Login uses the length
+        only with USE_PKCE, but step-up always does, so a bad length would
+        fail the exchange after the user proves a factor. An accepted
+        length is the length of the verifier that the flow stores."""
+        self.assertNotIn("PKCE_CODE_VERIFIER_LENGTH", KEYCLOAK)
+        for length, accepted in (
+            (None, True),
+            (42, False),
+            (43, True),
+            (128, True),
+            (129, False),
+            (0, False),
+            (32, False),
+            (True, False),
+        ):
+            server = {**KEYCLOAK}
+            if length is not None:
+                server["PKCE_CODE_VERIFIER_LENGTH"] = length
+            with (
+                self.subTest(length=length),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+            ):
+                if accepted:
+                    _, state = build_step_up_url("kc")
+                    verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+                    self.assertEqual(len(verifier), length or 64)
+                    continue
+                with patch("oidc.stepup.add_to_cache") as store:
+                    with self.assertRaisesMessage(
+                        ValueError, "PKCE_CODE_VERIFIER_LENGTH"
+                    ):
+                        build_step_up_url("kc")
+
+                store.assert_not_called()
+
     def test_the_state_carries_the_callers_context(self):
         """The provider returns to a URL, not to the control the user
         clicked, so intent has to survive the round trip."""
@@ -550,25 +626,50 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": (
-                    "https://b2c.example/authorize"
-                    "?p=B2C_1_mfa&max_age=600&response_mode=form_post"
+                    "https://b2c.example/authorize?p=B2C_1_mfa&ui_locales=sw"
                 ),
             }
         }
     )
     def test_the_authorization_endpoint_keeps_its_query(self):
         """A second "?" folds client_id into the last configured value, and
-        the provider gets no client_id. A form_post response would be a
-        cross-site POST to a GET callback, without the session cookie."""
+        the provider gets no client_id."""
         url, _ = build_step_up_url("kc")
         parts = urlparse(url)
         query = parse_qs(parts.query)
 
         self.assertEqual(parts.path, "/authorize")
         self.assertEqual(query["p"], ["B2C_1_mfa"])
+        self.assertEqual(query["ui_locales"], ["sw"])
         self.assertEqual(query["client_id"], ["app"])
         self.assertEqual(query["max_age"], ["0"])
         self.assertEqual(query["response_mode"], ["query"])
+
+    def test_an_endpoint_query_that_sets_a_request_parameter_is_refused(self):
+        """With prompt=none from the query, the provider shows no prompt,
+        so every step-up fails. With request_uri, the provider reads a
+        request object and ignores the max_age, nonce and state that
+        step-up sends. A response_mode=form_post would be a cross-site POST
+        to a GET callback, without the session cookie."""
+        base = "https://b2c.example/authorize"
+        for query in (
+            "prompt=none",
+            "request_uri=x",
+            "p=B2C_1_mfa&max_age=600",
+            "response_mode=form_post",
+        ):
+            name = query.split("&")[-1].split("=")[0]
+            servers = {"kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": f"{base}?{query}"}}
+            with (
+                self.subTest(query=query),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, name) as raised:
+                    build_step_up_url("kc")
+
+                self.assertIn("AUTHORIZATION_ENDPOINT", str(raised.exception))
+                store.assert_not_called()
 
     def test_a_server_without_step_up_is_a_value_error(self):
         """Not a KeyError: callers catch ValueError for setup problems."""
@@ -1180,6 +1281,54 @@ class TestRedeemStepUp(TestCase):
         self.assertNotIn("auth_time", claims)
         self.assertEqual(verify_assurance(claims, config), (True, ""))
 
+    def test_an_auth_time_that_is_not_a_number_is_refused_with_either_setting(self):
+        """Text of a time from before the flow, or True, is not a JSON
+        number. The opt-out is for a provider that sends no auth_time, so
+        it must not accept a value that is present but not a number. The
+        positive half is a numeric auth_time in the flow, which passes."""
+        started_at = time.time() - 10
+        before = math.floor(started_at) - 1
+        for require in (True, False):
+            block = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": require}
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+            with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+                self.assertIs(step_up_config("kc")["REQUIRE_AUTH_TIME"], require)
+                fresh = _redeem_with(
+                    {"acr": "gold", "auth_time": math.ceil(started_at)},
+                    "kc",
+                    _start_flow_at(started_at),
+                )
+                self.assertIsNone(fresh[2])
+                for value in (str(before), True):
+                    with self.subTest(require=require, value=value):
+                        claims, _, reason = _redeem_with(
+                            {"acr": "gold", "auth_time": value},
+                            "kc",
+                            _start_flow_at(started_at),
+                        )
+
+                        self.assertIsNone(claims)
+                        self.assertEqual(reason, "auth_time_invalid")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+            }
+        }
+    )
+    def test_the_opt_out_accepts_a_null_auth_time_as_absent(self):
+        """JSON null holds no time, so it is absent and not invalid."""
+        _, state = build_step_up_url("kc")
+
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "auth_time": None}, "kc", state
+        )
+
+        self.assertIsNone(reason)
+        self.assertIsNone(claims["auth_time"])
+
     def test_an_authentication_during_the_flow_is_accepted(self):
         """An auth_time after the flow started is fresh."""
         _, state = build_step_up_url("kc")
@@ -1455,7 +1604,7 @@ class TestVerifyAssurance(TestCase):
         )
 
         self.assertFalse(satisfied)
-        self.assertEqual(reason, "auth_time_absent")
+        self.assertEqual(reason, "auth_time_invalid")
 
     def test_a_stale_authentication_does_not_satisfy(self):
         """An auth_time older than MAX_AUTH_AGE_SECONDS is refused."""
@@ -1495,20 +1644,35 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
 
-    def test_an_auth_time_that_is_not_a_finite_number_is_absent(self):
+    def test_an_auth_time_that_is_not_a_finite_number_is_invalid(self):
         """auth_time is a JSON number (OpenID Connect Core 2). Text of a
         fresh time is not one. Python treats True as 1, which would give
         auth_time_stale. NaN compares false both ways, so it would pass
-        every age check."""
+        every age check. The opt-out accepts only a token with no
+        auth_time, so it refuses these values too."""
         now = int(time.time())
-        for value in (str(now), True, float("nan"), float("inf")):
-            with self.subTest(value=value):
-                satisfied, reason = verify_assurance(
-                    {"acr": "gold", "auth_time": value}, KEYCLOAK["STEP_UP"]
-                )
+        for require in (True, False):
+            config = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": require}
+            for value in (str(now), True, float("nan"), float("inf")):
+                with self.subTest(require=require, value=value):
+                    satisfied, reason = verify_assurance(
+                        {"acr": "gold", "auth_time": value}, config
+                    )
 
-                self.assertFalse(satisfied)
-                self.assertEqual(reason, "auth_time_absent")
+                    self.assertFalse(satisfied)
+                    self.assertEqual(reason, "auth_time_invalid")
+
+    def test_a_null_auth_time_is_absent(self):
+        """JSON null holds no time. The default refuses it as absent, and
+        the opt-out accepts it as it accepts a token with no auth_time."""
+        claims = {"acr": "gold", "auth_time": None}
+        required = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": True}
+        off = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False}
+
+        self.assertEqual(
+            verify_assurance(claims, required), (False, "auth_time_absent")
+        )
+        self.assertEqual(verify_assurance(claims, off), (True, ""))
 
     def test_an_int_or_a_float_auth_time_is_read(self):
         """The counterpart of the test above: a fresh number passes."""

@@ -356,6 +356,30 @@ class TestStepUpConfigurationCheck(TestCase):
                     "AUTHORIZATION_ENDPOINT": "kc.example/auth",
                 }
             },
+            "a padded AUTHORIZATION_ENDPOINT": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "https://kc.example/auth ",
+                }
+            },
+            "an AUTHORIZATION_ENDPOINT with credentials": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "https://user:pass@kc.example/auth",
+                }
+            },
+            "an AUTHORIZATION_ENDPOINT with a space in the host": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "https://k c.example/auth",
+                }
+            },
+            "a TOKEN_ENDPOINT with credentials": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "TOKEN_ENDPOINT": "https://user:pass@kc.example/token",
+                }
+            },
             "a REDIRECT_URI with a fragment": _with_step_up(
                 REDIRECT_URI="https://app.example/stepup/callback#done"
             ),
@@ -446,6 +470,87 @@ class TestStepUpConfigurationCheck(TestCase):
                 self.assertEqual(
                     [e.id for e in check_step_up_configuration()], ["oidc.E003"]
                 )
+
+    def test_endpoints_with_a_port_and_a_path_are_accepted(self):
+        """The counterpart of the endpoint cases in the test above."""
+        servers = {
+            "kc": {
+                **_with_step_up()["kc"],
+                "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
+                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_pkce_verifier_length_outside_the_rfc_range_is_an_error(self):
+        """RFC 7636 4.1 allows 43 to 128 characters, and step-up always uses
+        PKCE. The default, with the setting unset, is accepted. A server
+        with no STEP_UP block uses the length only for login, so it is not
+        checked here."""
+        self.assertNotIn("PKCE_CODE_VERIFIER_LENGTH", KEYCLOAK)
+        for length, refused in (
+            (None, False),
+            (42, True),
+            (43, False),
+            (128, False),
+            (129, True),
+            (0, True),
+            (32, True),
+            (True, True),
+            ("64", True),
+            (64.0, True),
+        ):
+            server = {**KEYCLOAK}
+            if length is not None:
+                server["PKCE_CODE_VERIFIER_LENGTH"] = length
+            with (
+                self.subTest(length=length),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+            ):
+                errors = check_step_up_configuration()
+
+                self.assertEqual(
+                    [e.id for e in errors], ["oidc.E003"] if refused else []
+                )
+                if refused:
+                    self.assertIn("PKCE_CODE_VERIFIER_LENGTH", errors[0].msg)
+        login_only = {k: v for k, v in KEYCLOAK.items() if k != "STEP_UP"}
+        servers = {"login": {**login_only, "PKCE_CODE_VERIFIER_LENGTH": 32}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    def test_an_endpoint_query_that_sets_a_request_parameter_is_an_error(self):
+        """The provider would apply prompt=none from the query and refuse
+        every step-up, or read a request object and ignore the parameters
+        that step-up sends. The error names the parameter. A query of other
+        parameters, such as a B2C user flow and the claims that step-up
+        merges, is accepted."""
+        base = "https://b2c.example/authorize"
+        for query, refused in (
+            ("p=B2C_1_mfa&claims=%7B%22id_token%22%3A%7B%7D%7D", None),
+            ("prompt=none", "prompt"),
+            ("request_uri=x", "request_uri"),
+            ("p=B2C_1_mfa&client_id=app", "client_id"),
+        ):
+            servers = {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": f"{base}?{query}",
+                }
+            }
+            with (
+                self.subTest(query=query),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                errors = check_step_up_configuration()
+
+                self.assertEqual(
+                    [e.id for e in errors], ["oidc.E003"] if refused else []
+                )
+                if refused:
+                    self.assertIn(refused, errors[0].msg)
+                    self.assertIn("AUTHORIZATION_ENDPOINT", errors[0].msg)
 
     @override_settings(
         ROOT_URLCONF="tests.step_up_route_urls",

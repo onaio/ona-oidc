@@ -32,7 +32,12 @@ from oidc.stepup import (
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
-from oidc.stepup_rules import prompt_problem, text_problem
+from oidc.stepup_rules import (
+    endpoint_query_problem,
+    pkce_length_problem,
+    prompt_problem,
+    text_problem,
+)
 from oidc.utils import parse_seconds, str_to_bool
 
 
@@ -425,9 +430,13 @@ def _seconds_problems(block) -> list:
 
 def _authorization_endpoint_problem(server):
     """The popup would resolve a relative URL against the application."""
-    if is_http_url(server.get("AUTHORIZATION_ENDPOINT")):
-        return None
-    return "AUTHORIZATION_ENDPOINT must be an absolute http or https URL"
+    endpoint = server.get("AUTHORIZATION_ENDPOINT")
+    if is_http_url(endpoint):
+        return endpoint_query_problem(endpoint)
+    return (
+        "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
+        "valid host, no credentials and no space at either end"
+    )
 
 
 def _token_endpoint_problem(server):
@@ -435,8 +444,9 @@ def _token_endpoint_problem(server):
     if is_http_url(server.get("TOKEN_ENDPOINT")):
         return None
     return (
-        "TOKEN_ENDPOINT must be an absolute http or https URL, because step-up "
-        "uses the code flow"
+        "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
+        "host, no credentials and no space at either end, because step-up uses "
+        "the code flow"
     )
 
 
@@ -462,6 +472,7 @@ def _step_up_problems(block, server) -> list:
         redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
+        pkce_length_problem(server),
         text_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),
         text_problem(block, "SUBJECT_FIELD", optional=True),

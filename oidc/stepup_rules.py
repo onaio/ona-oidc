@@ -2,6 +2,18 @@
 builder."""
 
 from typing import Optional
+from urllib.parse import parse_qsl, urlsplit
+
+from oidc.client import RESERVED_AUTHORIZE_PARAMS
+
+#: The parameters that step-up sends, and those that make the provider ignore
+#: them. ``claims`` is not one, because step-up merges it.
+STEP_UP_REQUEST_PARAMETERS = RESERVED_AUTHORIZE_PARAMS | {
+    "prompt",
+    "max_age",
+    "acr_values",
+    "id_token_hint",
+}
 
 
 def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
@@ -29,3 +41,33 @@ def prompt_problem(block) -> Optional[str]:
     if "none" in block["PROMPT"].split():
         return "STEP_UP['PROMPT'] must not include none"
     return None
+
+
+def endpoint_query_problem(endpoint: str) -> Optional[str]:
+    """The problem with the query of an http or https
+    ``AUTHORIZATION_ENDPOINT``, or None. Step-up sends no ``prompt`` unless
+    ``PROMPT`` is set, so a ``prompt=none`` there applies. With ``request``
+    or ``request_uri``, the provider ignores the parameters that step-up
+    sends."""
+    query = urlsplit(endpoint).query
+    names = {name for name, _ in parse_qsl(query, keep_blank_values=True)}
+    reserved = sorted(names & STEP_UP_REQUEST_PARAMETERS)
+    if reserved:
+        return f"AUTHORIZATION_ENDPOINT must not set {', '.join(reserved)} in its query"
+    return None
+
+
+def pkce_length_problem(server) -> Optional[str]:
+    """RFC 7636 section 4.1 allows a code verifier of 43 to 128 characters.
+    Login uses the length only with ``USE_PKCE``, but step-up always uses
+    PKCE. An unset length gives the default."""
+    if "PKCE_CODE_VERIFIER_LENGTH" not in server:
+        return None
+    length = server["PKCE_CODE_VERIFIER_LENGTH"]
+    is_int = isinstance(length, int) and not isinstance(length, bool)
+    if is_int and 43 <= length <= 128:
+        return None
+    return (
+        "PKCE_CODE_VERIFIER_LENGTH must be an int from 43 to 128, because "
+        "step-up always uses PKCE"
+    )

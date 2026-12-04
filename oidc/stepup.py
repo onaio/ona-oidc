@@ -44,7 +44,12 @@ from django.views.decorators.debug import sensitive_variables
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup_redirect import redirect_uri_problem
-from oidc.stepup_rules import prompt_problem, text_problem
+from oidc.stepup_rules import (
+    endpoint_query_problem,
+    pkce_length_problem,
+    prompt_problem,
+    text_problem,
+)
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
@@ -179,9 +184,10 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` dict, has no absolute http or https authorization or
-        token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM``,
+        token endpoint, has an authorization endpoint query,
+        ``PKCE_CODE_VERIFIER_LENGTH``, a step-up ``REDIRECT_URI``, ``CLAIM``,
         ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
-        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or no
+        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or has no
         valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
@@ -241,6 +247,8 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
         )
     problems = (
         redirect_uri_problem(config, _server_config(auth_server)),
+        endpoint_query_problem(client.authorization_endpoint),
+        pkce_length_problem(_server_config(auth_server)),
         text_problem(config, "CLAIM"),
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),
@@ -271,9 +279,9 @@ def _authorization_url(
     params = {
         "client_id": client.client_id,
         "response_type": "code",
-        # Overrides a response_mode in the endpoint's query. The callback
-        # takes GET, and a cross-site form_post can arrive without the
-        # SameSite=Lax session cookie that the context check reads.
+        # The callback takes GET, and a cross-site form_post can arrive
+        # without the SameSite=Lax session cookie that the context check
+        # reads.
         "response_mode": "query",
         # The provider's own scope, not a bare ``openid``. The subject check
         # needs the claim that identifies the user, and a narrower scope than
@@ -369,8 +377,9 @@ def _max_age(config: dict) -> int:
 def _with_query(endpoint: str, params: dict) -> str:
     """``endpoint`` with ``params`` added to the query that it has.
 
-    Azure AD B2C, for example, names the user flow in that query. A parameter
-    in both keeps the value from ``params``, so ``max_age=0`` always applies.
+    Azure AD B2C, for example, names the user flow in that query.
+    :func:`_checked_settings` refuses a query that sets a step-up parameter.
+    A parameter in both keeps the value from ``params``.
     """
     parts = urlsplit(endpoint)
     kept = [
@@ -395,8 +404,8 @@ def redeem_step_up(
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
     ``storage_failed`` when the cache cannot be reached, ``code_absent``,
-    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_stale`` or the
-    reason ``check_context`` returned. The state is burned before the
+    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_invalid``,
+    ``auth_time_stale`` or the reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
 
     ``check_context`` gets the stored context before the state is burned, and
@@ -455,6 +464,8 @@ def redeem_step_up(
     if claims is None:
         return None, context, reason
 
+    if _auth_time_is_invalid(claims):
+        return None, context, "auth_time_invalid"
     skew = _auth_time_skew(step_up_config(auth_server))
     if _authenticated_before(claims, stashed.get("started_at"), skew):
         # A provider that ignores max_age=0 answers from the existing session
@@ -534,6 +545,16 @@ def _auth_time(claims: dict) -> Optional[float]:
     """``auth_time`` when it is a finite JSON number, else None."""
     auth_time = claims.get("auth_time")
     return float(auth_time) if _is_finite_number(auth_time) else None
+
+
+def _auth_time_is_invalid(claims: dict) -> bool:
+    """Whether the token has an ``auth_time`` that is not a finite JSON
+    number. JSON null holds no time, so it is absent, not invalid."""
+    auth_time = claims.get("auth_time")
+    if auth_time is None or _is_finite_number(auth_time):
+        return False
+    logger.warning("step-up: auth_time was %r, not a JSON number", auth_time)
+    return True
 
 
 def _max_auth_age(config: dict) -> int:
@@ -658,15 +679,16 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     # Freshness is checked apart from strength. A level can be satisfied by an
     # authentication from hours ago, which defeats step-up for revealing a
     # credential. A deployment whose provider will not return auth_time can
-    # opt out. Freshness then depends only on the provider's policy.
+    # opt out. Freshness then depends only on the provider's policy. The
+    # opt-out accepts no auth_time, not one that is not a number.
+    if _auth_time_is_invalid(claims):
+        return False, "auth_time_invalid"
     if config.get("REQUIRE_AUTH_TIME") is False:
         return True, ""
 
     auth_time = _auth_time(claims)
     if auth_time is None:
-        logger.warning(
-            "step-up: auth_time was %r, not a timestamp", claims.get("auth_time")
-        )
+        logger.warning("step-up: the token has no auth_time")
         return False, "auth_time_absent"
     age = time.time() - auth_time
     max_age = _max_auth_age(config)
@@ -898,17 +920,20 @@ def _host_is_usable(hostname: str, bracketed: bool) -> bool:
 
 
 def is_http_url(value: Any) -> bool:
-    """Whether ``value`` is an absolute http or https URL."""
-    if not isinstance(value, str):
+    """Whether ``value`` is an absolute http or https URL with no space at
+    either end, no credentials and no host that is clearly invalid."""
+    if not isinstance(value, str) or value != value.strip():
         return False
     try:
         parts = urlsplit(value)
         port = parts.port
     except ValueError:
         return False
-    return (
-        parts.scheme.lower() in ("http", "https") and bool(parts.hostname) and port != 0
-    )
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return False
+    if "@" in parts.netloc or port == 0:
+        return False
+    return _host_is_usable(parts.hostname, "[" in parts.netloc)
 
 
 def origin_of(value: Any) -> Optional[str]:
