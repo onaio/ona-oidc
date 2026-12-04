@@ -10,8 +10,10 @@ from django.contrib.auth import get_user_model
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
+from oidc import settings as default_settings
 from oidc.stepup import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
@@ -25,7 +27,7 @@ from oidc.stepup import (
 from oidc.stepup_grants import MAX_GRANT_TTL
 from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import prompt_problem, text_problem
-from oidc.utils import parse_seconds
+from oidc.utils import parse_seconds, str_to_bool
 
 
 def _auth_servers() -> Mapping:
@@ -168,6 +170,63 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
                 "expected_subject reads another value, silence oidc.W005."
             ),
             id="oidc.W005",
+        )
+    ]
+
+
+def _server_checks_email_verified(server) -> bool:
+    """Whether login's ``email_verified`` check is on, as OpenIDClient reads
+    it."""
+    defaults = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
+    try:
+        return any(
+            str_to_bool(server.get(key, defaults[key]))
+            for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL")
+        )
+    except ImproperlyConfigured:
+        # OpenIDClient refuses this value, so no step-up completes.
+        return True
+
+
+def _verifies_no_email(block, server) -> bool:
+    if (
+        not isinstance(block, Mapping)
+        or block.get("REQUIRE_VERIFIED_EMAIL") is not False
+    ):
+        return False
+    binding = _subject_binding(block)
+    return bool(
+        binding
+        and binding[0] in ("email", "emails")
+        and not _server_checks_email_verified(server)
+    )
+
+
+def check_step_up_email_is_verified(app_configs=None, **kwargs):
+    """With the opt-out and the server defaults, no check covers the address.
+    An identity that holds the user's address unverified then passes step-up
+    with its own factor."""
+    servers = _auth_servers()
+    offenders = sorted(
+        name
+        for name, block in _step_up_blocks().items()
+        if _verifies_no_email(block, servers[name])
+    )
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up does not check that the address is verified, for: "
+            f"{', '.join(offenders)}. STEP_UP['REQUIRE_VERIFIED_EMAIL'] is "
+            "False and the server does not check email_verified, so an "
+            "unverified address at the provider passes step-up.",
+            hint=(
+                "Remove the opt-out, or set CHECK_EMAIL_VERIFIED to True on a "
+                "server whose provider sends email_verified. Silence oidc.W006 "
+                "only when the provider proves address ownership in a "
+                "different way."
+            ),
+            id="oidc.W006",
         )
     ]
 

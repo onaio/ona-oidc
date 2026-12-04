@@ -7,6 +7,7 @@ from django.urls import resolve
 from oidc.checks import (
     check_step_up_configuration,
     check_step_up_demands_fresh_authentication,
+    check_step_up_email_is_verified,
     check_step_up_grants_use_a_shared_cache,
     check_step_up_popup_origin_is_set,
     check_step_up_subject_field_exists,
@@ -543,6 +544,43 @@ class TestSubjectFieldCheck(TestCase):
                 self.assertEqual(check_step_up_subject_field_exists(), [])
 
 
+class TestEmailVerificationCheck(TestCase):
+    """With the opt-out and the server defaults, nothing checks the address.
+    An identity that holds the user's address unverified then passes
+    step-up with its own factor."""
+
+    def test_an_opt_out_with_no_server_check_is_reported(self):
+        """Both email claims are covered."""
+        for claim in ("email", "emails"):
+            servers = _with_step_up(SUBJECT_CLAIM=claim, REQUIRE_VERIFIED_EMAIL=False)
+            with (
+                self.subTest(claim=claim),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_email_is_verified()]
+
+                self.assertEqual(ids, ["oidc.W006"])
+
+    def test_a_check_that_still_applies_is_silent(self):
+        """The step-up check, a server check, or a binding that is not by
+        email."""
+        opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
+        for servers in (
+            _with_step_up(),
+            _with_step_up(REQUIRE_VERIFIED_EMAIL=True),
+            {"kc": {**opted_out["kc"], "CHECK_EMAIL_VERIFIED": True}},
+            {"kc": {**opted_out["kc"], "REQUIRE_VERIFIED_EMAIL": "true"}},
+            _with_step_up(
+                SUBJECT_CLAIM="preferred_username", REQUIRE_VERIFIED_EMAIL=False
+            ),
+        ):
+            with (
+                self.subTest(servers=servers),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_email_is_verified(), [])
+
+
 class TestChecksSurviveBadServers(TestCase):
     """A check that raises takes every other check down with it."""
 
@@ -554,3 +592,4 @@ class TestChecksSurviveBadServers(TestCase):
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
         self.assertEqual(check_step_up_subject_field_exists(), [])
+        self.assertEqual(check_step_up_email_is_verified(), [])
