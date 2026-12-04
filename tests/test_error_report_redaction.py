@@ -4,8 +4,10 @@ import html
 import uuid
 from collections import UserList, deque
 from collections.abc import Mapping
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, quote
 
+from django.core.cache import cache
 from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList
@@ -15,7 +17,9 @@ from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
 )
-from tests.error_reports import escaped_frames, rendered_report
+from tests.error_reports import escaped_frames, rendered_report, reported_locals
+from tests.readme_views import start_step_up
+from tests.stepup_fixtures import KEYCLOAK, SERVERS
 
 SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 HIDDEN_NAMES = (
@@ -338,3 +342,36 @@ class TestErrorReportRedaction(SimpleTestCase):
 
                 for value in values.values():
                     self.assertIn(value, report)
+
+
+@override_settings(
+    DEBUG=False, OPENID_CONNECT_AUTH_SERVERS={**SERVERS, "keycloak": KEYCLOAK}
+)
+class TestReadmeStartReport(SimpleTestCase):
+    """The start view that README.md shows."""
+
+    def setUp(self):
+        self.addCleanup(cache.clear)
+
+    def test_the_start_view_hides_the_state_and_the_url(self):
+        """An error after ``build_step_up_url`` returns, such as a session
+        store that is down. The action stays."""
+
+        class _DownSession(dict):
+            def __setitem__(self, key, value):
+                raise ConnectionError("the session store is down")
+
+        request = SimpleNamespace(user=SimpleNamespace(pk=1), session=_DownSession())
+
+        frames = escaped_frames(
+            lambda: start_step_up(request, "reveal-key"),
+            ConnectionError,
+            "start_step_up",
+        )
+
+        state = frames[0].f_locals["state"]
+        self.assertIn(state, frames[0].f_locals["url"])
+        shown = reported_locals(frames[0])
+        for name in ("binding", "context", "url", "state"):
+            self.assertEqual(shown[name], SUBSTITUTE, name)
+        self.assertEqual(shown["action"], "reveal-key")

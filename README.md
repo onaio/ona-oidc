@@ -441,6 +441,7 @@ from oidc.stepup_grants import issue_grant
 from oidc.stepup_viewsets import StepUpCallbackMixin
 
 
+@sensitive_variables("binding", "context", "url", "state")
 def start_step_up(request, action):
     binding = secrets.token_urlsafe(32)
     context = {"user": request.user.pk, "action": action, "binding": binding}
@@ -470,6 +471,9 @@ class StepUpCallback(StepUpCallbackMixin, View):
     def on_step_up_verified(self, request, claims, context):
         return issue_grant(request.user.pk, context["action"])
 ```
+
+`start_step_up` hides the binding, the context, the URL and the state
+from error reports. The URL holds the state.
 
 A new flow replaces the binding, so only the latest flow in a session can
 complete. `start_step_up` stores the binding only after
