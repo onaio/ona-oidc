@@ -12,7 +12,7 @@ import traceback
 import unittest
 from itertools import product
 from unittest.mock import MagicMock, patch
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
@@ -1584,6 +1584,18 @@ class NonceLookupTestCase(TestCase):
 
         self.assertEqual(self.decode(LOGIN_NONCE)["sub"], "1")
         self.assertIsNone(cache.get(LOGIN_NONCE))
+
+    def test_the_nonce_login_sends_is_spent_once(self, *_mocks):
+        """The other tests mock ``secrets.token_urlsafe``. Here login makes
+        its own nonce, so the shape check must accept what login sends."""
+        url = OpenIDClient("default").login().url
+        nonce = parse_qs(urlparse(url).query)["nonce"][0]
+        self.assertEqual(cache.get(nonce)["auth_server"], "default")
+
+        self.assertEqual(self.decode(nonce)["sub"], "1")
+        self.assertIsNone(cache.get(nonce))
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode(nonce)
 
     def test_an_expected_nonce_skips_the_login_cache(self, *_mocks):
         """A match passes, a mismatch or a missing nonce fails, and the
