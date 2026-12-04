@@ -120,7 +120,7 @@ request selects the level.
    - Put the **Username Password Form** in a conditional subflow. Guard the
      subflow with **Condition - Level of Authentication** at level 1.
    - Add a conditional subflow for level 2. Guard it with **Condition - Level
-     of Authentication** at level 2.
+     of Authentication** at level 2. Set its **Max Age** to `0`.
    - In the level 2 subflow, add a conditional subflow, for example
      `Level 2 OTP`. In it, add **Condition - User Configured** and
      **OTP Form**. Set both to Required.
@@ -144,7 +144,9 @@ A plain login then asks only for the password. A request with
 Relying-party values: `CLAIM: "acr"` and `SATISFIED_BY: ["gold"]`.
 
 Keycloak 26 keeps `acr` as session state. Without `max_age=0`, a later request
-for `gold` gets `acr=gold` and no prompt. Keep `MAX_AGE` at `0`.
+for `gold` gets `acr=gold` and no prompt. Keep `MAX_AGE` at `0`. The browser
+can remove `max_age` from the request. **Max Age** `0` on the level 2
+condition makes Keycloak ask for the code at each request for level 2.
 
 **Stop enrolment during step-up:** a required OTP form gives a user with no
 OTP credential the OTP setup. That user then enrols a new factor and passes
