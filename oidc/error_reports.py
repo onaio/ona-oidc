@@ -30,8 +30,9 @@ _CALLBACK_ASSIGNMENT = re.compile(
     "(?:^|[?&])(?:%s)=" % "|".join(map(re.escape, sorted(CALLBACK_PARAMETERS)))
 )
 #: A header name as ``request.headers`` gives it, such as ``Cookie`` or
-#: ``X-Step-Up-Token``.
-_HEADER_NAME = re.compile(r"[A-Z0-9][a-z0-9]*(?:-[A-Z0-9][a-z0-9]*)*")
+#: ``X-Step-Up-Token``. ``str.title()`` puts a capital after a digit, as in
+#: ``X-2Fa-Token``.
+_HEADER_NAME = re.compile(r"[A-Z0-9][A-Za-z0-9]*(?:-[A-Z0-9][A-Za-z0-9]*)*")
 
 
 def redact_query(query: str) -> str:

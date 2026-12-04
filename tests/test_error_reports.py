@@ -494,3 +494,23 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
                 self.assertIn(lang, report)
+
+    def test_a_header_name_with_a_digit_in_a_part_is_a_header_name(self):
+        """``request.headers`` gives ``HTTP_X_2FA_TOKEN`` as ``X-2Fa-Token``,
+        with a capital letter after the digit. Other headers stay."""
+        token = f"token-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        headers = (
+            RequestFactory()
+            .get("/gated", HTTP_X_2FA_TOKEN=token, HTTP_X_TRACE_ID=trace)
+            .headers
+        )
+        self.assertEqual(headers["X-2Fa-Token"], token)
+        self.assertIn("X-2Fa-Token", dict(headers))
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for shape, local in (("request.headers", headers), ("dict", dict(headers))):
+            with self.subTest(shape=shape):
+                report = _rendered_report(request, CallbackExceptionReporter, local)
+
+                self.assertNotIn(token, report)
+                self.assertIn(trace, report)

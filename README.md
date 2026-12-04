@@ -785,8 +785,8 @@ They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`
 name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
 as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
-has this case: each part starts with a capital letter and parts are joined
-with `-`. Other keys, such as `auth_server` or `x-step-up-token`, show their
+has this case: each part starts with a capital letter or a digit, and parts
+are joined with `-`. Other keys, such as `auth_server` or `x-step-up-token`, show their
 values.
 
 The `oidc.W008` system check warns when step-up is configured and a
