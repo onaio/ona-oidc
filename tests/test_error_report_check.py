@@ -60,9 +60,13 @@ class TestErrorReportCheck(SimpleTestCase):
                 self.assertIn(f": {named}", warning.msg)
 
     def test_the_oidc_classes_are_silent(self):
+        """Both settings name the oidc classes, so each report hides the
+        callback."""
         self.assertEqual(_warnings(OIDC_REPORTER, OIDC_FILTER), [])
 
     def test_subclasses_of_the_oidc_classes_are_silent(self):
+        """A subclass keeps the redaction, so an application can add its
+        own changes."""
         self.assertEqual(
             _warnings(f"{__name__}.ReporterSubclass", f"{__name__}.FilterSubclass"),
             [],

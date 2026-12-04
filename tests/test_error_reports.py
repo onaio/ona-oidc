@@ -169,6 +169,8 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.state, report)
 
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
+        """A provider that returns with form_post puts both in the POST
+        parameters."""
         request = RequestFactory().post(
             "/stepup/callback", {"code": self.code, "state": self.state}
         )
