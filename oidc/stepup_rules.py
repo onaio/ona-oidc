@@ -49,9 +49,11 @@ TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 
 def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
-    """Claim names are compared exactly, so padding makes them never match."""
+    """Claim names are compared exactly, so padding makes them never match.
+    For an ``optional`` setting, None and ``""`` mean unset, as they do at
+    run time."""
     value = block.get(key)
-    if optional and value is None:
+    if optional and (value is None or value == ""):
         return None
     if value is not None and not isinstance(value, str):
         return f"STEP_UP[{key!r}] must be a string"

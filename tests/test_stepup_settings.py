@@ -8,6 +8,7 @@ from django.test import TestCase, override_settings
 from oidc.checks import check_step_up_configuration
 from oidc.stepup import _step_up_state_key, build_step_up_url
 from oidc.stepup_settings import step_up_problems
+from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _LOCMEM, _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
 
@@ -53,6 +54,8 @@ BROKEN = {
     "an ISSUER that is not text": _case(_with_server(ISSUER=True)),
     "a relative REDIRECT_URI": _case(_with_step_up(REDIRECT_URI="/stepup/cb")),
     "no CLAIM": _case(_with_step_up(CLAIM="")),
+    "a blank SUBJECT_CLAIM": _case(_with_step_up(SUBJECT_CLAIM="  ")),
+    "a blank SUBJECT_FIELD": _case(_with_step_up(SUBJECT_FIELD="  ")),
     "a PROMPT of none": _case(_with_step_up(PROMPT="none")),
     "no SATISFIED_BY": _case(_with_step_up(SATISFIED_BY=[])),
     "a zero STATE_TTL_SECONDS": _case(_with_step_up(STATE_TTL_SECONDS=0)),
@@ -197,6 +200,22 @@ class TestOneRuleList(TestCase):
             _, state = build_step_up_url("kc")
 
             self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_an_empty_subject_setting_means_unset(self):
+        """As at run time, and as for PROMPT and the time settings. A value
+        from the environment is "" when it is not set. A blank value is
+        still refused, as a row above shows."""
+        for setting in ("SUBJECT_CLAIM", "SUBJECT_FIELD"):
+            block = {**KEYCLOAK["STEP_UP"], setting: ""}
+            with (
+                self.subTest(setting=setting),
+                override_settings(**_case({"kc": {**KEYCLOAK, "STEP_UP": block}})),
+            ):
+                self.assertEqual(subject_binding(block), subject_binding({}))
+                self.assertEqual(check_step_up_configuration(), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
     def test_the_check_reports_every_problem_and_the_builder_the_first(self):
         """A second problem must not hide behind the first in the check."""
