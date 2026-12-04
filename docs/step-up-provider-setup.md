@@ -101,6 +101,8 @@ Do these tasks for each provider:
    `openid email`. The default scope is `openid` only.
 6. Put `email_verified` in the ID token. If the provider cannot, read about
    `REQUIRE_VERIFIED_EMAIL` in the README.
+7. Set the auth server's `ISSUER` to the `issuer` value of the discovery
+   document. Step-up refuses a server with no `ISSUER`.
 
 Do not let a user enrol a new factor during a step-up. An attacker with a
 stolen session and the password can enrol their own factor. The step-up then
@@ -371,13 +373,14 @@ References:
 
 ## Check the setup
 
-Get the discovery document of the provider. Make sure that the endpoints and
-`jwks_uri` are correct, and that `claims_supported` lists the assurance claim:
+Get the discovery document of the provider. Make sure that `issuer`, the
+endpoints and `jwks_uri` are the values in your settings, and that
+`claims_supported` lists the assurance claim:
 
 ```sh
 # Replace this URL with the discovery URL of your provider.
 curl -s 'https://provider.example/.well-known/openid-configuration' \
-  | jq '{authorization_endpoint, token_endpoint, jwks_uri, claims_supported}'
+  | jq '{issuer, authorization_endpoint, token_endpoint, jwks_uri, claims_supported}'
 ```
 
 A claim in `claims_supported` does not prove that the token carries it.
