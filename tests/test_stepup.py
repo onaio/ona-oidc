@@ -1398,6 +1398,20 @@ class TestVerifySubject(TestCase):
         self.assertTrue(verify_subject(claims, "ana@example.org", config)[0])
         self.assertFalse(verify_subject(claims, "bo@example.org", config)[0])
 
+    def test_a_list_names_nobody_for_a_claim_other_than_emails(self):
+        """A multivalued attribute can hold another person's value too, so no
+        member can name the user."""
+        config = {"SUBJECT_CLAIM": "employee_id", "SUBJECT_FIELD": "employee_id"}
+        for value in (["E1", "E2"], ("E1",)):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    verify_subject({"employee_id": value}, "E1", config),
+                    (False, "subject_unverifiable"),
+                )
+        self.assertEqual(
+            verify_subject({"employee_id": "E1"}, "E1", config), (True, "")
+        )
+
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestFindStepUpAuthServer(TestCase):

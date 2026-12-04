@@ -697,7 +697,9 @@ def _presented(claims: dict, claim: str) -> list:
 
     Blank addresses are dropped as login drops them, and ``email`` falls back
     to ``emails`` as login does, for providers such as Azure AD B2C that send
-    only the list. A list-valued claim names the user if any member does.
+    only the list. Only the ``emails`` list names the user if any member
+    does. A list in another claim, such as a multivalued attribute, names
+    nobody.
     """
     if claim in ("email", "emails"):
         cleaned = without_blank_emails(claims)
@@ -705,7 +707,7 @@ def _presented(claims: dict, claim: str) -> list:
             return [cleaned["email"]]
         return cleaned.get("emails", [])
     value = claims.get(claim)
-    return list(value) if isinstance(value, (list, tuple)) else [value]
+    return [] if isinstance(value, (list, tuple)) else [value]
 
 
 def _comparable(value: Any, is_email: bool) -> Optional[str]:
