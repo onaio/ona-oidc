@@ -775,19 +775,34 @@ class TestRedeemStepUp(TestCase):
                 self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
     def test_an_unreachable_cache_names_no_auth_server(self):
-        """A cache error is read as an unknown state, not raised."""
+        """A cache error is read as an unknown state, not raised. The log
+        gives only the error type, because the message holds the key, and
+        the key holds the state."""
         _, state = build_step_up_url("kc")
-        with patch("oidc.stepup.cache.get", side_effect=ConnectionError):
+        error = ConnectionError(f"lost the connection to {_step_up_state_key(state)}")
+        with (
+            patch("oidc.stepup.cache.get", side_effect=error),
+            self.assertLogs("oidc.stepup", "ERROR") as logs,
+        ):
             self.assertIsNone(step_up_state_auth_server(state))
+
+        self.assertEqual(
+            logs.output,
+            ["ERROR:oidc.stepup:step-up: could not read the state (ConnectionError)"],
+        )
+        self.assertEqual([record.exc_info for record in logs.records], [None])
 
     def test_an_unreachable_cache_is_a_storage_failure(self):
         """A refusal the callback reports, not a 500. It is not reported as an
-        unknown or spent state, because the state can still be valid."""
+        unknown or spent state, because the state can still be valid. The
+        log gives neither the error message nor a traceback, because both
+        hold the key, and the key holds the state."""
         _, state = build_step_up_url("kc")
+        error = ConnectionError(f"lost the connection to {_step_up_state_key(state)}")
         for method, verb in (("get", "read"), ("delete", "delete")):
             with (
                 self.subTest(method=method),
-                patch(f"oidc.stepup.cache.{method}", side_effect=ConnectionError),
+                patch(f"oidc.stepup.cache.{method}", side_effect=error),
                 self.assertLogs("oidc.stepup") as logs,
             ):
                 # No nonce echo: the helper reads it through the cache.
@@ -799,6 +814,8 @@ class TestRedeemStepUp(TestCase):
                 self.assertEqual(reason, "storage_failed")
                 logged = "\n".join(logs.output)
                 self.assertIn(f"could not {verb} the state (ConnectionError)", logged)
+                self.assertNotIn(state, logged)
+                self.assertEqual({record.exc_info for record in logs.records}, {None})
                 self.assertNotIn("unknown or expired", logged)
                 self.assertNotIn("already consumed", logged)
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)

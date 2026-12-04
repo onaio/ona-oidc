@@ -89,6 +89,27 @@ class TestGrants(TestCase):
                 self.assertFalse(spend_grant(1, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
 
+    def test_an_unreachable_cache_logs_neither_the_key_nor_the_grant(self):
+        """The error message can hold the key. The log gives only the error
+        type, and no traceback."""
+        grant = issue_grant(1, "reveal-key")
+        key = _grant_key(1, "reveal-key", grant)
+        error = ConnectionError(f"lost the connection to {key} for {grant}")
+        with (
+            patch("oidc.stepup_grants.cache.get", side_effect=error),
+            self.assertLogs("oidc.stepup_grants", "ERROR") as logs,
+        ):
+            self.assertFalse(spend_grant(1, "reveal-key", grant))
+
+        self.assertEqual(
+            logs.output,
+            [
+                "ERROR:oidc.stepup_grants:step-up: could not spend a grant "
+                "(ConnectionError)"
+            ],
+        )
+        self.assertEqual([record.exc_info for record in logs.records], [None])
+
     @override_settings(
         CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
     )
