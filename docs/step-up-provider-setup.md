@@ -42,7 +42,17 @@ The callback accepts the token only when all of these conditions are true:
 - For an email subject, the `email` claim is the matched address, and
   `email_verified` is `true`.
 
-A wrong configuration blocks the user. It does not let the user through.
+Most wrong configurations block the user. Two opt-outs remove a condition:
+
+- `REQUIRE_VERIFIED_EMAIL: False` removes the email condition. Step-up then
+  applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`,
+  which are off by default. With the defaults, no check covers the address.
+  A provider account that holds the user's address without proof then passes
+  step-up with its own factor. The `oidc.W006` system check warns about this.
+- `REQUIRE_AUTH_TIME: False` accepts a token with no `auth_time`. For that
+  token, step-up cannot tell when the user signed in. If the provider uses
+  the earlier session and does not ask for a factor, the user passes with no
+  new factor.
 
 ## Provider tasks
 
@@ -186,7 +196,11 @@ It relies on `prompt=login` for a new sign-in.
 B2C sends the address only in the `emails` list. The default email check
 refuses this token with `email_unverified`. Set
 `REQUIRE_VERIFIED_EMAIL: False` only when each B2C flow proves that the user
-owns the address.
+owns the address. B2C sends no `email_verified` claim, so the server's
+`CHECK_EMAIL_VERIFIED` does not check the address, and `REQUIRE_VERIFIED_EMAIL`
+on the server refuses every B2C token. Thus with this opt-out, step-up does not
+check the address. If a flow lets a person add an address without proof, that
+person can pass step-up as the user who owns the address.
 
 **Stop enrolment during step-up:** with phone or authenticator-app MFA, B2C
 lets a user with no method register one during the flow. A user flow cannot
