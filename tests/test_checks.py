@@ -5,6 +5,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
 
 from oidc.checks import (
+    check_request_mode,
     check_step_up_configuration,
     check_step_up_demands_fresh_authentication,
     check_step_up_email_is_verified,
@@ -41,6 +42,20 @@ class RequestModeCheckTestCase(SimpleTestCase):
         self.assertEqual(len(warnings), 2)
         self.assertIn("legacy", warnings[0])
         self.assertIn("partner", warnings[1])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "broken": "not a dict",
+            "legacy": {"REQUEST_MODE": "query"},
+        }
+    )
+    def test_a_server_that_is_not_a_dict_is_skipped(self):
+        """A check that raises takes every other check down with it. The
+        other servers are still checked."""
+        warnings = check_request_mode(None)
+
+        self.assertEqual([w.id for w in warnings], ["oidc.W003"])
+        self.assertIn("legacy", warnings[0].msg)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=None)
     def test_unset_auth_servers_do_not_crash_checks(self):
@@ -585,9 +600,9 @@ class TestChecksSurviveBadServers(TestCase):
     """A check that raises takes every other check down with it."""
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": "not a dict"})
-    def test_a_server_that_is_not_a_dict_does_not_crash_the_step_up_checks(self):
-        """Only the step-up checks. The older request-mode check is not
-        covered here."""
+    def test_a_server_that_is_not_a_dict_does_not_crash_the_checks(self):
+        """Each check skips the server."""
+        self.assertEqual(check_request_mode(None), [])
         self.assertEqual(check_step_up_configuration(), [])
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])

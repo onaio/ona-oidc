@@ -46,9 +46,6 @@ def _step_up_blocks() -> dict:
 
 def check_request_mode(app_configs, **kwargs):
     """Warn for each auth server that sends credentials in the token URL"""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
-    if not isinstance(servers, Mapping):
-        return []
     return [
         Warning(
             f"Auth server {name!r} sends client credentials in the token "
@@ -59,8 +56,8 @@ def check_request_mode(app_configs, **kwargs):
             ),
             id="oidc.W003",
         )
-        for name, server in servers.items()
-        if server.get("REQUEST_MODE") == "query"
+        for name, server in _auth_servers().items()
+        if isinstance(server, Mapping) and server.get("REQUEST_MODE") == "query"
     ]
 
 
