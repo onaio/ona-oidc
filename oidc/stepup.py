@@ -770,8 +770,10 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
     claim, _field = subject_binding(config)
     presented = _presented(claims, claim)
     if isinstance(expected, uuid.UUID):
-        candidates = {_as_uuid(value) for value in presented} - {None}
-        wanted = expected
+        # Only the canonical text matches. Another spelling that uuid.UUID
+        # reads, such as upper case, is a different value of the claim.
+        candidates = {value for value in presented if _is_uuid_text(value)}
+        wanted = str(expected)
     else:
         # Chosen by the claim, not the field. A ``sub`` read into the email
         # field is still an opaque, case-sensitive identifier.
@@ -809,18 +811,16 @@ def _presented(claims: dict, claim: str) -> list:
     return [] if isinstance(value, (list, tuple)) else [value]
 
 
-def _as_uuid(value: Any) -> Optional[uuid.UUID]:
-    """``value`` as a UUID, or None when it is not the text of one.
-
-    A UUIDField gives a UUID object, which a token claim never is. The text
-    form of a UUID ignores case.
-    """
+def _is_uuid_text(value: Any) -> bool:
+    """Whether ``value`` is text that ``uuid.UUID`` reads. Other values
+    cannot name a user that a UUIDField identifies."""
     if not isinstance(value, str):
-        return None
+        return False
     try:
-        return uuid.UUID(value)
+        uuid.UUID(value)
     except ValueError:
-        return None
+        return False
+    return True
 
 
 def _comparable(value: Any, is_email: bool) -> Optional[str]:

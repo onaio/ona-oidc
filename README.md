@@ -184,11 +184,13 @@ onto `email`.
 By default, step-up identifies the user by the claim that
 `MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
 `emails`. Step-up compares `email` and `emails` without regard to case,
-as login does. It does not trim them. It compares a claim against a
-`UUIDField` as a UUID, so case does not matter there either. Other
-claims, such as `sub` or a `upn` mapped onto `email`, must match
-exactly. A list value names the user only in `emails`. In any other
-claim, a list names nobody. When both `email` and `emails` map onto the
+as login does. It does not trim them. For a `UUIDField`, the claim must
+be the canonical text of the UUID: lower case, with hyphens, such as
+`0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
+as upper case, braces, a `urn:uuid:` prefix or no hyphens. Other claims,
+such as `sub` or a `upn` mapped onto `email`, must match exactly. A list
+value names the user only in `emails`. In any other claim, a list names
+nobody. When both `email` and `emails` map onto the
 field, step-up reads `email`, which falls back to `emails`. When another
 claim maps onto the field too, the last such entry in
 `MAP_CLAIM_TO_MODEL` wins. Set `SUBJECT_CLAIM` to choose the claim
