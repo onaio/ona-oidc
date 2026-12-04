@@ -1,8 +1,8 @@
 """Cache backends that reproduce real backends' failure modes in tests."""
 
 import os
+import uuid
 
-from django.core.cache import cache
 from django.core.cache.backends.base import InvalidCacheKey, memcache_key_warnings
 from django.core.cache.backends.locmem import LocMemCache
 from django.test.utils import override_settings
@@ -12,19 +12,23 @@ TEST_REDIS_URL = os.environ.get("OIDC_TEST_REDIS_URL")
 
 
 def use_test_redis(test):
-    """Make ``TEST_REDIS_URL`` the default cache until ``test`` ends, and
-    empty it."""
+    """Make ``TEST_REDIS_URL`` the default cache until ``test`` ends.
+
+    Each call gets a key prefix of its own, so the test starts with no
+    entries. A flush would also delete the other entries on the server. The
+    test's entries stay until they expire.
+    """
     redis = override_settings(
         CACHES={
             "default": {
                 "BACKEND": "django.core.cache.backends.redis.RedisCache",
                 "LOCATION": TEST_REDIS_URL,
+                "KEY_PREFIX": f"oidc-test-{uuid.uuid4().hex}",
             }
         }
     )
     redis.enable()
     test.addCleanup(redis.disable)
-    cache.clear()
 
 
 class SilentSetFailureCache(LocMemCache):
