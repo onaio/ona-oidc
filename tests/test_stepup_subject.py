@@ -6,11 +6,7 @@ import uuid
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup_subject import (
-    subject_binding,
-    verify_email_verified,
-    verify_subject,
-)
+from oidc.stepup_subject import subject_binding, verify_email_verified, verify_subject
 from tests.stepup_fixtures import KEYCLOAK, SERVERS
 
 

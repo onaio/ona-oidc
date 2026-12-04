@@ -19,11 +19,7 @@ from oidc.error_reports import (
     CallbackExceptionReporterFilter,
 )
 from oidc.stepup_rules import STEP_UP_KEYS, seconds_setting, text_problem
-from oidc.stepup_settings import (
-    default_cache_is,
-    deployment_problems,
-    server_problems,
-)
+from oidc.stepup_settings import default_cache_is, deployment_problems, server_problems
 from oidc.stepup_subject import subject_binding
 from oidc.utils import str_to_bool
 
