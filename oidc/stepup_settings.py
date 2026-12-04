@@ -262,8 +262,10 @@ def _seconds_problems(block) -> List[str]:
 def _cache_problems() -> List[str]:
     """With ``default_noreply``, pymemcache reports success for an ``add`` or a
     ``delete`` without waiting for the server. Two requests could then both
-    spend one grant or redeem one state. The dummy cache stores nothing, so
-    every step-up fails after the user proves a factor."""
+    spend one grant or redeem one state. The dummy cache reports success and
+    stores nothing, so every step-up fails after the user proves a factor.
+    :func:`oidc.utils.add_to_cache` trusts a confirmed write, so this rule is
+    the guard for both."""
     caches = getattr(settings, "CACHES", {}) or {}
     options = caches.get("default", {}).get("OPTIONS") or {}
     problems = []

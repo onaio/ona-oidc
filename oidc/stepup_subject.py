@@ -45,8 +45,10 @@ def subject_binding(config: Optional[dict] = None) -> Tuple[str, str]:
 
     Defaults to the email field, because login finds the account by email.
     The claim is the last one that ``MAP_CLAIM_TO_MODEL`` maps onto the
-    field. Login keeps the value of the mapped claim that comes last in the
-    token, so with more than one such claim, set ``SUBJECT_CLAIM``. A
+    field. When ``email`` and ``emails`` both map onto it, ``email`` is
+    read, and it falls back to ``emails``. Login keeps the value of the
+    mapped claim that comes last in the token, so with more than one such
+    claim, set ``SUBJECT_CLAIM``. A
     username is not safe to default to: login rewrites it, lets
     the user pick another on a clash, and an identity provider may let anyone
     choose theirs.

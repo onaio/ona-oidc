@@ -386,8 +386,11 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "CHECK_EMAIL_VERIFIED alone passes a token with no "
                 "email_verified claim. email_verified covers only the email "
                 "claim, so step-up then refuses a match in the emails list "
-                "unless it is the email claim. Silence oidc.W006 only when "
-                "the provider proves address ownership in a different way."
+                "unless it is the email claim. A list of ISSUER entries does "
+                "not bind the address to one tenant, so list only tenants "
+                "that you trust, or bind sub or oid. Silence oidc.W006 only "
+                "when the provider proves address ownership in a different "
+                "way."
             ),
             id="oidc.W006",
         )

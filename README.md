@@ -148,7 +148,9 @@ brace shows a template, such as `{tenantid}`, that no token carries. The
 `oidc.E003` system check
 and `build_step_up_url` refuse a server without it. Without the `iss`
 check, a user of another tenant who holds the user's address could pass
-step-up with their own factor.
+step-up with their own factor. A list of issuers does not bind a user to
+one tenant. Each listed tenant can issue a token for any address that its
+admins set. So bind `sub` or `oid`, or list only tenants that you trust.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
 setting.
@@ -223,11 +225,11 @@ step-up.
 
 When the claim is `email` or `emails`, step-up accepts the token only when
 the address that matched is the `email` claim, and `email_verified` is
-`true` or the string `"true"` in any case, whatever the login settings
-are. Otherwise it refuses with
+`true` or the string `"true"` in any case, with or without spaces around
+it, whatever the login settings are. Otherwise it refuses with
 `email_unverified`. `email_verified` covers only the `email` claim, so a
 match in the `emails` list is refused. Without this check, an attacker
-with the user's password could pass step-up as a provider account that
+with the user's session could pass step-up as a provider account that
 holds the user's address, with their own factor. Providers that omit the
 claim, such as Microsoft Entra ID, and providers that send only `emails`,
 such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
@@ -308,9 +310,12 @@ the `_get_client` method of `BaseOpenIDConnectViewset`. Thus a client
 subclass that a viewset gives through `_get_client` does not apply to
 step-up.
 
-In `oidc.stepup`, `oidc.stepup_grants` and `oidc.stepup_viewsets`, only
-the names that this README documents are public API. Other module-level
-names can change in any release.
+In `oidc.stepup`, in each other `oidc.stepup_` module and in
+`oidc.error_reports`, only the names that this README documents are
+public API. Other module-level names can change in any release. Thus
+`verify_subject` and `subject_binding` in `oidc.stepup_subject` are not
+public. Build each step-up callback on `StepUpCallbackMixin`, which calls
+them.
 
 Add a `STEP_UP` block to the auth server:
 
@@ -339,9 +344,9 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
-| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with no `auth_time`, or with a null one, and does not apply `MAX_AUTH_AGE_SECONDS`. It still refuses an `auth_time` that is not a number, with `auth_time_invalid`. A numeric `auth_time` must still not be before the flow started. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with no `auth_time`, or with a null one, and does not apply `MAX_AUTH_AGE_SECONDS`. It still refuses an `auth_time` that is not a number, with `auth_time_invalid`. A numeric `auth_time` must still not be before the flow started. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. `True` or `False` only. Unlike the login settings, text such as `"False"` is refused. |
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`, or when the field is `USERNAME_FIELD` and the claim is not `sub`, `email` or `emails`. See [Verified email addresses](#verified-email-addresses). |
-| `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. |
+| `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. `True` or `False` only, as for `REQUIRE_AUTH_TIME`. |
 
 Step-up reads only these keys. The `oidc.W010` system check warns about
 any other key in a `STEP_UP` block. For a misspelled key, the default of
@@ -495,8 +500,10 @@ These reasons tell the user to start a new flow:
   result.
 - `exchange_failed`, `nonce_mismatch`: the provider refused the code, or
   its token is not for this flow.
-- `auth_time_stale`: the authentication is from before the flow, or is
-  older than `MAX_AUTH_AGE_SECONDS`.
+- `auth_time_stale`: the authentication is from before the flow, is
+  older than `MAX_AUTH_AGE_SECONDS`, or is more than 60 seconds after the
+  time of this server. A provider clock that runs ahead by more than 60
+  seconds thus fails each step-up.
 - `subject_mismatch`, `email_unverified`, `claim_unmatched`: the user
   signed in as another account, with an address that is not verified, or
   with a weaker factor.
@@ -524,6 +531,13 @@ examine the provider client and its `max_age` support. For
 `subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`.
 `verify_step_up_context` can also return reasons of its own.
 
+An error that `expected_subject` or `on_step_up_verified` raises is not a
+refusal. These hooks run after the state is spent. Django then answers
+with a server error, the popup posts no message, and the user must start
+a new flow. Only `CacheWriteFailed` from `on_step_up_verified` becomes a
+reason, `storage_failed`. `verify_step_up_context` runs before the state
+is spent, so after an error there, the flow stays open.
+
 ### Step-up popup
 
 A step-up callback built on `StepUpCallbackMixin` answers with a page
@@ -532,9 +546,10 @@ that posts the result to the window that opened it. Set
 `step_up_popup_origin` on the view to use a different origin for that view.
 Each is an http or https URL with a valid host, no user name or password
 and no space or hidden character, such as `https://app.example`. Only the
-origin of the URL is used. When neither gives such a URL,
-`step_up_popup_callback`
-answers with a 500 error before it reads the state. The state stays
+origin of the URL is used. When the view sets `step_up_popup_origin`,
+the setting is not read. When the origin that applies is not such a URL,
+`step_up_popup_callback` answers with a 500 error before it reads the
+state. The state stays
 unused and no hook runs. The `oidc.W004` system check warns when step-up
 is configured and `STEP_UP_POPUP_ORIGIN` is not set. Only the popup
 needs the origin. If no view uses the popup, or each step-up view sets

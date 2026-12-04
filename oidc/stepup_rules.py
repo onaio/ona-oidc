@@ -118,8 +118,9 @@ def issuer_problem(server) -> Optional[str]:
     """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
     another tenant of a multi-tenant provider could then hold the user's
     address and pass step-up with their own factor. A list holds the
-    issuer of each tenant that the app accepts. A brace shows a template,
-    such as ``{tenantid}``, that no token carries."""
+    issuer of each tenant that the app accepts. It does not bind a user to
+    one tenant, because each listed tenant can issue any address. A brace
+    shows a template, such as ``{tenantid}``, that no token carries."""
     issuer = server.get("ISSUER")
     issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
     if issuers and all(_is_issuer(value) for value in issuers):
