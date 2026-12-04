@@ -6,7 +6,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from tests.test_checks import _LOCMEM, _with_step_up
+from tests.check_fixtures import _LOCMEM, _with_step_up
 
 
 class ReadyTestCase(TestCase):
