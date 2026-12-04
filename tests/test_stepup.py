@@ -1180,6 +1180,54 @@ class TestRedeemStepUp(TestCase):
         self.assertNotIn("auth_time", claims)
         self.assertEqual(verify_assurance(claims, config), (True, ""))
 
+    def test_an_auth_time_that_is_not_a_number_is_refused_with_either_setting(self):
+        """Text of a time from before the flow, or True, is not a JSON
+        number. The opt-out is for a provider that sends no auth_time, so
+        it must not accept a value that is present but not a number. The
+        positive half is a numeric auth_time in the flow, which passes."""
+        started_at = time.time() - 10
+        before = math.floor(started_at) - 1
+        for require in (True, False):
+            block = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": require}
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+            with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+                self.assertIs(step_up_config("kc")["REQUIRE_AUTH_TIME"], require)
+                fresh = _redeem_with(
+                    {"acr": "gold", "auth_time": math.ceil(started_at)},
+                    "kc",
+                    _start_flow_at(started_at),
+                )
+                self.assertIsNone(fresh[2])
+                for value in (str(before), True):
+                    with self.subTest(require=require, value=value):
+                        claims, _, reason = _redeem_with(
+                            {"acr": "gold", "auth_time": value},
+                            "kc",
+                            _start_flow_at(started_at),
+                        )
+
+                        self.assertIsNone(claims)
+                        self.assertEqual(reason, "auth_time_invalid")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+            }
+        }
+    )
+    def test_the_opt_out_accepts_a_null_auth_time_as_absent(self):
+        """JSON null holds no time, so it is absent and not invalid."""
+        _, state = build_step_up_url("kc")
+
+        claims, _, reason = _redeem_with(
+            {"acr": "gold", "auth_time": None}, "kc", state
+        )
+
+        self.assertIsNone(reason)
+        self.assertIsNone(claims["auth_time"])
+
     def test_an_authentication_during_the_flow_is_accepted(self):
         """An auth_time after the flow started is fresh."""
         _, state = build_step_up_url("kc")
@@ -1455,7 +1503,7 @@ class TestVerifyAssurance(TestCase):
         )
 
         self.assertFalse(satisfied)
-        self.assertEqual(reason, "auth_time_absent")
+        self.assertEqual(reason, "auth_time_invalid")
 
     def test_a_stale_authentication_does_not_satisfy(self):
         """An auth_time older than MAX_AUTH_AGE_SECONDS is refused."""
@@ -1495,20 +1543,35 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
 
-    def test_an_auth_time_that_is_not_a_finite_number_is_absent(self):
+    def test_an_auth_time_that_is_not_a_finite_number_is_invalid(self):
         """auth_time is a JSON number (OpenID Connect Core 2). Text of a
         fresh time is not one. Python treats True as 1, which would give
         auth_time_stale. NaN compares false both ways, so it would pass
-        every age check."""
+        every age check. The opt-out accepts only a token with no
+        auth_time, so it refuses these values too."""
         now = int(time.time())
-        for value in (str(now), True, float("nan"), float("inf")):
-            with self.subTest(value=value):
-                satisfied, reason = verify_assurance(
-                    {"acr": "gold", "auth_time": value}, KEYCLOAK["STEP_UP"]
-                )
+        for require in (True, False):
+            config = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": require}
+            for value in (str(now), True, float("nan"), float("inf")):
+                with self.subTest(require=require, value=value):
+                    satisfied, reason = verify_assurance(
+                        {"acr": "gold", "auth_time": value}, config
+                    )
 
-                self.assertFalse(satisfied)
-                self.assertEqual(reason, "auth_time_absent")
+                    self.assertFalse(satisfied)
+                    self.assertEqual(reason, "auth_time_invalid")
+
+    def test_a_null_auth_time_is_absent(self):
+        """JSON null holds no time. The default refuses it as absent, and
+        the opt-out accepts it as it accepts a token with no auth_time."""
+        claims = {"acr": "gold", "auth_time": None}
+        required = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": True}
+        off = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False}
+
+        self.assertEqual(
+            verify_assurance(claims, required), (False, "auth_time_absent")
+        )
+        self.assertEqual(verify_assurance(claims, off), (True, ""))
 
     def test_an_int_or_a_float_auth_time_is_read(self):
         """The counterpart of the test above: a fresh number passes."""

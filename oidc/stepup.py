@@ -395,8 +395,8 @@ def redeem_step_up(
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
     ``storage_failed`` when the cache cannot be reached, ``code_absent``,
-    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_stale`` or the
-    reason ``check_context`` returned. The state is burned before the
+    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_invalid``,
+    ``auth_time_stale`` or the reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
 
     ``check_context`` gets the stored context before the state is burned, and
@@ -455,6 +455,8 @@ def redeem_step_up(
     if claims is None:
         return None, context, reason
 
+    if _auth_time_is_invalid(claims):
+        return None, context, "auth_time_invalid"
     skew = _auth_time_skew(step_up_config(auth_server))
     if _authenticated_before(claims, stashed.get("started_at"), skew):
         # A provider that ignores max_age=0 answers from the existing session
@@ -534,6 +536,16 @@ def _auth_time(claims: dict) -> Optional[float]:
     """``auth_time`` when it is a finite JSON number, else None."""
     auth_time = claims.get("auth_time")
     return float(auth_time) if _is_finite_number(auth_time) else None
+
+
+def _auth_time_is_invalid(claims: dict) -> bool:
+    """Whether the token has an ``auth_time`` that is not a finite JSON
+    number. JSON null holds no time, so it is absent, not invalid."""
+    auth_time = claims.get("auth_time")
+    if auth_time is None or _is_finite_number(auth_time):
+        return False
+    logger.warning("step-up: auth_time was %r, not a JSON number", auth_time)
+    return True
 
 
 def _max_auth_age(config: dict) -> int:
@@ -658,15 +670,16 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     # Freshness is checked apart from strength. A level can be satisfied by an
     # authentication from hours ago, which defeats step-up for revealing a
     # credential. A deployment whose provider will not return auth_time can
-    # opt out. Freshness then depends only on the provider's policy.
+    # opt out. Freshness then depends only on the provider's policy. The
+    # opt-out accepts no auth_time, not one that is not a number.
+    if _auth_time_is_invalid(claims):
+        return False, "auth_time_invalid"
     if config.get("REQUIRE_AUTH_TIME") is False:
         return True, ""
 
     auth_time = _auth_time(claims)
     if auth_time is None:
-        logger.warning(
-            "step-up: auth_time was %r, not a timestamp", claims.get("auth_time")
-        )
+        logger.warning("step-up: the token has no auth_time")
         return False, "auth_time_absent"
     age = time.time() - auth_time
     max_age = _max_auth_age(config)
