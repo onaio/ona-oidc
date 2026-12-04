@@ -107,7 +107,11 @@ Do these tasks for each provider:
 6. Put `email_verified` in the ID token. If the provider cannot, read about
    `REQUIRE_VERIFIED_EMAIL` in the README.
 7. Set the auth server's `ISSUER` to the `issuer` value of the discovery
-   document. Step-up refuses a server with no `ISSUER`.
+   document. Step-up refuses a server with no `ISSUER`. `ISSUER` can also be
+   a list. With more than one issuer, each listed tenant can issue a token
+   for any address that its administrators set. In that case, set
+   `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to the user field
+   that holds it. Or list only tenants that you trust as much as your own.
 
 Do not let a user enrol a new factor during a step-up. An attacker with a
 stolen session and the password can enrol their own factor. The step-up then
@@ -416,6 +420,15 @@ step-up.
 Relying-party values: `CLAIM: "acrs"` and `SATISFIED_BY: ["c1"]`. One member
 of `acrs` that matches is enough. Step-up sends no `acr_values`, because
 `CLAIM` is not `acr`.
+
+Set `ISSUER` to the `issuer` value of the discovery document of your tenant,
+`https://login.microsoftonline.com/<tenant ID>/v2.0/.well-known/openid-configuration`.
+Do not use the `common` or `organizations` document. Its `issuer` holds a
+`{tenantid}` template. Single-tenant Entra ID, the setup in this section,
+needs one issuer. With more than one tenant in `ISSUER`, each listed tenant
+can issue a token for any address that its administrators set. In that
+case, bind `oid` or `sub`, or list only tenants that you trust as much as
+your own. Task 7 tells how.
 
 Entra ID also omits `email_verified`. Read about `REQUIRE_VERIFIED_EMAIL` in
 the README.
