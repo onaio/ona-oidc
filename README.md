@@ -411,6 +411,22 @@ reads, such as `NONCE_CACHE_TIMEOUT` and `REQUESTS_TIMEOUT`. The callback
 reads the settings again. If a time setting changes to a bad value after a
 flow starts, the callback uses the default of that setting.
 
+`oidc.W001` warns when `MAX_AGE` is not 0. `oidc.W002` warns when
+`CACHES["default"]` is a local-memory cache, which processes do not share,
+or a file-based cache, which hosts do not share. `oidc.W004` warns when
+`STEP_UP_POPUP_ORIGIN` is not set. `oidc.W005` warns when the subject field
+is not a field of the user model, also when the field comes from
+`MAP_CLAIM_TO_MODEL`. `oidc.W006` warns when the `REQUIRE_VERIFIED_EMAIL`
+opt-out leaves the address without the step-up check. `oidc.W007` warns
+about a username binding, as the `SUBJECT_CLAIM` row says.
+`oidc.W008` warns when error reports can show the callback query (see
+[Credentials in error reports](#credentials-in-error-reports)). `oidc.W009`
+warns when `REQUIRE_AUTH_TIME` is `False`. `oidc.W010` warns about a
+`STEP_UP` key that step-up does not read.
+
+To make the provider ask for the second factor, see
+[Identity provider setup for step-up](docs/step-up-provider-setup.md).
+
 The cache must also keep each entry until the entry expires. A cache that
 evicts entries can drop an open state or a grant under load. For example,
 the local-memory and database caches cull entries when they reach

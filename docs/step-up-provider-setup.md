@@ -1,0 +1,480 @@
+# Identity provider setup for step-up
+
+This guide is for administrators of an OpenID Connect provider. It tells how
+to make a step-up request ask for a second factor, such as a one-time code. It
+also tells which claims the ID token must carry.
+
+It covers Keycloak, WSO2 Identity Server, Azure AD B2C and Microsoft Entra ID.
+The relying-party values go in the `STEP_UP` block of the auth server in
+`OPENID_CONNECT_AUTH_SERVERS`. The README's
+[Step-up authentication](../README.md#step-up-authentication) section lists
+them.
+
+## The request
+
+A step-up is an authorization code request with S256 PKCE, `state` and
+`nonce`. It uses the auth server's `SCOPE` and the step-up `REDIRECT_URI`. It
+also sends these parameters:
+
+- `response_mode=query`, because the callback takes a GET request.
+- `max_age`, from `STEP_UP["MAX_AGE"]`. The default `0` asks the provider to
+  authenticate the user again.
+- `claims`, which asks for `auth_time` as an essential ID token claim. Some
+  providers omit `auth_time` when `max_age` is `0`. If the query of the
+  configured `AUTHORIZATION_ENDPOINT` has a `claims` parameter that holds a
+  JSON object, step-up keeps the claims in it and adds `auth_time` to its
+  `id_token` member.
+- `acr_values`, only when `CLAIM` is `acr`. It holds the `SATISFIED_BY`
+  values, separated by spaces.
+- `prompt`, only when `PROMPT` is set.
+
+The query of the configured `AUTHORIZATION_ENDPOINT` can keep other
+parameters, such as the B2C user flow `p`. It must not set `client_id`,
+`redirect_uri`, `scope`, `response_type`, `response_mode`, `state`, `nonce`,
+`code_challenge`, `code_challenge_method`, `prompt`, `max_age`, `acr_values`,
+`id_token_hint`, `request`, `request_uri`, `registration`, `client_metadata`
+or `client_metadata_uri`. The `oidc.E003` system check and
+`build_step_up_url` refuse such a query. Step-up merges a `claims` parameter,
+as this section tells.
+
+## The token
+
+The library reads only the ID token. It does not call the userinfo endpoint.
+The callback accepts the token only when all of these conditions are true:
+
+- The `CLAIM` claim holds one of the `SATISFIED_BY` values. For a list claim,
+  one member is enough. The comparison is case-sensitive.
+- The callback arrives within `STATE_TTL_SECONDS` of the start of the
+  step-up request. The default is 300 seconds. A later callback fails with
+  `state_unknown`. Set a longer time when a factor, such as a code sent by
+  email, can take longer.
+- `auth_time` is not older than `MAX_AUTH_AGE_SECONDS`. The default is 300
+  seconds.
+- `auth_time` is not more than 60 seconds after the time of this server. A
+  later `auth_time` fails with `auth_time_stale`. Keep the clocks of the
+  server and the provider correct.
+- `auth_time` is not before the start of the step-up request.
+  `AUTH_TIME_SKEW_SECONDS` allows for a slow provider clock. The default is 0.
+- The subject claim matches the signed-in user. By default, it is the claim
+  that `MAP_CLAIM_TO_MODEL` maps onto the `email` field, for example `upn`, or
+  else `email` and `emails`. `SUBJECT_CLAIM` sets a different claim.
+- For a subject that is a UUID, the claim holds the canonical text of the
+  UUID: lower case, with hyphens. Step-up refuses other forms, such as upper
+  case.
+- For an `email` or `emails` subject, the `email` claim is the matched
+  address, and `email_verified` is `true` or the string `"true"` in any case,
+  with or without surrounding whitespace.
+- For another claim mapped onto the `email` field, such as `upn`, the
+  server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL` apply, as they
+  do for login. `email_verified` covers only the `email` claim, so it does not
+  prove the address in the other claim.
+
+Most wrong configurations block the user. Two opt-outs remove a condition:
+
+- `REQUIRE_VERIFIED_EMAIL: False` removes the email condition. Step-up then
+  applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`,
+  which are off by default. With the defaults, no check covers the address.
+  A provider account that holds the user's address without proof then passes
+  step-up with its own factor. When the server checks, step-up refuses a
+  token with `email_verified` if the matched address is not the `email`
+  claim. `CHECK_EMAIL_VERIFIED` alone passes a token with no
+  `email_verified` claim. The `oidc.W006` system check warns unless the
+  server sets `REQUIRE_VERIFIED_EMAIL`.
+- `REQUIRE_AUTH_TIME: False` accepts a token with a missing or null
+  `auth_time`. For a numeric `auth_time`, it also removes the maximum-age
+  check and the check for a time in the future. Step-up still refuses an
+  `auth_time` that is not a finite number. It also refuses an `auth_time`
+  before the start of the request, minus `AUTH_TIME_SKEW_SECONDS`. For a
+  token with no `auth_time`, step-up cannot tell when the user signed in. The
+  browser can change `max_age` and `prompt` in the request. Thus freshness
+  depends only on the policy of the provider. That policy must force a new
+  sign-in with the factor at each step-up. If the provider uses the earlier
+  session and does not ask for a factor, the user passes with no new factor.
+  The `oidc.W009` system check warns about this opt-out.
+
+## Provider tasks
+
+Do these tasks for each provider:
+
+1. Let the client use the authorization code flow with S256 PKCE.
+2. Add the step-up `REDIRECT_URI` to the allowed redirect URIs of the client.
+3. Make each step-up request ask for the second factor. The sections below
+   tell how.
+4. Put the assurance claim, `auth_time` and the subject claim in the ID token.
+5. Set the auth server's `SCOPE` to get the subject claim, for example
+   `openid email`. The default scope is `openid` only. For B2C, keep
+   `openid`, as its section tells.
+6. Put `email_verified` in the ID token. If the provider cannot, read about
+   `REQUIRE_VERIFIED_EMAIL` in the README.
+7. Set the auth server's `ISSUER` to the `issuer` value of the discovery
+   document. Step-up refuses a server with no `ISSUER`. `ISSUER` can also be
+   a list. With more than one issuer, each listed tenant can issue a token
+   for any address that its administrators set. In that case, set
+   `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to the user field
+   that holds it. Or list only tenants that you trust as much as your own.
+
+Do not let a user enrol a new factor during a step-up. An attacker with a
+stolen session and the password can enrol their own factor. The step-up then
+passes. Each section below tells how to stop this.
+
+---
+
+## Keycloak
+
+Keycloak uses its Level of Authentication (LoA) feature for step-up. Each
+factor is in a conditional subflow with a level. The `acr_values` of the
+request selects the level.
+
+1. On the client or the realm, set the `acr.loa.map` attribute. For example,
+   set it to `{"silver": 1, "gold": 2}`.
+2. Copy the built-in `browser` flow. In the copy, do these steps:
+   - Put the **Username Password Form** in a conditional subflow. Guard the
+     subflow with **Condition - Level of Authentication** at level 1.
+   - Add a conditional subflow for level 2. Guard it with **Condition - Level
+     of Authentication** at level 2. Set its **Max Age** to `0`.
+   - In the level 2 subflow, add a conditional subflow, for example
+     `Level 2 OTP`. In it, add **Condition - User Configured** and
+     **OTP Form**. Set both to Required.
+   - In the level 2 subflow, after `Level 2 OTP`, add a conditional subflow,
+     for example `Deny without OTP`. In it, add **Condition - sub-flow
+     executed** and **Deny Access**. Set both to Required.
+   - Configure the condition. Set **Flow name** to `Level 2 OTP` and
+     **Check result** to `not-executed`.
+   - Disable the copied **Conditional OTP** subflow. Otherwise each user with
+     an OTP credential gets the OTP step at each login.
+3. Bind the copy as the browser flow of the realm, or of the client.
+
+Keep the password in level 1. If no level holds the password, level 1 does
+not exist. A request with no `acr_values` then goes to the highest level and
+asks for a code each time.
+
+A plain login then asks only for the password. A request with
+`acr_values=gold` goes to level 2 and runs the OTP form. The token carries
+`acr=gold`.
+
+Relying-party values: `CLAIM: "acr"` and `SATISFIED_BY: ["gold"]`.
+
+Keycloak 26 keeps `acr` as session state. Without `max_age=0`, a later request
+for `gold` gets `acr=gold` and no prompt. Keep `MAX_AGE` at `0`. The browser
+can remove `max_age` from the request. **Max Age** `0` on the level 2
+condition makes Keycloak ask for the code at each request for level 2.
+
+**Make `email_verified` true:** by default, step-up refuses a token whose
+`email_verified` is not true. Keycloak sends `false` for these users:
+
+- A user that an administrator created with **Email verified** off.
+- A brokered user, when the identity provider has **Trust Email** off.
+- A self-registered user, when the realm does not verify email.
+
+Make the claim true for each user who can do a step-up. Use one or more of
+these methods:
+
+- In **Users**, open the user. Turn on **Email verified**, then click
+  **Save**. Do this only when you know that the user owns the address.
+- Make the user verify the address. On the **Details** tab of the user, add
+  the **Verify Email** required action. Or, in **Realm settings** >
+  **Login**, turn on **Verify email**. Keycloak then asks each user with an
+  unverified address to verify it at the next sign-in. Both methods need
+  email configured for the realm.
+- On each identity provider that verifies addresses, turn on **Trust Email**.
+  Keycloak then marks the address of a brokered user as verified. It does
+  this at the first login, and at later logins when the sync mode is
+  `FORCE`.
+
+Then try a step-up as a user whose address is not verified. The step-up must
+fail with `email_unverified`.
+
+**Stop enrolment during step-up:** a required OTP form gives a user with no
+OTP credential the OTP setup. That user then enrols a new factor and passes
+step-up. In the flow above, **Condition - User Configured** runs the OTP form
+only for a user with an OTP credential. For another user, `Level 2 OTP` does
+not run, and **Deny Access** stops the step-up. Make users configure OTP
+outside this flow, for example in the account console. Then try a step-up as
+a user with no OTP credential. Keycloak must deny access.
+
+---
+
+## WSO2 Identity Server
+
+WSO2 puts the names of the authenticators that ran in the `amr` claim. On
+WSO2 Identity Server 7.3.0, a sign-in with TOTP gives
+`["BasicAuthenticator", "totp"]`. Other versions and authenticators can give
+other names. Complete a sign-in with the second factor and read the names
+from the decoded ID token. WSO2
+sets `acr` only when an adaptive script sets it. Use option A or option B.
+
+**Option A: ask for the factor at each login.** Make the login flow of the
+application two steps:
+
+1. Username and password.
+2. One or more second-factor authenticators, for example TOTP, Email OTP or
+   SMS OTP.
+
+Do not add a conditional script that skips step 2. Relying-party values:
+`CLAIM: "amr"`, and in `SATISFIED_BY` the name of each second-factor
+authenticator, as the decoded token gives it. Never list the password
+authenticator.
+
+**Option B: ask for the factor only on a step-up.** Keep the two steps. Add an
+adaptive authentication script that runs step 2 only for the higher ACR:
+
+```js
+var supportedAcrValues = ['silver', 'gold'];
+
+var onLoginRequest = function (context) {
+    var selectedAcr = selectAcrFrom(context, supportedAcrValues) || 'silver';
+    context.selectedAcr = selectedAcr;
+    executeStep(1);
+    if (selectedAcr === 'gold') {
+        executeStep(2);
+    }
+};
+```
+
+The script must run step 2 each time it selects `gold`. It must not select
+`gold` in other cases. A normal sign-in gets `silver` and a password prompt
+only. Relying-party values: `CLAIM: "acr"` and `SATISFIED_BY: ["gold"]`.
+
+WSO2 omits `auth_time` for `max_age=0` unless the request asks for it as an
+essential claim. The library always asks for it. Make sure that an issued
+token has `auth_time`.
+
+**Release `email_verified`:** by default, step-up refuses a token with no
+true `email_verified`. WSO2 maps this claim to the local attribute
+`http://wso2.org/claims/identity/emailVerified`. Release it to the
+application:
+
+1. In the Console, go to **Applications**. Select the application, then open
+   its **User Attributes** tab.
+2. Under the `email` scope, select **Email** and **Email Verified**. Click
+   **Update**.
+3. Set the auth server's `SCOPE` to `openid email`. WSO2 releases only the
+   attributes of the requested scopes.
+
+Each user also needs the value `true` in this attribute. Email verification
+sets it. An example is the account confirmation of self-registration. An
+administrator can also set it, for example through the SCIM 2.0 API. If
+your users do not have the value, read about `REQUIRE_VERIFIED_EMAIL` in the
+README. Decode an ID token, and make sure that it has `email_verified`.
+
+**Stop enrolment during step-up:** by default, WSO2 lets a user with no TOTP
+authenticator scan a new QR code during login. The token then names the TOTP
+authenticator.
+Turn off progressive enrolment:
+
+- On Identity Server 7.3, in the Console, go to **Connections** > **TOTP** >
+  **Settings**. Turn off **Enable TOTP progressive enrollment**, then click
+  **Update**. This setting applies to all applications of the organisation.
+- On Identity Server 7.2, the Console has no such setting. Use the
+  conditional authentication script of each application. Give the parameter
+  to the step that holds TOTP. With option B, change `executeStep(2)` to the
+  call below. With option A, add a script that calls `executeStep(1)` and
+  then this call:
+
+  ```js
+  executeStep(2, {
+      authenticatorParams: {
+          common: {'enrolUserInAuthenticationFlow': 'false'}
+      }
+  }, {});
+  ```
+
+- On 5.x, 6.x, 7.0 and 7.1, set `enrolUserInAuthenticationFlow = false`
+  under `[authentication.authenticator.totp.parameters]` in
+  `deployment.toml`. The default is `true`.
+- Make sure no adaptive script gives `enrolUserInAuthenticationFlow: true` to
+  the authenticator. A script value overrides the settings above.
+
+Do the same for each other step 2 authenticator that lets a user enrol during
+login.
+
+---
+
+## Azure AD B2C
+
+The library has no tests with Azure AD B2C. Step-up always sends the
+`claims` and `max_age` parameters, and B2C does not document them. Before
+you use step-up with B2C, complete a step-up. Make sure that B2C accepts the
+request, and that the ID token has the flow name and `auth_time`.
+
+B2C puts the user-flow name in the token, in `tfp` or in `acr`. The name does
+not show that MFA ran. A flow with conditional MFA gives the same name with or
+without the second factor. Use a flow that gives its name only after MFA.
+
+1. Make a sign-in user flow only for step-up. Set its multifactor
+   authentication to **Always on**.
+2. Give the flow the same identity providers and application claims as the
+   normal sign-in flow. In **Application claims**, select **Email
+   Addresses**.
+3. Use the same issuer format as the normal sign-in flow. Find which claim
+   holds the flow name: `tfp` or `acr`.
+4. B2C names the user flow in its endpoint URLs. Add an auth server for the
+   step-up flow, with its own endpoints and `STEP_UP` block.
+
+Relying-party values: `CLAIM: "tfp"` or `CLAIM: "acr"`. Set `SATISFIED_BY` to
+the flow name. Copy the name from a decoded token, because the case must be
+the same.
+
+B2C has no documented `max_age`. Set `PROMPT: "login"` to make the user sign in
+again. The browser can remove `prompt=login` from the request. Also, a recent
+`auth_time` from B2C does not prove a new sign-in. B2C sets `auth_time` to its
+latest authentication attempt, also for a single sign-on (SSO) session. Thus
+a token with the flow name and a recent `auth_time` can come from SSO with no
+MFA. Turn off SSO for the step-up flow, also when the token has `auth_time`:
+
+- For a user flow, go to **Azure AD B2C** > **User flows**. Open the step-up
+  flow, then select **Properties**. Set **Single sign-on configuration** to
+  **Suppressed**, then select **Save**. B2C then runs the full user flow each
+  time.
+- For a custom policy, set `<SingleSignOn Scope="Suppressed" />` in the
+  `UserJourneyBehaviors` element of the relying party. Or make the MFA
+  technical profile use the `SM-Noop` session technical profile, which has
+  the `NoopSSOSessionProvider` handler. B2C then runs the MFA step even when
+  an SSO session exists.
+
+Then complete a step-up. Complete a second step-up in the same browser. B2C
+must ask for MFA both times. If it does not, do not use the flow for step-up.
+
+Make sure the flow puts `auth_time` in the token. If it does not, set
+`REQUIRE_AUTH_TIME: False`. Step-up then does not check the age of the sign-in.
+Only the SSO setting above then makes the sign-in fresh. Do the second
+step-up test before you set this opt-out.
+
+B2C sends the address only in the `emails` list, from the **Email
+Addresses** application claim of the user flow. The user flow, not the
+scope, selects this claim. Thus keep the auth server's `SCOPE` at `openid`.
+The default email check
+refuses this token with `email_unverified`. Set
+`REQUIRE_VERIFIED_EMAIL: False` only when each B2C flow proves that the user
+owns the address. B2C sends no `email_verified` claim, so the server's
+`CHECK_EMAIL_VERIFIED` does not check the address, and `REQUIRE_VERIFIED_EMAIL`
+on the server refuses every B2C token. Thus with this opt-out, step-up does not
+check the address. If a flow lets a person add an address without proof, that
+person can pass step-up as the user who owns the address.
+
+**Stop enrolment during step-up:** with phone or authenticator-app MFA, B2C
+lets a user with no method register one during the flow. A user flow cannot
+stop this. Use one of these methods:
+
+- Make sure that each active user has a registered method.
+- Use email as the method. Make sure that the code goes to an address that
+  the account had and that B2C verified before the step-up. A social or phone
+  account possibly has no such address. B2C can then possibly ask the user to
+  give and verify an address during the flow. That is also enrolment during
+  step-up. Check this for each identity provider of the flow.
+- Use a custom policy that refuses users with no registered method.
+
+---
+
+## Microsoft Entra ID
+
+The library has no tests with Entra ID. Before you use step-up with Entra ID,
+complete two step-ups and decode each ID token. Make sure that each token has
+a new `auth_time`, and that its `acrs` claim holds the configured context, for
+example `c1`.
+
+Entra ID does not use `acr_values` for step-up. It uses Conditional Access
+authentication contexts:
+
+1. Define an authentication context, for example `c1`.
+2. Attach a Conditional Access policy that requires MFA to that context. In
+   the policy, go to **Access controls** > **Session** > **Sign-in
+   frequency**, and select **Every time**. Before you use sign-in frequency,
+   turn off "Remember MFA on trusted devices" in the tenant.
+3. The client asks for `c1` in the `acrs` claim, through the `claims` request
+   parameter.
+4. Microsoft documents `acrs` mainly as a claim of the access token. Step-up
+   reads only the ID token. Decode an ID token, and make sure that it has
+   `acrs` as an array.
+
+To ask for `c1`, add an auth server only for step-up. Put a `claims`
+parameter in the query of its `AUTHORIZATION_ENDPOINT`, URL-encoded, with this
+value:
+
+```json
+{"id_token":{"acrs":{"essential":true,"value":"c1"}}}
+```
+
+Do not add the query to the endpoint of the login auth server, because login
+does not merge a query in the endpoint.
+
+Step-up adds `auth_time` to this `claims` request. Entra ID possibly does not
+use the request for `auth_time`. Thus, in the app registration, add
+`auth_time` as an optional claim of the ID token, and decode a token to make
+sure that it has `auth_time`. Without it, each step-up fails with
+`auth_time_absent`.
+
+Set `PROMPT: "login"`. Without a new sign-in, the token has the `auth_time`
+of the earlier sign-in, and step-up fails with `auth_time_stale`. Do not set
+`REQUIRE_AUTH_TIME: False`. With it, the MFA of the earlier session can
+satisfy `c1` with no new prompt.
+
+**Every time** has a prompt tolerance of five minutes. If the user completed
+MFA in the last five minutes, Entra ID does not ask for MFA again. The new
+token can still have a new `auth_time` and `acrs` with `c1`. Thus step-up
+cannot see that the user did not give the factor again. Complete a step-up,
+then complete a second step-up within five minutes. If Entra ID does not ask
+for MFA the second time, this setup does not give a new factor at each
+step-up.
+
+Relying-party values: `CLAIM: "acrs"` and `SATISFIED_BY: ["c1"]`. One member
+of `acrs` that matches is enough. Step-up sends no `acr_values`, because
+`CLAIM` is not `acr`.
+
+Set `ISSUER` to the `issuer` value of the discovery document of your tenant,
+`https://login.microsoftonline.com/<tenant ID>/v2.0/.well-known/openid-configuration`.
+The value is `https://login.microsoftonline.com/<tenant ID>/v2.0`. Do not use
+the URL of the document itself. Do not use the `common` or `organizations`
+document. Its `issuer` holds a
+`{tenantid}` template. Single-tenant Entra ID, the setup in this section,
+needs one issuer. With more than one tenant in `ISSUER`, each listed tenant
+can issue a token for any address that its administrators set. In that
+case, bind `oid` or `sub`, or list only tenants that you trust as much as
+your own. Task 7 tells how.
+
+Choose the claim that identifies the user. By default, step-up reads
+`email`. Entra ID can leave `email` out of the ID token. Without it, each
+step-up fails with `subject_unverifiable`. Use one of these:
+
+- Put `email` in `SCOPE`, or add `email` as an optional claim of the ID
+  token. The user must have an email address in Entra ID. Decode a token
+  to make sure that it has `email`. Entra ID omits `email_verified`, so set
+  `REQUIRE_VERIFIED_EMAIL: False` in the `STEP_UP` block, and read about it
+  in the README first. The `oidc.W006` system check then warns that
+  step-up does not check the address.
+- Bind `oid` or `sub` with `SUBJECT_CLAIM`, and set `SUBJECT_FIELD` to the
+  user field that stores that value.
+
+Do not bind `preferred_username`. A user or an administrator can change it,
+and the `oidc.W007` system check warns about it.
+
+References:
+
+- [Developer guide to Conditional Access authentication context](https://learn.microsoft.com/en-us/entra/identity-platform/developer-guide-conditional-access-authentication-context)
+- [Optional claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference)
+- [Sign-in frequency and prompt tolerance](https://learn.microsoft.com/en-us/entra/identity/conditional-access/howto-conditional-access-session-lifetime#prompt-tolerance)
+
+---
+
+## Check the setup
+
+Get the discovery document of the provider. Make sure that `issuer`, the
+endpoints and `jwks_uri` are the values in your settings, and that
+`claims_supported` lists the assurance claim:
+
+```sh
+# Replace this URL with the discovery URL of your provider.
+curl -s 'https://provider.example/.well-known/openid-configuration' \
+  | jq '{issuer, authorization_endpoint, token_endpoint, jwks_uri, claims_supported}'
+```
+
+A claim in `claims_supported` does not prove that the token carries it.
+Complete one step-up and decode the ID token. Make sure that the token has
+these items:
+
+- The expected `CLAIM` value.
+- A recent `auth_time`.
+- The subject claim, and `email_verified` for an email subject.
+
+Then try a step-up as a test user with no second factor. The step-up must
+fail.
