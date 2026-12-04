@@ -783,7 +783,8 @@ class TestReadmeCallback(TestCase):
             session = {}
             state = self._start(session)
             with self.subTest(case):
-                response, exchange = self._callback(state, other_session or session, pk)
+                callback_session = session if other_session is None else other_session
+                response, exchange = self._callback(state, callback_session, pk)
 
                 self.assertIn('"error": "state_unbound"', response.content.decode())
                 exchange.assert_not_called()
