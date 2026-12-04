@@ -397,6 +397,12 @@ class TestStepUpConfigurationCheck(TestCase):
                 AUTH_TIME_SKEW_SECONDS=-1
             ),
             "a bool AUTH_TIME_SKEW_SECONDS": _with_step_up(AUTH_TIME_SKEW_SECONDS=True),
+            "a zero STATE_TTL_SECONDS": _with_step_up(STATE_TTL_SECONDS=0),
+            "a STATE_TTL_SECONDS over a day": _with_step_up(STATE_TTL_SECONDS=86401),
+            "a STATE_TTL_SECONDS that is not a number": _with_step_up(
+                STATE_TTL_SECONDS="5 min"
+            ),
+            "a bool STATE_TTL_SECONDS": _with_step_up(STATE_TTL_SECONDS=True),
         }
         for case, servers in broken.items():
             with (
@@ -473,6 +479,7 @@ class TestStepUpConfigurationCheck(TestCase):
                 SATISFIED_BY=frozenset({"gold"}),
                 MAX_AUTH_AGE_SECONDS="600",
                 MAX_AGE="",
+                STATE_TTL_SECONDS="900",
                 AUTH_TIME_SKEW_SECONDS="5",
                 PROMPT="",
             ),

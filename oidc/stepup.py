@@ -57,7 +57,8 @@ from oidc.utils import (
 
 logger = logging.getLogger(__name__)
 
-#: How long a step-up may stay in flight. Short, because an outstanding state
+#: How long a step-up may stay in flight unless
+#: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state
 #: is a live authorisation waiting to be redeemed.
 STEP_UP_STATE_TTL = 5 * 60
 
@@ -168,14 +169,16 @@ def build_step_up_url(
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` dict, has no absolute http or https authorization or
         token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM``,
-        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD`` or ``PROMPT`` that the
-        ``oidc.E003`` check refuses, or no valid ``SATISFIED_BY``.
+        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
+        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or no
+        valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
     """
     config, client, satisfied_by = _checked_settings(auth_server)
     redirect_uri = step_up_redirect_uri(auth_server)
+    ttl = _state_ttl(config)
 
     verifier = client.generate_pkce_code_verifier()
     challenge = client.generate_pkce_code_challenge(verifier)
@@ -193,12 +196,12 @@ def build_step_up_url(
             "context": context or {},
             _STATE_SERVER: auth_server,
             "started_at": started_at,
-            "expires_at": started_at + STEP_UP_STATE_TTL,
+            "expires_at": started_at + ttl,
             "nonce": nonce,
             # The token request must send the URI that this request sent.
             "redirect_uri": redirect_uri,
         },
-        STEP_UP_STATE_TTL,
+        ttl,
         "step-up state",
     )
 
@@ -231,6 +234,7 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),
         prompt_problem(config),
+        state_ttl_problem(config),
     )
     problem = next((problem for problem in problems if problem), None)
     if problem:
@@ -325,6 +329,25 @@ def seconds_setting(
     if value is None or value == "":
         return default
     return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
+
+
+def state_ttl_problem(config: dict) -> Optional[str]:
+    """The ``oidc.E003`` problem with ``STATE_TTL_SECONDS``, or None.
+
+    :func:`build_step_up_url` refuses a bad value. It does not use the
+    default.
+    """
+    if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
+        limit = TIME_SETTING_LIMIT_SECONDS
+        return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
+    return None
+
+
+def _state_ttl(config: dict) -> int:
+    return (
+        seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL)
+        or STEP_UP_STATE_TTL
+    )
 
 
 def _max_age(config: dict) -> int:

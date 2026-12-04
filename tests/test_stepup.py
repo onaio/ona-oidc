@@ -215,6 +215,42 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_the_state_lasts_for_the_configured_ttl(self):
+        """A user whose factor takes longer than five minutes, such as an
+        email code, needs a longer TTL. The default stays five minutes."""
+        for ttl, expected in ((None, 300), (900, 900), ("900", 900)):
+            step_up = {**KEYCLOAK["STEP_UP"], "STATE_TTL_SECONDS": ttl}
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                build_step_up_url("kc")
+
+                _key, stored, timeout, _what = store.call_args.args
+                self.assertEqual(timeout, expected)
+                self.assertEqual(stored["expires_at"] - stored["started_at"], expected)
+
+    def test_a_state_ttl_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. A state that never expires is a
+        live authorisation that waits for ever."""
+        for ttl in (0, -1, True, "5 min", 1.5, 86401):
+            step_up = {**KEYCLOAK["STEP_UP"], "STATE_TTL_SECONDS": ttl}
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "STATE_TTL_SECONDS"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""

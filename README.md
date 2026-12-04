@@ -276,6 +276,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. |
+| `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | How far `auth_time` may fall before the start of the flow, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token without a numeric `auth_time` and does not apply `MAX_AUTH_AGE_SECONDS`. A numeric `auth_time` must still not be before the flow started. |
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Given only one, step-up finds the other through `MAP_CLAIM_TO_MODEL`, and else uses the same name. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns about such a binding. See [Verified email addresses](#verified-email-addresses). |
@@ -284,9 +285,9 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
 from 1 to 86400 seconds. The default is 300. A time setting may be an int
 or text of digits, such as `"300"`. `None` or `""` means the default. At
-run time, a bad time setting falls
-back to its default, and the `oidc.E003` system check refuses a bad value
-in any of these settings. The cache must be shared by
+run time, a bad time setting falls back to its default, but
+`build_step_up_url` refuses a bad `STATE_TTL_SECONDS` with `ValueError`.
+The `oidc.E003` system check refuses a bad value in any of these settings. The cache must be shared by
 every process, and it must confirm each write and delete.
 
 ### Wiring a step-up callback
@@ -366,6 +367,40 @@ A new flow replaces the binding, so only the latest flow in a session can
 complete. `start_step_up` stores the binding only after
 `build_step_up_url` returns. A start that fails thus leaves the open flow
 able to complete.
+
+#### Callback refusal reasons
+
+These reasons tell the user to start a new flow:
+
+- `state_unknown`: the state expired (see `STATE_TTL_SECONDS`), was
+  already used, or did not come from this server.
+- `state_unbound`: another session started the flow, or a newer flow in
+  this session replaced it.
+- `code_absent`: the user cancelled at the provider, or the provider
+  refused.
+- `storage_failed`: the cache could not be reached, or did not store the
+  result.
+- `exchange_failed`, `nonce_mismatch`: the provider refused the code, or
+  its token is not for this flow.
+- `auth_time_stale`: the authentication is from before the flow, or is
+  older than `MAX_AUTH_AGE_SECONDS`.
+- `subject_mismatch`, `email_unverified`, `claim_unmatched`: the user
+  signed in as another account, with an address that is not verified, or
+  with a weaker factor.
+
+These reasons show a configuration problem. A new flow fails in the same
+way until you change the settings or the provider:
+
+- `step_up_unavailable`: no auth server has a `STEP_UP` block.
+- `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
+- `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
+  `auth_time` in the ID token.
+- `subject_unverifiable`: the token has no subject claim, or the user
+  record has no value to compare.
+
+If `exchange_failed` or `auth_time_stale` occurs again on each new flow,
+examine the provider client and its `max_age` support.
+`verify_step_up_context` can also return reasons of its own.
 
 ### Step-up popup
 
