@@ -378,6 +378,11 @@ complete. `start_step_up` stores the binding only after
 `build_step_up_url` returns. A start that fails thus leaves the open flow
 able to complete.
 
+Call `start_step_up` only from a POST view with CSRF protection. Do not
+call it from a GET view. Another site can send a GET request in the
+user's browser. That request replaces the binding, and the open flow
+then fails with `state_unbound`.
+
 The provider sends the user back to the callback with a cross-site,
 top-level GET. The callback reads the binding from the session, so the
 browser must send the session cookie with that request.
@@ -449,6 +454,74 @@ provider. The callback page cannot restore the connection, so the popup
 closes and the result does not arrive. Serve the opening page with a
 policy that keeps the connection, for example `same-origin-allow-popups`
 when the provider uses `unsafe-none`.
+
+The callback page runs one inline script. The script gets its
+Content-Security-Policy nonce from `request.csp_nonce`, the attribute
+that django-csp sets. With django-csp, put the nonce in the `script-src`
+directive. If the request has no `csp_nonce`, the script has no nonce,
+and a policy such as `script-src 'self'` blocks it. The popup then shows
+"You can close this window", and the opening page gets no message. In
+that case, set `request.csp_nonce` in a middleware to the nonce that your
+Content-Security-Policy header uses. Or serve the callback path with a
+policy that lets the script run. A hash does not work, because the script
+contains the result.
+
+This example is for the page that opens the popup. Call `stepUp` in the
+click handler. It opens the window before it waits for anything, because
+a browser can block a popup that opens after an `await`. `startFlow`
+sends a POST request with the CSRF token to your start view, and gives
+the provider URL. Do not give `noopener` or `noreferrer` to
+`window.open`. With them, the popup has no opener.
+
+```js
+const CALLBACK_ORIGIN = "https://api.example"; // origin of the step-up REDIRECT_URI
+
+function stepUp(startFlow) {
+  const popup = window.open("", "step-up", "popup,width=480,height=640");
+  if (!popup) return Promise.reject(new Error("popup_blocked"));
+  return new Promise((resolve, reject) => {
+    let done = false;
+    function finish(settle, value) {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      window.removeEventListener("message", onMessage);
+      settle(value);
+    }
+    function onMessage(event) {
+      if (event.origin !== CALLBACK_ORIGIN || event.source !== popup) return;
+      const data = event.data;
+      if (!data || data.type !== "oidc-step-up") return;
+      if (typeof data.error === "string") finish(reject, new Error(data.error));
+      else if (data.verified === true) finish(resolve, data.grant ?? null);
+    }
+    const poll = setInterval(() => {
+      if (!popup.closed) return;
+      clearInterval(poll);
+      setTimeout(() => finish(reject, new Error("popup_closed")), 1000);
+    }, 500);
+    window.addEventListener("message", onMessage);
+    startFlow().then(
+      (url) => { popup.location.href = url; },
+      (error) => { popup.close(); finish(reject, error); },
+    );
+  });
+}
+```
+
+A resolved promise means that the step-up is verified. Its value is the
+grant, or `null` when `on_step_up_verified` did not return a string. A
+rejection gives the refusal reason, `popup_blocked`, `popup_closed` or
+the error from `startFlow`.
+
+The popup does not always post a message. A server error, an error in a
+hook, a Content-Security-Policy that blocks the script, or a lost opener
+can stop it. The user can also close the window. Thus the example
+examines `popup.closed`, and fails when the window closes with no
+message. It waits one second after the close, because a message that the
+popup sent just before it closed can arrive later. A popup that stays
+open, for example on a server error, keeps the promise pending until the
+user closes it.
 
 ### The username form
 

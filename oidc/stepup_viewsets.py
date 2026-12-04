@@ -11,6 +11,7 @@ from typing import Any, Optional, Tuple
 
 from django.conf import settings
 from django.http import HttpResponse
+from django.utils.cache import add_never_cache_headers
 from django.views.decorators.debug import sensitive_variables
 
 from oidc.stepup import (
@@ -28,6 +29,8 @@ from oidc.stepup import (
 from oidc.utils import CacheWriteFailed
 
 logger = logging.getLogger(__name__)
+
+_STATE_UNREADABLE = object()
 
 
 class StepUpCallbackMixin:
@@ -83,11 +86,23 @@ class StepUpCallbackMixin:
 
         ``config`` is the completing server's ``STEP_UP`` block. Defaults to
         the user attribute :func:`oidc.stepup.subject_binding` names for it.
+
+        Read the value from the server side, for example the user record.
+        Never derive it from ``claims``. A value such as ``claims["email"]``
+        always matches the token, and the subject check then accepts any
+        account.
         """
         _claim, field = subject_binding(config)
         return getattr(request.user, field, None)
 
     def step_up_auth_server(self) -> str:
+        """The auth server to complete against when the caller and the state
+        do not name one.
+
+        The default is the first server with a ``STEP_UP`` block, or ``""``
+        when there is none. Override it to use a different server for this
+        view.
+        """
         return find_step_up_auth_server() or ""
 
     def _popup_origin(self) -> Tuple[Any, str]:
@@ -103,11 +118,11 @@ class StepUpCallbackMixin:
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
         returns."""
-        auth_server = (
-            auth_server
-            or step_up_state_auth_server(state)
-            or self.step_up_auth_server()
-        )
+        if not auth_server:
+            stashed = step_up_state_auth_server(state, unreadable=_STATE_UNREADABLE)
+            if stashed is _STATE_UNREADABLE:
+                return None, "storage_failed"
+            auth_server = stashed or self.step_up_auth_server()
         if not auth_server:
             logger.warning("step-up: no auth server carries a STEP_UP block")
             return None, "step_up_unavailable"
@@ -181,6 +196,10 @@ class StepUpCallbackMixin:
         ``unsafe-none``. With Django's default ``same-origin`` on that page,
         the popup can lose its opener when it goes to the provider, and the
         result does not arrive.
+
+        Sent with :func:`django.utils.cache.add_never_cache_headers`. Django's
+        cache middleware stores a page marked only ``no-store``, and a replay
+        of the callback URL would then get the result again.
         """
         origin, source = self._popup_origin()
         request = request or getattr(self, "request", None)
@@ -194,7 +213,7 @@ class StepUpCallbackMixin:
             return self._popup_origin_unusable(source)
         response = HttpResponse(html, content_type="text/html")
         response["Cross-Origin-Opener-Policy"] = "unsafe-none"
-        response["Cache-Control"] = "no-store"
+        add_never_cache_headers(response)
         return response
 
     @staticmethod
@@ -210,5 +229,5 @@ class StepUpCallbackMixin:
             content_type="text/html",
             status=500,
         )
-        response["Cache-Control"] = "no-store"
+        add_never_cache_headers(response)
         return response

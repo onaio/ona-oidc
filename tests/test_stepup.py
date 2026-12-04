@@ -848,7 +848,8 @@ class TestRedeemStepUp(TestCase):
     def test_a_state_of_the_wrong_shape_is_refused_before_it_is_spent(self):
         """A state without a numeric start time would skip the start-of-flow
         auth_time check, or raise after the state is spent. Every field the
-        flow reads is checked first, so each gives the same reason."""
+        flow reads is checked before the delete, so each gives the same reason
+        and leaves the state in the cache."""
         missing = object()
         cases = {
             "no started_at": ("started_at", missing),
@@ -880,6 +881,7 @@ class TestRedeemStepUp(TestCase):
 
                 self.assertEqual((claims, reason), (None, "state_unknown"))
                 exchange.assert_not_called()
+                self.assertEqual(cache.get(key), entry)
 
         _, state = build_step_up_url("kc")
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
@@ -1718,10 +1720,29 @@ class TestPopupRendering(TestCase):
                 self.assertNotIn('"grant"', html)
 
     def test_it_reports_a_failure_without_a_grant(self):
-        """A refusal sends its reason to the opener."""
-        html = render_step_up_popup("https://app.example", reason="claim_absent")
+        """A refusal sends its reason to the opener, and never a grant or a
+        success, even when a grant is passed."""
+        html = render_step_up_popup(
+            "https://app.example", grant="g-1", reason="claim_absent"
+        )
 
-        self.assertIn("claim_absent", html)
+        self.assertIn('"error": "claim_absent"', html)
+        self.assertNotIn('"verified"', html)
+        self.assertNotIn('"grant"', html)
+        self.assertNotIn("g-1", html)
+
+    def test_an_empty_or_non_text_reason_is_a_refusal(self):
+        """As in redeem_step_up, a refusal without a usable reason is
+        ``state_unbound``. It is never sent as a success."""
+        for reason in ("", False, 0, 7):
+            with self.subTest(reason=reason):
+                html = render_step_up_popup(
+                    "https://app.example", grant="g-1", reason=reason
+                )
+
+                self.assertIn('"error": "state_unbound"', html)
+                self.assertNotIn('"verified"', html)
+                self.assertNotIn('"grant"', html)
 
     def test_a_verified_step_up_with_no_grant_is_not_a_failure(self):
         """The mixin allows applications that set a flag or write an audit
@@ -1737,6 +1758,22 @@ class TestPopupRendering(TestCase):
         html = render_step_up_popup("https://app.example", grant="g", nonce="n-1")
 
         self.assertIn('<script nonce="n-1">', html)
+
+    def test_the_nonce_cannot_break_out_of_its_attribute(self):
+        """The nonce is HTML-escaped, so a quote cannot end the attribute."""
+        html = render_step_up_popup(
+            "https://app.example", grant="g", nonce='n"><script>x'
+        )
+
+        self.assertIn('<script nonce="n&quot;&gt;&lt;script&gt;x">', html)
+        self.assertEqual(html.count("<script"), 1)
+
+    def test_an_empty_grant_is_not_sent(self):
+        """An empty string is no grant. The step-up is verified alone."""
+        html = render_step_up_popup("https://app.example", grant="")
+
+        self.assertIn('"verified": true', html)
+        self.assertNotIn('"grant"', html)
 
     def test_a_wildcard_origin_renders_nothing(self):
         """A ``*`` target would send the grant to any page."""

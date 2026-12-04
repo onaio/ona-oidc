@@ -115,9 +115,19 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
     return uri if isinstance(uri, str) and uri.strip() else None
 
 
-def step_up_state_auth_server(state: str) -> Optional[str]:
-    """The auth server an outstanding step-up was started against."""
-    stashed = _read_state(_step_up_state_key(state)) if is_token(state) else None
+def step_up_state_auth_server(state: str, unreadable: Any = None) -> Any:
+    """The auth server an outstanding step-up was started against.
+
+    None when no outstanding state matches. ``unreadable`` when the cache
+    cannot be reached, which is None by default. Pass another value to tell
+    the two apart. A fallback to a default server after a failed read can
+    refuse a valid flow.
+    """
+    if not is_token(state):
+        return None
+    stashed = _read_state(_step_up_state_key(state))
+    if stashed is _UNREADABLE:
+        return unreadable
     return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
 
 
@@ -942,14 +952,18 @@ def render_step_up_popup(
     rather than ship a page whose ``postMessage`` throws inside a popup where
     nobody sees it, or posts to anyone. Only the origin of the URL is used.
 
+    Any ``reason`` other than None is a refusal. An empty or non-text
+    ``reason`` is sent as ``state_unbound``, as in :func:`redeem_step_up`.
+
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
     ``'unsafe-inline'`` blocks the script otherwise.
     """
     origin = origin_of(target_origin)
     if not origin:
         return ""
-    if reason:
-        message = {"type": "oidc-step-up", "error": str(reason)}
+    if reason is not None:
+        refusal = reason if isinstance(reason, str) and reason else "state_unbound"
+        message = {"type": "oidc-step-up", "error": refusal}
     else:
         message = {"type": "oidc-step-up", "verified": True}
         if isinstance(grant, str) and grant:
