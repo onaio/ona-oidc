@@ -120,22 +120,29 @@ def step_up_state_auth_server(state: str) -> Optional[str]:
     return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
 
 
+#: What :func:`_read_state` gives when the cache cannot be reached.
+_UNREADABLE = object()
+
+
 def _read_state(key: str) -> Any:
-    """The stored state, or None when the cache cannot be reached. The log
-    gives only the error type, because the message can contain the key."""
+    """The stored state, or ``_UNREADABLE`` when the cache cannot be reached.
+    The log gives only the error type, because the message can contain the
+    key."""
     try:
         return cache.get(key)
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("step-up: could not read the state (%s)", type(error).__name__)
-        return None
+        return _UNREADABLE
 
 
-def _delete_state(key: str) -> bool:
+def _delete_state(key: str) -> Optional[bool]:
+    """Whether the delete removed the state, or None when the cache cannot
+    be reached."""
     try:
         return bool(cache.delete(key))
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("step-up: could not delete the state (%s)", type(error).__name__)
-        return False
+        return None
 
 
 def find_step_up_auth_server() -> Optional[str]:
@@ -353,8 +360,8 @@ def redeem_step_up(
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``code_absent``, ``exchange_failed``, ``nonce_mismatch``,
-    ``auth_time_stale`` or the
+    ``storage_failed`` when the cache cannot be reached, ``code_absent``,
+    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_stale`` or the
     reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
 
@@ -374,6 +381,8 @@ def redeem_step_up(
         return None, {}, "state_unknown"
     key = _step_up_state_key(state)
     stashed = _read_state(key)
+    if stashed is _UNREADABLE:
+        return None, {}, "storage_failed"
     if not isinstance(stashed, dict):
         logger.warning("step-up: unknown or expired state")
         return None, {}, "state_unknown"
@@ -392,7 +401,10 @@ def redeem_step_up(
         return None, {}, reason
     # Delete-as-check, as in spend_grant: of two callbacks racing on one
     # state, only one goes on to exchange.
-    if not _delete_state(key):
+    deleted = _delete_state(key)
+    if deleted is None:
+        return None, context, "storage_failed"
+    if not deleted:
         logger.warning("step-up: state already consumed")
         return None, context, "state_unknown"
     if has_passed(stashed.get("expires_at")):

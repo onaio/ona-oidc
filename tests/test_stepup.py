@@ -742,13 +742,15 @@ class TestRedeemStepUp(TestCase):
         with patch("oidc.stepup.cache.get", side_effect=ConnectionError):
             self.assertIsNone(step_up_state_auth_server(state))
 
-    def test_an_unreachable_cache_is_an_unknown_state(self):
-        """A refusal the callback reports, not a 500."""
+    def test_an_unreachable_cache_is_a_storage_failure(self):
+        """A refusal the callback reports, not a 500. It is not reported as an
+        unknown or spent state, because the state can still be valid."""
         _, state = build_step_up_url("kc")
-        for method in ("get", "delete"):
+        for method, verb in (("get", "read"), ("delete", "delete")):
             with (
                 self.subTest(method=method),
                 patch(f"oidc.stepup.cache.{method}", side_effect=ConnectionError),
+                self.assertLogs("oidc.stepup") as logs,
             ):
                 # No nonce echo: the helper reads it through the cache.
                 claims, _, reason = _redeem_with(
@@ -756,7 +758,11 @@ class TestRedeemStepUp(TestCase):
                 )
 
                 self.assertIsNone(claims)
-                self.assertEqual(reason, "state_unknown")
+                self.assertEqual(reason, "storage_failed")
+                logged = "\n".join(logs.output)
+                self.assertIn(f"could not {verb} the state (ConnectionError)", logged)
+                self.assertNotIn("unknown or expired", logged)
+                self.assertNotIn("already consumed", logged)
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
 
