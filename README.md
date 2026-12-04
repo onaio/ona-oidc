@@ -720,8 +720,10 @@ The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they also hide the value of each of these keys in a
-dict or in a `(name, value)` pair. They also hide the value of a request
-header there, if Django hides its `META` name. The key can be the `META`
+dict, in another mapping such as `request.headers`, or in a
+`(name, value)` pair. A mapping that cannot be read shows only its type.
+They also hide the value of a request header there, if Django hides its
+`META` name. The key can be the `META`
 name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
 as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
 has this case: each part starts with a capital letter and parts are joined

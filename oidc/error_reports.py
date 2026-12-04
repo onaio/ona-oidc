@@ -6,6 +6,7 @@ parameters, ``QUERY_STRING`` and every request object in the traceback.
 """
 
 import re
+from collections.abc import Mapping
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode
 
@@ -123,21 +124,31 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return f"<{type(value).__name__}: {value.method} {path!r}>"
         if isinstance(value, MultiValueDict):
             return redact_parameters(value)
-        if depth < _CONTAINER_DEPTH and type(value) in (dict, list, tuple):
-            # A local can hold the request in a container, as the context dict
-            # of DRF's exception handler does, or hold request.META itself.
-            if isinstance(value, dict):
-                return {
-                    key: self._cleanse_entry(request, key, item, depth + 1)
-                    for key, item in value.items()
-                }
-            if _is_named_pair(value):
-                key, item = value
-                return (key, self._cleanse_entry(request, key, item, depth + 1))
-            return type(value)(
-                self._cleanse(request, item, depth + 1) for item in value
-            )
-        return value
+        if depth >= _CONTAINER_DEPTH:
+            return value
+        # A local can hold the request in a container, as the context dict
+        # of DRF's exception handler does, or hold request.META or
+        # request.headers itself.
+        if isinstance(value, Mapping):
+            return self._cleanse_mapping(request, value, depth + 1)
+        if type(value) not in (list, tuple):
+            return value
+        if _is_named_pair(value):
+            key, item = value
+            return (key, self._cleanse_entry(request, key, item, depth + 1))
+        return type(value)(self._cleanse(request, item, depth + 1) for item in value)
+
+    def _cleanse_mapping(self, request, mapping, depth):
+        """A plain dict of the entries. The repr of a mapping that is not a
+        dict, such as ``request.headers``, shows each value. A mapping that
+        cannot be read shows only its type."""
+        try:
+            items = list(mapping.items())
+        except Exception:  # pylint: disable=broad-exception-caught
+            return f"<{type(mapping).__name__}: not readable>"
+        return {
+            key: self._cleanse_entry(request, key, item, depth) for key, item in items
+        }
 
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``

@@ -3,8 +3,10 @@
 import html
 import sys
 import uuid
+from collections.abc import Mapping
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
+from django.http.request import HttpHeaders
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.functional import SimpleLazyObject
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
@@ -35,6 +37,25 @@ def _rendered_report(request, reporter_class, hook_argument=None) -> str:
         reporter = reporter_class(request, *sys.exc_info())
         return reporter.get_traceback_text() + reporter.get_traceback_html()
     raise AssertionError("the hook should raise")
+
+
+class _UnreadableMapping(Mapping):
+    """A mapping whose entries raise when read. Its repr shows ``secret``."""
+
+    def __init__(self, secret):
+        self.secret = secret
+
+    def __getitem__(self, key):
+        raise ConnectionError("the store is down")
+
+    def __iter__(self):
+        raise ConnectionError("the store is down")
+
+    def __len__(self):
+        return 1
+
+    def __repr__(self):
+        return f"<_UnreadableMapping {self.secret}>"
 
 
 class DocumentedCallback(StepUpCallback):
@@ -220,26 +241,35 @@ class TestCallbackErrorReports(SimpleTestCase):
         """``request.headers`` names a header as ``X-Step-Up-Token``, not as
         ``HTTP_X_STEP_UP_TOKEN``. The README tells readers to read the grant
         from it. The rule is the one for the META name, so ``Cookie`` is
-        hidden as ``HTTP_COOKIE`` is. Other headers stay."""
+        hidden as ``HTTP_COOKIE`` is. ``request.headers`` is not a dict, and
+        its repr shows every value. Other headers stay."""
         grant = f"grant-{uuid.uuid4().hex}"
         session = f"session-{uuid.uuid4().hex}"
         trace = f"trace-{uuid.uuid4().hex}"
-        headers = dict(
+        agent = f"agent-{uuid.uuid4().hex}"
+        headers = (
             RequestFactory()
             .get(
                 "/gated",
                 HTTP_X_STEP_UP_TOKEN=grant,
                 HTTP_COOKIE=f"sessionid={session}",
                 HTTP_X_TRACE_ID=trace,
+                HTTP_USER_AGENT=agent,
             )
             .headers
         )
+        self.assertIsInstance(headers, HttpHeaders)
+        self.assertNotIsInstance(headers, dict)
         self.assertEqual(headers["X-Step-Up-Token"], grant)
         self.assertIn(session, headers["Cookie"])
         request = self._get_callback(CallbackExceptionReporterFilter)
         for shape, local in (
-            ("headers", headers),
-            ("literal", {"X-Step-Up-Token": grant, "X-Trace-Id": trace}),
+            ("request.headers", headers),
+            ("dict", dict(headers)),
+            (
+                "literal",
+                {"X-Step-Up-Token": grant, "X-Trace-Id": trace, "User-Agent": agent},
+            ),
             ("pairs", list(headers.items())),
         ):
             with self.subTest(shape=shape):
@@ -248,6 +278,22 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(grant, report)
                 self.assertNotIn(session, report)
                 self.assertIn(trace, report)
+                self.assertIn(agent, report)
+
+    def test_a_mapping_that_cannot_be_read_does_not_stop_the_report(self):
+        """A mapping other than a dict is read entry by entry. When that
+        raises, the report still renders, names the mapping's type, and does
+        not show its repr."""
+        secret = f"secret-{uuid.uuid4().hex}"
+        mapping = _UnreadableMapping(secret)
+        self.assertIn(secret, repr(mapping))
+        request = self._get_callback(CallbackExceptionReporterFilter)
+
+        report = _rendered_report(request, CallbackExceptionReporter, mapping)
+
+        self.assertIn("the application hook failed", report)
+        self.assertIn("_UnreadableMapping: not readable", html.unescape(report))
+        self.assertNotIn(secret, report)
 
     def test_a_hidden_name_outside_the_request_headers_shows_its_value(self):
         """Only a META header name, such as ``HTTP_X_STEP_UP_TOKEN``, or a
