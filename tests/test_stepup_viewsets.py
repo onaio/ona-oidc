@@ -2,6 +2,7 @@
 
 import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,9 +17,16 @@ from oidc import stepup
 from oidc.stepup import build_step_up_url, step_up_state_auth_server
 from oidc.stepup_grants import spend_grant
 from oidc.utils import CacheWriteFailed, new_token
+from tests import readme_views
 from tests.error_reports import escaped_frames, reported_locals
 from tests.readme_views import StepUpCallback, start_step_up
-from tests.test_stepup import BY_USERNAME, KEYCLOAK, SERVERS, flow_nonce
+from tests.test_stepup import (
+    BY_USERNAME,
+    KEYCLOAK,
+    README_PATH,
+    SERVERS,
+    flow_nonce,
+)
 
 #: What django.utils.cache.add_never_cache_headers sends.
 NEVER_CACHE = {"no-cache", "no-store", "must-revalidate", "private", "max-age=0"}
@@ -784,6 +792,20 @@ class TestReadmeCallback(TestCase):
     def _grant(response):
         sent = re.search(r'"grant": "([^"]+)"', response.content.decode())
         return sent.group(1) if sent else None
+
+    def test_the_readme_shows_this_code(self):
+        """The README block is the module without its docstring. A change
+        to one only would test code that the README does not show."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        opening = "```python\nimport secrets\n"
+        self.assertEqual(readme.count(opening), 1)
+        start = readme.index(opening) + len("```python\n")
+        shown = readme[start : readme.index("\n```", start) + 1]
+        module = Path(readme_views.__file__).read_text(encoding="utf-8")
+        docstring = f'"""{readme_views.__doc__}"""\n\n'
+        self.assertTrue(module.startswith(docstring))
+
+        self.assertEqual(shown, module[len(docstring) :])
 
     def test_it_issues_a_grant_for_the_user_and_the_action(self):
         """A copy of the example must complete. The inherited success hook
