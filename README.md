@@ -445,6 +445,63 @@ closes and the result does not arrive. Serve the opening page with a
 policy that keeps the connection, for example `same-origin-allow-popups`
 when the provider uses `unsafe-none`.
 
+This example is for the page that opens the popup. Call `stepUp` in the
+click handler. It opens the window before it waits for anything, because
+a browser can block a popup that opens after an `await`. `startFlow`
+sends a POST request with the CSRF token to your start view, and gives
+the provider URL. Do not give `noopener` or `noreferrer` to
+`window.open`. With them, the popup has no opener.
+
+```js
+const CALLBACK_ORIGIN = "https://api.example"; // origin of the step-up REDIRECT_URI
+
+function stepUp(startFlow) {
+  const popup = window.open("", "step-up", "popup,width=480,height=640");
+  if (!popup) return Promise.reject(new Error("popup_blocked"));
+  return new Promise((resolve, reject) => {
+    let done = false;
+    function finish(settle, value) {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      window.removeEventListener("message", onMessage);
+      settle(value);
+    }
+    function onMessage(event) {
+      if (event.origin !== CALLBACK_ORIGIN || event.source !== popup) return;
+      const data = event.data;
+      if (!data || data.type !== "oidc-step-up") return;
+      if (typeof data.error === "string") finish(reject, new Error(data.error));
+      else if (data.verified === true) finish(resolve, data.grant ?? null);
+    }
+    const poll = setInterval(() => {
+      if (!popup.closed) return;
+      clearInterval(poll);
+      setTimeout(() => finish(reject, new Error("popup_closed")), 1000);
+    }, 500);
+    window.addEventListener("message", onMessage);
+    startFlow().then(
+      (url) => { popup.location.href = url; },
+      (error) => { popup.close(); finish(reject, error); },
+    );
+  });
+}
+```
+
+A resolved promise means that the step-up is verified. Its value is the
+grant, or `null` when `on_step_up_verified` did not return a string. A
+rejection gives the refusal reason, `popup_blocked`, `popup_closed` or
+the error from `startFlow`.
+
+The popup does not always post a message. A server error, an error in a
+hook, a Content-Security-Policy that blocks the script, or a lost opener
+can stop it. The user can also close the window. Thus the example
+examines `popup.closed`, and fails when the window closes with no
+message. It waits one second after the close, because a message that the
+popup sent just before it closed can arrive later. A popup that stays
+open, for example on a server error, keeps the promise pending until the
+user closes it.
+
 ### The username form
 
 When a new user needs to choose a username, the callback renders
