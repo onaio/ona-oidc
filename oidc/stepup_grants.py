@@ -25,6 +25,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc.utils import (
     add_to_cache,
+    cache_problems,
     has_passed,
     is_token,
     new_token,
@@ -92,8 +93,9 @@ def issue_grant(subject: Any, audience: str) -> str:
     :raises ValueError: when ``subject`` or ``audience`` is absent or blank,
         or when ``subject`` is not text, an int or a UUID.
     :raises oidc.utils.CacheWriteFailed: when the cache does not store the
-        grant, or cannot be reached. A grant that is not stored fails on its
-        first use.
+        grant, cannot be reached, or is a cache that
+        :func:`oidc.utils.cache_problems` refuses. A grant that is not stored
+        fails on its first use.
     """
     if not _scope_is_valid(subject, audience):
         raise ValueError("a grant needs a subject and an audience")
@@ -114,7 +116,8 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
 
     False when the grant is absent, malformed, expired, already spent, or
     minted for another subject or audience, when ``subject`` is not text, an
-    int or a UUID, and when the cache cannot be reached.
+    int or a UUID, when the cache cannot be reached, and when
+    :func:`oidc.utils.cache_problems` refuses the cache.
 
     The delete is what makes the grant single-use. ``cache.delete`` reports
     whether it removed anything, so of two requests racing on one grant
@@ -122,6 +125,10 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     because some caches acknowledge the delete of an expired key.
     """
     if not is_token(grant) or not _scope_is_valid(subject, audience):
+        return False
+    problems = cache_problems()
+    if problems:
+        logger.error("step-up: could not spend a grant: %s", problems[0])
         return False
     key = _grant_key(subject, audience, grant)
     try:

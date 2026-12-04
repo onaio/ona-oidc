@@ -375,9 +375,12 @@ The `oidc.E003` system check refuses a bad value in any of these settings.
 The cache must be shared by every process, and it must confirm each write
 and delete. When the cache refuses a write, `build_step_up_url` and
 `issue_grant` raise `CacheWriteFailed`. Step-up trusts a write that the
-cache confirms, and does not read it back. The `oidc.E003` system check and
-`build_step_up_url` refuse the dummy cache and the `default_noreply`
-option, because they confirm a write that they do not keep.
+cache confirms, and does not read it back. Thus the dummy cache and the
+`default_noreply` option are refused, because they confirm a write or a
+delete that they do not make. The `oidc.E003` system check reports them,
+and `build_step_up_url` raises `ValueError` for them. `issue_grant` raises
+`CacheWriteFailed`, and `spend_grant` returns `False`, so a server that
+runs no system checks issues and spends no grant with them.
 
 `build_step_up_url` refuses each setting that `oidc.E003` refuses, with
 `ValueError`, before it stores a state. A server such as gunicorn does not
