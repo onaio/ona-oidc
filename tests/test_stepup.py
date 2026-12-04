@@ -809,6 +809,45 @@ class TestRedeemStepUp(TestCase):
 
         self.assertEqual((claims, reason), (None, "state_unknown"))
 
+    def test_a_state_of_the_wrong_shape_is_refused_before_it_is_spent(self):
+        """A state without a numeric start time would skip the start-of-flow
+        auth_time check, or raise after the state is spent. Every field the
+        flow reads is checked first, so each gives the same reason."""
+        missing = object()
+        cases = {
+            "no started_at": ("started_at", missing),
+            "a started_at that is not a number": ("started_at", "1700000000"),
+            "a null started_at": ("started_at", None),
+            "a bool started_at": ("started_at", True),
+            "an infinite started_at": ("started_at", math.inf),
+            "an expires_at that is not a number": ("expires_at", "soon"),
+            "no code_verifier": ("code_verifier", missing),
+            "a code_verifier that is not text": ("code_verifier", 5),
+            "a blank nonce": ("nonce", ""),
+        }
+        for case, (field, value) in cases.items():
+            _, state = build_step_up_url("kc")
+            key = _step_up_state_key(state)
+            entry = {k: v for k, v in cache.get(key).items() if k != field}
+            if value is not missing:
+                entry[field] = value
+            cache.set(key, entry, 300)
+            with (
+                self.subTest(case),
+                patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange,
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
+
+                self.assertEqual((claims, reason), (None, "state_unknown"))
+                exchange.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
+
     def test_the_state_is_single_use(self):
         """An outstanding state is a live authorisation; spending it twice
         would let one prompt satisfy two actions."""
@@ -1033,7 +1072,7 @@ class TestRedeemStepUp(TestCase):
 
     def test_a_state_stored_without_a_nonce_is_refused(self):
         """States started before nonces were stored must be refused, not
-        raise."""
+        raise. The reason is the one for any state of the wrong shape."""
         _, state = build_step_up_url("kc")
         key = _step_up_state_key(state)
         entry = {k: v for k, v in cache.get(key).items() if k != "nonce"}
@@ -1044,7 +1083,7 @@ class TestRedeemStepUp(TestCase):
         )
 
         self.assertIsNone(claims)
-        self.assertEqual(reason, "nonce_mismatch")
+        self.assertEqual(reason, "state_unknown")
 
     def test_a_login_cannot_spend_an_open_step_up_nonce(self):
         """The login callback checks its nonce apart from its state, so a

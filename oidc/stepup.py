@@ -383,8 +383,8 @@ def redeem_step_up(
     stashed = _read_state(key)
     if stashed is _UNREADABLE:
         return None, {}, "storage_failed"
-    if not isinstance(stashed, dict):
-        logger.warning("step-up: unknown or expired state")
+    if not _state_is_well_formed(stashed):
+        logger.warning("step-up: unknown, expired or malformed state")
         return None, {}, "state_unknown"
 
     context = stashed.get("context", {})
@@ -432,20 +432,37 @@ def redeem_step_up(
     return claims, context, None
 
 
+#: The state fields that hold text, and those that hold a time.
+_STATE_TEXTS = ("code_verifier", "nonce", "redirect_uri", _STATE_SERVER)
+_STATE_TIMES = ("started_at", "expires_at")
+
+
+def _state_is_well_formed(stashed: Any) -> bool:
+    """Whether ``stashed`` holds each field that the flow reads, with the
+    correct type. The context belongs to the caller, so it is not checked.
+    """
+    if not isinstance(stashed, dict):
+        return False
+    texts = (stashed.get(name) for name in _STATE_TEXTS)
+    times = (stashed.get(name) for name in _STATE_TIMES)
+    return all(isinstance(text, str) and text for text in texts) and all(
+        _is_finite_number(time_) for time_ in times
+    )
+
+
+def _is_finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
+
+
 @sensitive_variables()
 def _exchange(
     auth_server: str, code: str, stashed: dict
 ) -> Tuple[Optional[dict], Optional[str]]:
     """``(claims, reason)`` from the code exchange, checked against the nonce
-    that ``stashed`` holds."""
-    nonce = stashed.get("nonce")
-    if not nonce:
-        logger.warning("step-up: the state carries no nonce")
-        return None, "nonce_mismatch"
-    redirect_uri = stashed.get("redirect_uri")
-    if not isinstance(redirect_uri, str) or not redirect_uri:
-        logger.warning("step-up: the state carries no callback URI")
-        return None, "state_unknown"
+    that ``stashed`` holds. :func:`_state_is_well_formed` has checked
+    ``stashed``."""
     try:
         # Inside the try because OpenIDClient raises for an unknown auth
         # server, and that is a refusal like any other exchange failure.
@@ -453,10 +470,12 @@ def _exchange(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            redirect_uri=redirect_uri,
+            redirect_uri=stashed["redirect_uri"],
         )
         id_token = tokens.get("id_token")
-        claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)
+        claims = client.verify_and_decode_id_token(
+            id_token, expected_nonce=stashed["nonce"]
+        )
     except NonceVerificationFailed:
         logger.warning("step-up: the token's nonce is not the one this flow sent")
         return None, "nonce_mismatch"
