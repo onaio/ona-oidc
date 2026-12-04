@@ -7,7 +7,7 @@ from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
 )
-from tests.test_stepup import SERVERS
+from tests.stepup_fixtures import SERVERS
 
 DJANGO_REPORTER = "django.views.debug.ExceptionReporter"
 DJANGO_FILTER = "django.views.debug.SafeExceptionReporterFilter"

@@ -17,7 +17,7 @@ from oidc.error_reports import (
 )
 from oidc.stepup import build_step_up_url
 from tests.readme_views import StepUpCallback
-from tests.test_stepup import SERVERS
+from tests.stepup_fixtures import SERVERS
 
 
 def _failing_hook(request):
