@@ -165,6 +165,15 @@ class TestPopupOriginCheck(TestCase):
 
                 self.assertEqual(ids, ["oidc.W004"])
 
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="")
+    def test_the_hint_says_only_a_popup_callback_needs_it(self):
+        """complete_step_up does not read the origin, so an application
+        without the popup can silence the warning."""
+        [warning] = check_step_up_popup_origin_is_set()
+
+        self.assertIn("step_up_popup_callback", warning.hint)
+        self.assertIn("silence oidc.W004", warning.hint)
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
     )

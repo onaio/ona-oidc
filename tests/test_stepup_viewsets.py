@@ -9,6 +9,7 @@ from django.core.cache import cache
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
 
+from oidc import stepup
 from oidc.stepup import build_step_up_url, step_up_state_auth_server
 from oidc.stepup_grants import spend_grant
 from oidc.utils import new_token
@@ -22,9 +23,7 @@ BY_EMAILS = {
 }
 
 
-@override_settings(
-    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
-)
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestStepUpCallbackMixin(TestCase):
     """Each case proves one wire is connected, and short-circuits on failure.
 
@@ -48,7 +47,9 @@ class TestStepUpCallbackMixin(TestCase):
 
         return View()
 
-    def _complete(self, view, claims, state, auth_server="kc"):
+    def _complete(
+        self, view, claims, state, auth_server="kc", method="complete_step_up"
+    ):
         # verify_step_up_context is overridden above, so the request is read
         # only for its user.
         request = SimpleNamespace(
@@ -64,7 +65,7 @@ class TestStepUpCallbackMixin(TestCase):
                 return_value={"nonce": flow_nonce(state), **claims},
             ),
         ):
-            return view.complete_step_up(request, "code", state, auth_server)
+            return getattr(view, method)(request, "code", state, auth_server)
 
     @staticmethod
     def _fresh(**claims):
@@ -449,22 +450,72 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIn("step_up_popup_origin is not", logs.output[0])
 
     @override_settings(STEP_UP_POPUP_ORIGIN="")
-    def test_a_callback_with_no_usable_popup_origin_is_refused_first(self):
-        """The page could not post the result, so the state is not read. The
-        origin is found as the page finds it: the view attribute first."""
-        for attribute, expected in (
-            (None, (None, "popup_origin_unusable")),
-            ("https://other.example", ("granted:reveal", None)),
-        ):
+    def test_a_flow_without_the_popup_needs_no_popup_origin(self):
+        """An application can act on the result in on_step_up_verified and
+        redirect, so complete_step_up does not read the popup origin."""
+        view = self._view()
+        self.assertIsNone(view.step_up_popup_origin)
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+
+        result = self._complete(
+            view, self._fresh(acr="gold", email="ana@example.org"), state
+        )
+
+        self.assertEqual(result, ("granted:reveal", None))
+
+    @override_settings(STEP_UP_POPUP_ORIGIN="")
+    def test_the_popup_callback_posts_the_result(self):
+        """The origin is found as the page finds it: the view attribute
+        first."""
+        view = self._view()
+        view.step_up_popup_origin = "https://other.example"
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+
+        with patch("oidc.stepup._read_state", wraps=stepup._read_state) as read:
+            response = self._complete(
+                view,
+                self._fresh(acr="gold", email="ana@example.org"),
+                state,
+                auth_server=None,
+                method="step_up_popup_callback",
+            )
+
+        read.assert_called()
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn('"grant": "granted:reveal"', content)
+        self.assertIn('"https://other.example"', content)
+        self.assertEqual(response["Cross-Origin-Opener-Policy"], "unsafe-none")
+
+    def test_the_popup_callback_with_no_usable_origin_touches_nothing(self):
+        """The page could not post the result. So the callback does not read
+        or spend the state, sends no token request and reaches no hook."""
+        for origin in ("", None, "*"):
             view = self._view()
-            view.step_up_popup_origin = attribute
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
-            with self.subTest(attribute=attribute):
-                result = self._complete(
-                    view, self._fresh(acr="gold", email="ana@example.org"), state
+            with (
+                self.subTest(origin=origin),
+                override_settings(STEP_UP_POPUP_ORIGIN=origin),
+                patch("oidc.stepup._read_state", wraps=stepup._read_state) as read,
+                patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange,
+                patch.object(view, "verify_step_up_context") as context_check,
+                patch.object(view, "on_step_up_verified") as hook,
+                self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs,
+            ):
+                response = view.step_up_popup_callback(
+                    SimpleNamespace(user=None), "code", state
                 )
 
-                self.assertEqual(result, expected)
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(response["Cache-Control"], "no-store")
+                self.assertIn("STEP_UP_POPUP_ORIGIN is not", logs.output[0])
+                read.assert_not_called()
+                exchange.assert_not_called()
+                context_check.assert_not_called()
+                hook.assert_not_called()
+            self.assertEqual(step_up_state_auth_server(state), "kc")
 
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_view_attribute_sets_the_target_origin(self):
@@ -594,7 +645,7 @@ class TestReadmeCallback(TestCase):
 
     def test_an_unusable_popup_origin_leaves_the_flow_untouched(self):
         """The page could not post the result. So the callback keeps the
-        state, sends no token request and issues no grant."""
+        state, sends no token request and reaches no hook."""
         for origin in ("", None, "*"):
             binding = new_token()
             context = {"user": 1, "action": "reveal-key", "binding": binding}
@@ -610,11 +661,13 @@ class TestReadmeCallback(TestCase):
                 patch(
                     "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
                 ) as exchange,
+                patch.object(StepUpCallback, "verify_step_up_context") as check,
                 patch.object(StepUpCallback, "on_step_up_verified") as hook,
             ):
                 response = StepUpCallback.as_view()(request)
 
                 self.assertEqual(response.status_code, 500)
                 exchange.assert_not_called()
+                check.assert_not_called()
                 hook.assert_not_called()
                 self.assertEqual(step_up_state_auth_server(state), "kc")

@@ -283,11 +283,12 @@ every process, and it must confirm each write and delete.
    request. The default refuses every callback with `state_unbound`.
    Override `on_step_up_verified` to return what the proven factor gives,
    for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
-3. In the view, read `code` and `state` from the callback, and call
-   `complete_step_up(request, code, state)`. Then return
-   `step_up_popup_response(result, reason)`. When the provider sends
-   `error` and no code, the result is `None` and the reason is
-   `code_absent`. The code and the state arrive in the query, so set the
+3. In the view, read `code` and `state` from the callback, and return
+   `step_up_popup_callback(request, code, state)`. It calls
+   `complete_step_up` and answers with the popup page. An application
+   without the popup calls `complete_step_up(request, code, state)`, which
+   returns `(result, reason)`. When the provider sends `error` and no
+   code, the result is `None` and the reason is `code_absent`. The code and the state arrive in the query, so set the
    reporter in [Credentials in error reports](#credentials-in-error-reports).
    Decorate the view method with `sensitive_variables("code", "state")`.
    An error in `verify_step_up_context` occurs before the code exchange,
@@ -321,8 +322,7 @@ class StepUpCallback(StepUpCallbackMixin, View):
     def get(self, request):
         code = request.GET.get("code", "")
         state = request.GET.get("state", "")
-        result, reason = self.complete_step_up(request, code, state)
-        return self.step_up_popup_response(result, reason)
+        return self.step_up_popup_callback(request, code, state)
 
     def verify_step_up_context(self, request, context):
         expected = request.session.get("step_up_binding")
@@ -348,10 +348,11 @@ A step-up callback built on `StepUpCallbackMixin` answers with a page
 that posts the result to the window that opened it. Set
 `STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
-When neither gives an http or https origin, `complete_step_up` refuses
-with `popup_origin_unusable` before it reads the state, and the page is a
-500 error. The `oidc.W004` system check warns when step-up is configured
-and `STEP_UP_POPUP_ORIGIN` is not set. If each step-up view sets
+When neither gives an http or https origin, `step_up_popup_callback`
+answers with a 500 error before it reads the state. The state stays
+unused and no hook runs. The `oidc.W004` system check warns when step-up
+is configured and `STEP_UP_POPUP_ORIGIN` is not set. Only the popup
+needs the origin. If no view uses the popup, or each step-up view sets
 `step_up_popup_origin`, add `"oidc.W004"` to `SILENCED_SYSTEM_CHECKS`.
 The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 

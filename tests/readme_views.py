@@ -13,8 +13,7 @@ class StepUpCallback(StepUpCallbackMixin, View):
     def get(self, request):
         code = request.GET.get("code", "")
         state = request.GET.get("state", "")
-        result, reason = self.complete_step_up(request, code, state)
-        return self.step_up_popup_response(result, reason)
+        return self.step_up_popup_callback(request, code, state)
 
     def verify_step_up_context(self, request, context):
         expected = request.session.get("step_up_binding")
