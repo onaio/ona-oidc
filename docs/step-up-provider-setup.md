@@ -36,6 +36,10 @@ The callback accepts the token only when all of these conditions are true:
 
 - The `CLAIM` claim holds one of the `SATISFIED_BY` values. For a list claim,
   one member is enough. The comparison is case-sensitive.
+- The callback arrives within `STATE_TTL_SECONDS` of the start of the
+  step-up request. The default is 300 seconds. A later callback fails with
+  `state_unknown`. Set a longer time when a factor, such as a code sent by
+  email, can take longer.
 - `auth_time` is not older than `MAX_AUTH_AGE_SECONDS`. The default is 300
   seconds.
 - `auth_time` is not before the start of the step-up request.
