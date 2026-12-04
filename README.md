@@ -290,6 +290,14 @@ run time, a bad time setting falls back to its default, but
 The `oidc.E003` system check refuses a bad value in any of these settings. The cache must be shared by
 every process, and it must confirm each write and delete.
 
+The cache must also keep each entry until the entry expires. A cache that
+evicts entries can drop an open state or a grant under load. For example,
+the local-memory and database caches cull entries when they reach
+`MAX_ENTRIES`, which is 300 by default. Step-up then fails closed: the
+callback answers with `state_unknown`, or the grant does not spend, and the
+user must do the step-up again. Size the cache as
+[Browser binding](#browser-binding-login-csrf) tells you.
+
 ### Wiring a step-up callback
 
 1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
