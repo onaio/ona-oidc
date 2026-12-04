@@ -369,13 +369,13 @@ References:
 
 ## Check the setup
 
-Get the discovery document of the provider. Make sure that the endpoints are
-correct and that `claims_supported` lists the assurance claim:
+Get the discovery document of the provider. Make sure that the endpoints and
+`jwks_uri` are correct, and that `claims_supported` lists the assurance claim:
 
 ```sh
 # Replace this URL with the discovery URL of your provider.
 curl -s 'https://provider.example/.well-known/openid-configuration' \
-  | jq '{authorization_endpoint, token_endpoint, claims_supported}'
+  | jq '{authorization_endpoint, token_endpoint, jwks_uri, claims_supported}'
 ```
 
 A claim in `claims_supported` does not prove that the token carries it.
