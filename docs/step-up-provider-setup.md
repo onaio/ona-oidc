@@ -40,10 +40,15 @@ The callback accepts the token only when all of these conditions are true:
   seconds.
 - `auth_time` is not before the start of the step-up request.
   `AUTH_TIME_SKEW_SECONDS` allows for a slow provider clock. The default is 0.
-- The subject claim matches the signed-in user. By default, it is the `email`
-  claim, or else the `emails` list.
-- For an email subject, the `email` claim is the matched address, and
-  `email_verified` is `true`.
+- The subject claim matches the signed-in user. By default, it is the claim
+  that `MAP_CLAIM_TO_MODEL` maps onto the `email` field, for example `upn`, or
+  else `email` and `emails`. `SUBJECT_CLAIM` sets a different claim.
+- For an `email` or `emails` subject, the `email` claim is the matched
+  address, and `email_verified` is `true` or the string `"true"` in any case.
+- For another claim mapped onto the `email` field, such as `upn`, the
+  server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL` apply, as they
+  do for login. `email_verified` covers only the `email` claim, so it does not
+  prove the address in the other claim.
 
 Most wrong configurations block the user. Two opt-outs remove a condition:
 
@@ -51,9 +56,11 @@ Most wrong configurations block the user. Two opt-outs remove a condition:
   applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`,
   which are off by default. With the defaults, no check covers the address.
   A provider account that holds the user's address without proof then passes
-  step-up with its own factor. `CHECK_EMAIL_VERIFIED` alone passes a token
-  with no `email_verified` claim. The `oidc.W006` system check warns unless
-  the server sets `REQUIRE_VERIFIED_EMAIL`.
+  step-up with its own factor. When the server checks, step-up refuses a
+  token with `email_verified` if the matched address is not the `email`
+  claim. `CHECK_EMAIL_VERIFIED` alone passes a token with no
+  `email_verified` claim. The `oidc.W006` system check warns unless the
+  server sets `REQUIRE_VERIFIED_EMAIL`.
 - `REQUIRE_AUTH_TIME: False` accepts a token with no `auth_time`. For that
   token, step-up cannot tell when the user signed in. If the provider uses
   the earlier session and does not ask for a factor, the user passes with no

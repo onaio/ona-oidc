@@ -290,7 +290,8 @@ every process, and it must confirm each write and delete.
 share, or a file-based cache, which hosts do not share. `oidc.W004` warns when
 `STEP_UP_POPUP_ORIGIN` is not set. `oidc.W005` warns when `SUBJECT_FIELD`
 is not a field of the user model. `oidc.W006` warns when the
-`REQUIRE_VERIFIED_EMAIL` opt-out leaves the address unchecked.
+`REQUIRE_VERIFIED_EMAIL` opt-out leaves the address unchecked. `oidc.W007`
+warns when the subject is `preferred_username` or the username field.
 
 To make the provider ask for the second factor, see
 [Identity provider setup for step-up](docs/step-up-provider-setup.md).
