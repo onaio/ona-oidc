@@ -20,7 +20,7 @@ from oidc.error_reports import (
 )
 from oidc.stepup_rules import STEP_UP_KEYS, seconds_setting, text_problem
 from oidc.stepup_settings import default_cache_is, deployment_problems, server_problems
-from oidc.stepup_subject import subject_binding
+from oidc.stepup_subject import OPAQUE_CLAIMS, subject_binding
 from oidc.utils import str_to_bool
 
 
@@ -218,9 +218,9 @@ def _binds_a_username(block, user_model) -> Optional[str]:
         return None
     claim, field = binding
     username_field = getattr(user_model, "USERNAME_FIELD", "username")
-    # oidc.W006 covers an email binding.
-    not_sub_or_email = claim not in ("sub", "email", "emails")
-    by_username_field = field == username_field and not_sub_or_email
+    # The provider assigns an opaque claim. oidc.W006 covers an email binding.
+    assigned_or_email = claim in (*OPAQUE_CLAIMS, "email", "emails")
+    by_username_field = field == username_field and not assigned_or_email
     if claim == "preferred_username" or by_username_field:
         return f"{claim!r} -> {field!r}"
     return None

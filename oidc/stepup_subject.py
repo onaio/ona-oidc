@@ -124,7 +124,7 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
 
 #: Opaque identifiers that can be read into the email field. They stay
 #: case-sensitive there.
-_OPAQUE_CLAIMS = ("sub", "oid")
+OPAQUE_CLAIMS = ("sub", "oid")
 
 
 def _folds_case(claim: str, field: str) -> bool:
@@ -134,7 +134,7 @@ def _folds_case(claim: str, field: str) -> bool:
     ``upn``. ``sub`` and ``oid`` are opaque, so they match exactly."""
     if claim in ("email", "emails"):
         return True
-    if claim in _OPAQUE_CLAIMS:
+    if claim in OPAQUE_CLAIMS:
         return False
     user_model = get_user_model()
     email_field = getattr(user_model, "get_email_field_name", lambda: "email")()

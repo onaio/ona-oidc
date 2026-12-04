@@ -233,12 +233,14 @@ class TestUsernameBindingCheck(TestCase):
                 self.assertIn("such as sub", warning.hint)
 
     def test_a_provider_assigned_or_email_binding_is_silent(self):
-        """sub is assigned by the provider. oidc.W006 covers email."""
+        """The provider assigns sub, and Microsoft Entra ID assigns oid.
+        oidc.W006 covers email."""
         for overrides in (
             {},
             {"SUBJECT_CLAIM": None},
             {"SUBJECT_CLAIM": "emails"},
             {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"},
+            {"SUBJECT_CLAIM": "oid", "SUBJECT_FIELD": "username"},
             {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
             {"SUBJECT_CLAIM": ["preferred_username"]},
         ):
@@ -254,6 +256,7 @@ class TestUsernameBindingCheck(TestCase):
         model = SimpleNamespace(USERNAME_FIELD="email")
         for overrides, expected in (
             ({"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"}, ["oidc.W007"]),
+            ({"SUBJECT_CLAIM": "oid", "SUBJECT_FIELD": "email"}, []),
             ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, []),
             ({"SUBJECT_CLAIM": "email"}, []),
         ):
