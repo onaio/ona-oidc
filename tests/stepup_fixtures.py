@@ -94,3 +94,10 @@ def _start_flow_at(started_at, auth_server="kc"):
 
 def _with_redirect_uri(uri):
     return {"kc": {**KEYCLOAK, "STEP_UP": {**KEYCLOAK["STEP_UP"], "REDIRECT_URI": uri}}}
+
+
+class ClearsCache:
+    """Clear the cache before each test."""
+
+    def setUp(self):
+        cache.clear()
