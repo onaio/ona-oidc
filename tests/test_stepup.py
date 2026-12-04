@@ -177,6 +177,44 @@ class TestBuildStepUpUrl(TestCase):
         _, state = build_step_up_url("kc")
         self.assertEqual(step_up_state_auth_server(state), "kc")
 
+    def test_a_subject_binding_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. The callback would fail with a
+        TypeError after the user proves a factor."""
+        configured = KEYCLOAK["STEP_UP"]
+        for setting, value in (
+            ("SUBJECT_CLAIM", ["email"]),
+            ("SUBJECT_CLAIM", " email"),
+            ("SUBJECT_FIELD", ["email"]),
+            ("SUBJECT_FIELD", 5),
+        ):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": {**configured, setting: value}}}
+            with (
+                self.subTest(setting=setting, value=value),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, setting):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
+    def test_a_step_up_block_that_is_not_a_dict_is_refused(self):
+        """With the same words as the oidc.E003 check, not an AttributeError."""
+        for block in ("yes", ["acr"]):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+            with (
+                self.subTest(block=block),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "STEP_UP must be a dict"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""

@@ -31,6 +31,7 @@ import math
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from html import escape
 from typing import Any, Callable, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -158,9 +159,10 @@ def build_step_up_url(
     because the provider returns to a URL, not to the control the user clicked.
 
     :raises ValueError: when the server is not configured or has no
-        ``STEP_UP`` block, has no absolute http or https authorization or
-        token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM`` or ``PROMPT``
-        that the ``oidc.E003`` check refuses, or no valid ``SATISFIED_BY``.
+        ``STEP_UP`` dict, has no absolute http or https authorization or
+        token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM``,
+        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD`` or ``PROMPT`` that the
+        ``oidc.E003`` check refuses, or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -168,6 +170,8 @@ def build_step_up_url(
     config = step_up_config(auth_server)
     if not config:
         raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
+    if not isinstance(config, Mapping):
+        raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
     client = OpenIDClient(auth_server)
     if not is_http_url(client.authorization_endpoint):
         raise ValueError(
@@ -181,6 +185,8 @@ def build_step_up_url(
     problems = (
         redirect_uri_problem(config, _server_config(auth_server)),
         text_problem(config, "CLAIM"),
+        text_problem(config, "SUBJECT_CLAIM", optional=True),
+        text_problem(config, "SUBJECT_FIELD", optional=True),
         prompt_problem(config),
     )
     problem = next((problem for problem in problems if problem), None)

@@ -102,15 +102,7 @@ class StepUpCallbackMixin:
         self, request, code: str, state: str, auth_server: Optional[str] = None
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
-        returns.
-
-        Refuses with ``popup_origin_unusable`` before it reads the state when
-        the popup origin is not usable. The page could not post the result,
-        so the flow must not spend the state or reach the application.
-        """
-        origin, _source = self._popup_origin()
-        if origin_of(origin) is None:
-            return None, "popup_origin_unusable"
+        returns."""
         auth_server = (
             auth_server
             or step_up_state_auth_server(state)
@@ -153,6 +145,22 @@ class StepUpCallbackMixin:
             logger.error("step-up: the cache did not store the result")
             return None, "storage_failed"
 
+    @sensitive_variables()
+    def step_up_popup_callback(
+        self, request, code: str, state: str, auth_server: Optional[str] = None
+    ) -> HttpResponse:
+        """Complete the step-up and answer with the popup page.
+
+        When the popup origin is not usable, the page cannot post the result.
+        This method then answers with a server error before it reads the
+        state. The state stays unused and no hook runs.
+        """
+        origin, source = self._popup_origin()
+        if origin_of(origin) is None:
+            return self._popup_origin_unusable(source)
+        result, reason = self.complete_step_up(request, code, state, auth_server)
+        return self.step_up_popup_response(result, reason, request=request)
+
     def step_up_popup_response(
         self, result, reason: Optional[str] = None, request=None
     ):
@@ -181,20 +189,24 @@ class StepUpCallbackMixin:
             nonce=getattr(request, "csp_nonce", None),
         )
         if not html:
-            logger.error(
-                "step-up: %s is not a usable http or https origin; cannot return the "
-                "result to the opener",
-                source,
-            )
-            response = HttpResponse(
-                "<!doctype html><title>Verification</title>"
-                "<p>This server is not configured to complete verification.</p>",
-                content_type="text/html",
-                status=500,
-            )
-            response["Cache-Control"] = "no-store"
-            return response
+            return self._popup_origin_unusable(source)
         response = HttpResponse(html, content_type="text/html")
         response["Cross-Origin-Opener-Policy"] = "unsafe-none"
+        response["Cache-Control"] = "no-store"
+        return response
+
+    @staticmethod
+    def _popup_origin_unusable(source: str) -> HttpResponse:
+        logger.error(
+            "step-up: %s is not a usable http or https origin; cannot return the "
+            "result to the opener",
+            source,
+        )
+        response = HttpResponse(
+            "<!doctype html><title>Verification</title>"
+            "<p>This server is not configured to complete verification.</p>",
+            content_type="text/html",
+            status=500,
+        )
         response["Cache-Control"] = "no-store"
         return response
