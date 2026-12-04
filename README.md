@@ -368,6 +368,11 @@ complete. `start_step_up` stores the binding only after
 `build_step_up_url` returns. A start that fails thus leaves the open flow
 able to complete.
 
+Call `start_step_up` only from a POST view with CSRF protection. Do not
+call it from a GET view. Another site can send a GET request in the
+user's browser. That request replaces the binding, and the open flow
+then fails with `state_unbound`.
+
 The provider sends the user back to the callback with a cross-site,
 top-level GET. The callback reads the binding from the session, so the
 browser must send the session cookie with that request.
