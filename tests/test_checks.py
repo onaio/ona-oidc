@@ -6,6 +6,7 @@ from unittest.mock import patch
 from django.core.checks import run_checks
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
+from django.utils.module_loading import import_string
 
 from oidc.checks import (
     check_request_mode,
@@ -69,7 +70,16 @@ class RequestModeCheckTestCase(SimpleTestCase):
 
 
 _LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-_REDIS = {"default": {"BACKEND": "django_redis.cache.RedisCache"}}
+_SHARED = {
+    "redis": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": "redis://localhost:6379/0",
+    },
+    "database": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "oidc_test_cache",
+    },
+}
 
 
 class TestFreshAuthenticationCheck(TestCase):
@@ -140,10 +150,18 @@ class TestGrantCacheCheck(TestCase):
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=_REDIS)
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
     def test_a_shared_cache_is_silent(self):
-        """Every process sees the same grants."""
-        self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
+        """Every process sees the same grants. A backend that does not
+        import is also silent, so each one must import."""
+        for name, backend in _SHARED.items():
+            with (
+                self.subTest(name),
+                override_settings(CACHES={"default": backend}),
+            ):
+                import_string(backend["BACKEND"])
+
+                self.assertEqual(check_step_up_grants_use_a_shared_cache(), [])
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}}, CACHES=_LOCMEM
