@@ -7,7 +7,10 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, quote, urlencode
 
+from django import forms
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.forms.utils import ErrorList
 from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
@@ -57,6 +60,28 @@ class _PairsMapping(Mapping):
 
     def __repr__(self):
         return f"<_PairsMapping {self.pairs!r}>"
+
+
+class _ListSubclass(list):
+    pass
+
+
+class _TupleSubclass(tuple):
+    pass
+
+
+def _form_errors(error):
+    """The errors of a form field whose check gives ``error``."""
+
+    class _NameForm(forms.Form):
+        name = forms.CharField()
+
+        def clean_name(self):
+            raise ValidationError(error)
+
+    form = _NameForm({"name": "taken"})
+    form.is_valid()
+    return form.errors["name"]
 
 
 def _failing_exchange(values):
@@ -349,11 +374,19 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertIn("HttpResponseRedirect", report)
         self.assertIn(f"/cb?code={SUBSTITUTE}&lang={self.lang}", report)
 
-    def test_other_sequence_types_are_not_shown(self):
-        """Such as a ``deque``, a ``UserList`` or Django's
-        ``ImmutableList``. Their repr shows each item."""
-        pairs = [("code", self.code)]
-        for local in (deque(pairs), UserList(pairs), ImmutableList(pairs)):
+    def test_other_sequence_types_show_their_redacted_items(self):
+        """Such as a ``deque``, a ``UserList``, Django's ``ImmutableList`` or
+        a form's ``ErrorList``. The report shows a list of the redacted items
+        and the type of the sequence. Other items stay."""
+        pairs = [("code", self.code), ("lang", self.lang)]
+        for local in (
+            deque(pairs),
+            UserList(pairs),
+            ImmutableList(pairs),
+            ErrorList(pairs),
+            _ListSubclass(pairs),
+            _TupleSubclass(pairs),
+        ):
             name = type(local).__name__
             with self.subTest(shape=name):
                 self.assertIn(self.code, repr(local))
@@ -361,7 +394,8 @@ class TestErrorReportRedaction(SimpleTestCase):
                 report = self._report(self._request(), local)
 
                 self.assertNotIn(self.code, report)
-                self.assertIn(f"<{name}: not shown>", report)
+                self.assertIn(f"<{name}: [('code', {SUBSTITUTE!r}), ", report)
+                self.assertIn(self.lang, report)
 
     def test_a_variable_with_a_hidden_name_is_hidden(self):
         """Such as ``code`` or ``nonce`` in a frame. Other variables, such as
@@ -391,6 +425,9 @@ class TestErrorReportRedaction(SimpleTestCase):
         shown = _values("auth_server", "scope")
         query = "&".join(f"{k}={v}" for k, v in shown.items())
         with_query = self._request(f"/stepup/start?{query}")
+        error = f"name-{uuid.uuid4().hex}-is-taken"
+        errors = _form_errors(error)
+        self.assertIsInstance(errors, ErrorList)
         # Only the request of the "GET" shape holds the values, so that each
         # other shape shows them only through its variable.
         for shape, request, local, values in (
@@ -399,6 +436,7 @@ class TestErrorReportRedaction(SimpleTestCase):
             ("request.GET", self._request(), with_query.GET, shown),
             ("URL text", self._request(), f"https://app.example/?{query}", shown),
             ("GET", with_query, None, shown),
+            ("form errors", self._request(), errors, {"error": error}),
         ):
             with self.subTest(shape=shape):
                 report = self._report(request, local)

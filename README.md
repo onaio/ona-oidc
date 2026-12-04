@@ -892,10 +892,11 @@ do this in a dict, in another mapping such as `request.headers`, in a
 text or bytes gets the rule for text, so a URL there shows without its
 credentials. They do this also in sets, in dict views such as
 `request.META.items()`, in named tuples such as a `urlsplit` result, in a
-redirect response, and in text or bytes that hold a URL or a query. These
-show only their type: a dict values view, a mapping that cannot be read, a
-sequence other than a list or a tuple, such as a `deque`, and a value that
-the filter cannot read.
+redirect response, and in text or bytes that hold a URL or a query. A
+sequence of another type, such as a `deque` or a form's `ErrorList`, shows
+as a list of its redacted items with the type, such as
+`<ErrorList: [...]>`. These show only their type: a dict values view, a
+mapping that cannot be read, and a value that the filter cannot read.
 
 The filter cannot find a bare token, which is a value with no name and
 no query. An example is the state, which is the second item of the result
@@ -906,9 +907,10 @@ variable with the name `state` is hidden, but a variable such as `result`
 or `flow` is not.
 
 The filter looks three levels deep into dicts, other mappings, lists,
-tuples and pairs. A deeper container shows only its type. The filter does
-not look into other objects, such as a template `Context` or an instance of
-an application class. The report shows their repr as Django shows it.
+tuples, pairs and other sequences. A deeper container shows only its type.
+The filter does not look into other objects, such as a template `Context`
+or an instance of an application class. The report shows their repr as
+Django shows it.
 
 They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`

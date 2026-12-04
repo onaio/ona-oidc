@@ -205,14 +205,25 @@ def is_namedtuple(value) -> bool:
 
 
 def is_other_sequence(value) -> bool:
-    """A sequence that the filter does not read, such as a ``deque``, a
-    ``UserList`` or a subclass of ``list`` or ``tuple``. Its repr shows each
-    item."""
+    """A sequence other than a ``list`` or a ``tuple``, such as a ``deque``,
+    a ``UserList`` or a form's ``ErrorList``. Its repr shows each item."""
     return (
         isinstance(value, (list, tuple, deque, UserList))
         and type(value) not in (list, tuple)
         and not is_namedtuple(value)
     )
+
+
+class TypedList(list):
+    """A list of the redacted items of another sequence. Its repr gives the
+    type of that sequence, such as ``<ErrorList: [...]>``."""
+
+    def __init__(self, type_name: str, items):
+        super().__init__(items)
+        self.type_name = type_name
+
+    def __repr__(self):
+        return f"<{self.type_name}: {super().__repr__()}>"
 
 
 def redirect_summary(response) -> str:

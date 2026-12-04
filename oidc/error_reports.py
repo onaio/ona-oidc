@@ -18,6 +18,7 @@ from oidc.error_report_redaction import (
     HIDDEN_NAMES,
     PARAMETER_NAMES,
     SUBSTITUTE,
+    TypedList,
     is_hidden_cookie,
     is_hidden_meta_name,
     is_named_pair,
@@ -45,8 +46,8 @@ def _not_shown(value) -> str:
 def _is_container(value) -> bool:
     return (
         isinstance(value, Mapping)
-        or type(value) in (list, tuple)
-        or is_namedtuple(value)
+        or isinstance(value, (list, tuple))
+        or is_other_sequence(value)
     )
 
 
@@ -118,7 +119,7 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return redact_text(value)
         if isinstance(value, (bytes, bytearray)):
             return redact_bytes(value)
-        if isinstance(value, ValuesView) or is_other_sequence(value):
+        if isinstance(value, ValuesView):
             # A value without its key cannot show which rule applies.
             return _not_shown(value)
         if isinstance(value, (set, frozenset, MappingView)):
@@ -152,7 +153,10 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
                     for name, item in zip(value._fields, value)
                 }
             )
-        return type(value)(self._cleanse(request, item, depth) for item in value)
+        items = [self._cleanse(request, item, depth) for item in value]
+        if type(value) in (list, tuple):
+            return type(value)(items)
+        return TypedList(type(value).__name__, items)
 
     def _cleanse_mapping(self, request, mapping, depth):
         """A plain dict of the entries. The repr of a mapping that is not a
