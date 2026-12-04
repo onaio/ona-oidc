@@ -576,8 +576,19 @@ class TestBuildStepUpUrl(TestCase):
     def test_a_missing_step_up_callback_fails_loudly(self):
         """Falling back to the login callback would strand every step-up
         there: it looks the state up in the login namespace and refuses."""
-        with self.assertRaises(ValueError):
-            build_step_up_url("login-only")
+        block = {k: v for k, v in KEYCLOAK["STEP_UP"].items() if k != "REDIRECT_URI"}
+        self.assertTrue(block)
+        self.assertTrue(KEYCLOAK["REDIRECT_URI"])
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+
+        with (
+            override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            patch("oidc.stepup.add_to_cache") as store,
+        ):
+            with self.assertRaisesMessage(ValueError, "REDIRECT_URI"):
+                build_step_up_url("kc")
+
+        store.assert_not_called()
 
 
 def flow_nonce(state):
