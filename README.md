@@ -310,9 +310,9 @@ the `_get_client` method of `BaseOpenIDConnectViewset`. Thus a client
 subclass that a viewset gives through `_get_client` does not apply to
 step-up.
 
-In `oidc.stepup`, in each other `oidc.stepup_` module and in
-`oidc.error_reports`, only the names that this README documents are
-public API. Other module-level names can change in any release. Thus
+In `oidc.stepup`, in each other `oidc.stepup_` module, in
+`oidc.error_reports` and in `oidc.error_report_redaction`, only the names
+that this README documents are public API. Other module-level names can change in any release. Thus
 `verify_subject` and `subject_binding` in `oidc.stepup_subject` are not
 public. Build each step-up callback on `StepUpCallbackMixin`, which calls
 them.
@@ -434,7 +434,9 @@ user must do the step-up again. Size the cache as
    `TOKEN`, for example `X-Step-Up-Token`. The header arrives in `META` as
    `HTTP_X_STEP_UP_TOKEN`, and Django error reports hide a `META` value
    whose name contains `TOKEN`. They show a header such as
-   `X-Step-Up-Grant`. Do not send the grant in the query string. Access
+   `X-Step-Up-Grant`. The reporter in
+   [Credentials in error reports](#credentials-in-error-reports) also
+   hides a header whose name contains `GRANT`. Do not send the grant in the query string. Access
    logs and error reports show the URL. Read the grant with
    `request.headers.get("X-Step-Up-Token")`, and call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
@@ -455,6 +457,7 @@ from oidc.stepup_grants import issue_grant
 from oidc.stepup_viewsets import StepUpCallbackMixin
 
 
+@sensitive_variables("binding", "context", "url", "state")
 def start_step_up(request, action):
     binding = secrets.token_urlsafe(32)
     context = {"user": request.user.pk, "action": action, "binding": binding}
@@ -484,6 +487,9 @@ class StepUpCallback(StepUpCallbackMixin, View):
     def on_step_up_verified(self, request, claims, context):
         return issue_grant(request.user.pk, context["action"])
 ```
+
+`start_step_up` hides the binding, the context, the URL and the state
+from error reports. The URL holds the state.
 
 A new flow replaces the binding, so only the latest flow in a session can
 complete. `start_step_up` stores the binding only after
@@ -816,35 +822,49 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 )
 ```
 
-They replace the values of `code`, `state`, `id_token` and `access_token`
-in those fields and in the POST parameters. They also replace them in each
-`META` value and request header that holds the URL or the query, such as
-`REQUEST_URI`, `X-Original-URI` or `Referer`. They do this only when `DEBUG`
-is off, as Django's filter does. They also hide each cookie
-value and the `SSO` header, which holds the library's bearer token. The
+They replace the values of `code`, `state`, `id_token`, `access_token`,
+`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret` and
+`session_state` in those fields and in the POST parameters. They also hide
+a parameter whose value holds a query with one of these names, such as
+`next=%2Fcb%3Fcode%3D...`. They also replace them in each `META` value and
+request header that holds the URL or the query, such as `REQUEST_URI`,
+`X-Original-URI` or `Referer`. They do this only when `DEBUG` is off, as
+Django's filter does. They also hide each cookie value, the `SSO` header,
+which holds the library's bearer token, the `CSRF_COOKIE` value in `META`
+and each header whose name contains `GRANT`, such as `X-Step-Up-Grant`. The
 report shows only the cookie names. A local that holds `request.COOKIES`
 also shows only the names.
 
 The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
-traceback variables, they also hide the value of each of these keys, and
-of `refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret` and
-`session_state`. They do this in a dict, in another mapping such as
-`request.headers`, or in a `(name, value)` pair. They do this also in sets,
-in dict views such as `request.META.items()`, in named tuples such as a
-`urlsplit` result, and in text that holds a URL or a query. A mapping that
-cannot be read shows only its type.
-A container more than three levels deep also shows only its type.
+traceback variables, they hide each variable with one of these names. They
+also hide the value of each key with one of these names, and of the
+session cookie, the CSRF cookie and `SSO`. They do this in a dict, in
+another mapping such as `request.headers`, in a `QueryDict`, or in a
+`(name, value)` pair. They do this also in sets, in dict views such as
+`request.META.items()`, in named tuples such as a `urlsplit` result, in a
+redirect response, and in text or bytes that hold a URL or a query. These
+show only their type: a dict values view, a mapping that cannot be read, a
+sequence other than a list or a tuple, such as a `deque`, and a value that
+the filter cannot read.
+
+The filter looks three levels deep into dicts, other mappings, lists,
+tuples and pairs. A deeper container shows only its type. The filter does
+not look into other objects, such as a template `Context` or an instance of
+an application class. The report shows their repr as Django shows it.
+
 They also hide the value of a request header there, if Django hides its
 `META` name. The key can be the `META`
 name, such as `HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such
 as `X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
 has this case: each part starts with a capital letter or a digit, and parts
-are joined with `-`. They also hide the value of an upper-case key that
-Django hides in its settings table, such as `CLIENT_SECRET` in a server's
-settings. Other keys, such as `auth_server` or `x-step-up-token`, show their
-values.
+are joined with `-`. Thus a key such as `Author` or `Keys` is also a header
+name, and Django's rule hides its value. They also hide the value of an
+upper-case key that Django hides in its settings table, such as
+`CLIENT_SECRET` in a server's settings. Other keys show their values, such
+as `auth_server`, `author`, `scope`, `CLIENT_ID`, `ISSUER` or
+`x-step-up-token`.
 
 The `oidc.W008` system check warns when step-up is configured and a
 setting does not name one of these classes or a subclass of it. A

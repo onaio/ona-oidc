@@ -12,6 +12,7 @@ from oidc.stepup_grants import issue_grant
 from oidc.stepup_viewsets import StepUpCallbackMixin
 
 
+@sensitive_variables("binding", "context", "url", "state")
 def start_step_up(request, action):
     binding = secrets.token_urlsafe(32)
     context = {"user": request.user.pk, "action": action, "binding": binding}

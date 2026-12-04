@@ -1,0 +1,377 @@
+"""Tests for module oidc.error_reports: names, shapes and failures"""
+
+import html
+import uuid
+from collections import UserList, deque
+from collections.abc import Mapping
+from types import SimpleNamespace
+from urllib.parse import parse_qsl, quote
+
+from django.core.cache import cache
+from django.http import HttpResponseRedirect, QueryDict
+from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.utils.datastructures import ImmutableList
+from django.views.debug import SafeExceptionReporterFilter
+
+from oidc.error_reports import (
+    CallbackExceptionReporter,
+    CallbackExceptionReporterFilter,
+)
+from tests.error_reports import escaped_frames, rendered_report, reported_locals
+from tests.readme_views import start_step_up
+from tests.stepup_fixtures import KEYCLOAK, SERVERS
+
+SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
+HIDDEN_NAMES = (
+    "code",
+    "state",
+    "id_token",
+    "access_token",
+    "refresh_token",
+    "code_verifier",
+    "nonce",
+    "grant",
+    "client_secret",
+    "session_state",
+)
+
+
+class _PairsMapping(Mapping):
+    """A mapping that gives ``pairs`` as its items. Its repr shows them."""
+
+    def __init__(self, pairs):
+        self.pairs = pairs
+
+    def __getitem__(self, key):
+        return dict(self.pairs)[key]
+
+    def __iter__(self):
+        return iter([key for key, _ in self.pairs])
+
+    def __len__(self):
+        return len(self.pairs)
+
+    def items(self):
+        return list(self.pairs)
+
+    def __repr__(self):
+        return f"<_PairsMapping {self.pairs!r}>"
+
+
+def _failing_exchange(values):
+    """Keeps the values in variables with these names, as a token exchange
+    does."""
+    code = values["code"]
+    nonce = values["nonce"]
+    scope = values["scope"]
+    auth_server = values["auth_server"]
+    del values
+    size = len(code + nonce + scope + auth_server)
+    raise RuntimeError("the application hook failed", size)
+
+
+def _values(*names):
+    return {name: f"{name}-{uuid.uuid4().hex}" for name in names}
+
+
+# The filters only redact when DEBUG is off, as in production.
+@override_settings(DEBUG=False)
+class TestErrorReportRedaction(SimpleTestCase):
+    """Each name and shape that can hold a credential is hidden. Values that
+    a reader needs stay."""
+
+    def setUp(self):
+        # Made at run time, so the report's source context cannot hold them.
+        self.code = f"code-{uuid.uuid4().hex}"
+        self.lang = f"lang-{uuid.uuid4().hex}"
+
+    def _request(self, uri="/stepup/callback", **extra):
+        request = RequestFactory().get(uri, **extra)
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        return request
+
+    def _report(self, request, local=None):
+        return html.unescape(rendered_report(request, CallbackExceptionReporter, local))
+
+    def test_a_lone_surrogate_in_text_does_not_stop_the_report(self):
+        """Text in a variable can hold a lone surrogate, which UTF-8 cannot
+        encode. The report still renders and hides the code."""
+        text = f"https://app.example/cb?code={self.code}&lang={self.lang}\udcff"
+
+        report = self._report(self._request(), text)
+
+        self.assertIn("the application hook failed", report)
+        self.assertNotIn(self.code, report)
+        self.assertIn(self.lang, report)
+
+    def test_an_error_in_the_filter_hides_the_value(self):
+        """A value that the filter cannot read shows only its type. The
+        report still renders."""
+        local = _PairsMapping([(["code"], self.code)])
+        self.assertIn(self.code, repr(local))
+
+        report = self._report(self._request(), local)
+
+        self.assertIn("the application hook failed", report)
+        self.assertIn("<_PairsMapping: not shown>", report)
+        self.assertNotIn(self.code, report)
+
+    def test_each_hidden_name_is_hidden_in_the_query_and_the_post(self):
+        """The request URL, the GET and POST parameters, ``QUERY_STRING``
+        and text in a variable. Other parameters, such as ``grant_type``,
+        stay."""
+        hidden = _values(*HIDDEN_NAMES)
+        shown = {"scope": "openid", "grant_type": "authorization_code"}
+        query = "&".join(f"{k}={v}" for k, v in (hidden | shown).items())
+        uri = f"/stepup/callback?{query}"
+        post = RequestFactory().post(f"/cb?{query}", hidden | shown)
+        post.exception_reporter_filter = CallbackExceptionReporterFilter()
+        for shape, request, local in (
+            ("GET", self._request(uri, REQUEST_URI=uri), None),
+            ("POST", post, None),
+            ("text", self._request(), f"https://app.example{uri}"),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                for value in hidden.values():
+                    self.assertNotIn(value, report)
+                self.assertIn("grant_type=authorization_code", report)
+                self.assertIn("scope=openid", report)
+
+    def test_a_query_dict_redacts_a_value_that_holds_the_query(self):
+        """Such as ``next`` after a login redirect, in the GET and POST
+        sections and in a variable. Other parameters stay."""
+        fields = {"next": f"/cb?code={self.code}", "lang": self.lang}
+        get = self._request("/login", data=fields)
+        post = RequestFactory().post("/login", fields)
+        post.exception_reporter_filter = CallbackExceptionReporterFilter()
+        self.assertEqual(get.GET["next"], fields["next"])
+        for shape, request, local in (
+            ("GET", get, None),
+            ("POST", post, None),
+            ("request.GET", get, get.GET),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                self.assertNotIn(self.code, report)
+                self.assertIn(self.lang, report)
+
+    def test_a_query_dict_below_the_depth_limit_is_not_shown(self):
+        """A ``QueryDict`` follows the depth rule of other containers."""
+        parameters = QueryDict(f"code={self.code}&lang={self.lang}")
+        nested = {"a": {"b": {"c": parameters}}}
+
+        report = self._report(self._request(), nested)
+
+        self.assertIn("'c': '<QueryDict: not shown>'", report)
+        self.assertNotIn(self.lang, report)
+
+    def test_an_encoded_copy_of_the_query_is_hidden(self):
+        """Such as ``next=%2Fcb%3Fcode%3D...`` in a login URL. The value that
+        holds it is hidden. The path stays."""
+        encoded = quote(f"/cb?code={self.code}", safe="")
+        self.assertNotIn("code=", encoded)
+        for shape, text, shown in (
+            (
+                "parameter",
+                f"/login?next={encoded}&lang={self.lang}",
+                f"/login?next={SUBSTITUTE}&lang={self.lang}",
+            ),
+            ("whole text", f"{encoded}&lang={self.lang}", None),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(self._request(), text)
+
+                self.assertNotIn(self.code, report)
+                if shown:
+                    self.assertIn(shown, report)
+
+    def test_a_copy_of_the_cookies_hides_the_session_and_csrf_cookies(self):
+        """Such as ``dict(request.COOKIES)``. The names come from the
+        settings. Other cookies stay."""
+        for session_name, csrf_name in (
+            ("sessionid", "csrftoken"),
+            ("appsession", "appcsrf"),
+        ):
+            hidden = _values(session_name, csrf_name, "SSO")
+            theme = f"theme-{uuid.uuid4().hex}"
+            cookie = "; ".join(f"{k}={v}" for k, v in hidden.items())
+            with (
+                self.subTest(session=session_name),
+                override_settings(
+                    SESSION_COOKIE_NAME=session_name, CSRF_COOKIE_NAME=csrf_name
+                ),
+            ):
+                request = self._request(HTTP_COOKIE=f"{cookie}; theme={theme}")
+                copy = dict(request.COOKIES)
+                self.assertEqual(copy[session_name], hidden[session_name])
+
+                report = self._report(request, copy)
+
+                for value in hidden.values():
+                    self.assertNotIn(value, report)
+                self.assertIn(theme, report)
+
+    def test_the_csrf_cookie_in_meta_is_hidden(self):
+        """The CSRF middleware puts the cookie value in ``META``."""
+        csrf = f"csrf-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        request = self._request(HTTP_X_TRACE_ID=trace)
+        request.META["CSRF_COOKIE"] = csrf
+        for shape, local in (("the META table", None), ("request.META", request.META)):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                self.assertNotIn(csrf, report)
+                self.assertIn(trace, report)
+
+    def test_a_header_whose_name_contains_grant_is_hidden(self):
+        """Such as ``X-Step-Up-Grant``. Django hides a name that contains
+        ``TOKEN``, but not ``GRANT``. Other headers stay."""
+        grant = f"grant-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        request = self._request(HTTP_X_STEP_UP_GRANT=grant, HTTP_X_TRACE_ID=trace)
+        self.assertEqual(request.headers["X-Step-Up-Grant"], grant)
+        for shape, local in (
+            ("the META table", None),
+            ("request.META", request.META),
+            ("request.headers", request.headers),
+            ("dict", dict(request.headers)),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                self.assertNotIn(grant, report)
+                self.assertIn(trace, report)
+
+    def test_a_dict_values_view_is_not_shown(self):
+        """The values lose their keys, so the filter cannot tell which one
+        to hide."""
+        values = {"code": self.code, "lang": self.lang}.values()
+
+        report = self._report(self._request(), values)
+
+        self.assertIn("<dict_values: not shown>", report)
+        self.assertNotIn(self.code, report)
+
+    def test_bytes_that_hold_the_query_are_redacted(self):
+        """Bytes and byte pairs get the rule for text and for pairs. Other
+        parameters stay."""
+        # Short, so that the report does not wrap the bytes in it.
+        lang = f"lang-{uuid.uuid4().hex[:8]}"
+        query = f"code={self.code}&lang={lang}".encode()
+        for shape, local in (
+            ("bytes", b"/cb?" + query),
+            ("bytearray", bytearray(query)),
+            ("byte pairs", parse_qsl(query)),
+        ):
+            with self.subTest(shape=shape):
+                self.assertIn(self.code, repr(local))
+
+                report = self._report(self._request(), local)
+
+                self.assertNotIn(self.code, report)
+                self.assertIn(lang, report)
+
+    def test_a_redirect_response_shows_its_url_redacted(self):
+        """The repr of a redirect shows the URL."""
+        response = HttpResponseRedirect(f"/cb?code={self.code}&lang={self.lang}")
+        self.assertIn(self.code, repr(response))
+
+        report = self._report(self._request(), response)
+
+        self.assertNotIn(self.code, report)
+        self.assertIn("HttpResponseRedirect", report)
+        self.assertIn(f"/cb?code={SUBSTITUTE}&lang={self.lang}", report)
+
+    def test_other_sequence_types_are_not_shown(self):
+        """Such as a ``deque``, a ``UserList`` or Django's
+        ``ImmutableList``. Their repr shows each item."""
+        pairs = [("code", self.code)]
+        for local in (deque(pairs), UserList(pairs), ImmutableList(pairs)):
+            name = type(local).__name__
+            with self.subTest(shape=name):
+                self.assertIn(self.code, repr(local))
+
+                report = self._report(self._request(), local)
+
+                self.assertNotIn(self.code, report)
+                self.assertIn(f"<{name}: not shown>", report)
+
+    def test_a_variable_with_a_hidden_name_is_hidden(self):
+        """Such as ``code`` or ``nonce`` in a frame. Other variables, such as
+        ``scope`` and ``auth_server``, stay."""
+        values = _values("code", "nonce", "scope", "auth_server")
+        frames = escaped_frames(
+            lambda: _failing_exchange(dict(values)), RuntimeError, "_failing_exchange"
+        )
+        self.assertEqual(frames[0].f_locals["code"], values["code"])
+
+        shown = dict(
+            CallbackExceptionReporterFilter().get_traceback_frame_variables(
+                self._request(), frames[0]
+            )
+        )
+
+        self.assertEqual(shown["code"], SUBSTITUTE)
+        self.assertEqual(shown["nonce"], SUBSTITUTE)
+        self.assertEqual(shown["scope"], values["scope"])
+        self.assertEqual(shown["auth_server"], values["auth_server"])
+
+    def test_values_a_reader_needs_stay(self):
+        """The rules hide credentials, not the setup that a reader checks."""
+        server = _values(
+            "CLIENT_ID", "ISSUER", "REDIRECT_URI", "JWKS_ENDPOINT", "SCOPE"
+        )
+        shown = _values("auth_server", "scope")
+        query = "&".join(f"{k}={v}" for k, v in shown.items())
+        with_query = self._request(f"/stepup/start?{query}")
+        # Only the request of the "GET" shape holds the values, so that each
+        # other shape shows them only through its variable.
+        for shape, request, local, values in (
+            ("server settings", self._request(), {"kc": server}, server),
+            ("dict", self._request(), shown, shown),
+            ("request.GET", self._request(), with_query.GET, shown),
+            ("URL text", self._request(), f"https://app.example/?{query}", shown),
+            ("GET", with_query, None, shown),
+        ):
+            with self.subTest(shape=shape):
+                report = self._report(request, local)
+
+                for value in values.values():
+                    self.assertIn(value, report)
+
+
+@override_settings(
+    DEBUG=False, OPENID_CONNECT_AUTH_SERVERS={**SERVERS, "keycloak": KEYCLOAK}
+)
+class TestReadmeStartReport(SimpleTestCase):
+    """The start view that README.md shows."""
+
+    def setUp(self):
+        self.addCleanup(cache.clear)
+
+    def test_the_start_view_hides_the_state_and_the_url(self):
+        """An error after ``build_step_up_url`` returns, such as a session
+        store that is down. The action stays."""
+
+        class _DownSession(dict):
+            def __setitem__(self, key, value):
+                raise ConnectionError("the session store is down")
+
+        request = SimpleNamespace(user=SimpleNamespace(pk=1), session=_DownSession())
+
+        frames = escaped_frames(
+            lambda: start_step_up(request, "reveal-key"),
+            ConnectionError,
+            "start_step_up",
+        )
+
+        state = frames[0].f_locals["state"]
+        self.assertIn(state, frames[0].f_locals["url"])
+        shown = reported_locals(frames[0])
+        for name in ("binding", "context", "url", "state"):
+            self.assertEqual(shown[name], SUBSTITUTE, name)
+        self.assertEqual(shown["action"], "reveal-key")
