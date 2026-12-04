@@ -5,121 +5,46 @@ the query. Django's report shows that query in the request URL, the GET
 parameters, ``QUERY_STRING`` and every request object in the traceback.
 """
 
-import re
-from collections.abc import Mapping, MappingView
-from typing import Optional
-from urllib.parse import parse_qsl, urlencode
+from collections.abc import Mapping, MappingView, ValuesView
 
 from django.http import HttpRequest
+from django.http.response import HttpResponseRedirectBase
 from django.utils.datastructures import MultiValueDict
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
 from rest_framework.request import Request
 
-#: Query parameters whose values a report replaces.
-CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
-# Keys whose values a report replaces in the traceback variables.
-_HIDDEN_KEYS = CALLBACK_PARAMETERS | {
-    "refresh_token",
-    "code_verifier",
-    "nonce",
-    "grant",
-    "client_secret",
-    "session_state",
-}
+from oidc.error_report_redaction import (
+    HIDDEN_NAMES,
+    SUBSTITUTE,
+    is_hidden_cookie,
+    is_hidden_meta_name,
+    is_named_pair,
+    is_namedtuple,
+    is_other_sequence,
+    meta_header_name,
+    redact_bytes,
+    redact_meta_value,
+    redact_parameters,
+    redact_text,
+    redact_uri,
+    redirect_summary,
+    text_of,
+)
 
-_SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # How deep a filter looks into containers. A deeper one shows only its type.
 _CONTAINER_DEPTH = 3
-# The SSO header carries the library's bearer JWT. Django's rule does not
-# match its name.
-_HIDDEN_META_KEYS = frozenset({"HTTP_SSO"})
-# A callback parameter at the start of a query or after a separator.
-_CALLBACK_ASSIGNMENT = re.compile(
-    "(?:^|[?&])(?:%s)=" % "|".join(map(re.escape, sorted(CALLBACK_PARAMETERS)))
-)
-#: A header name as ``request.headers`` gives it, such as ``Cookie`` or
-#: ``X-Step-Up-Token``. ``str.title()`` puts a capital after a digit, as in
-#: ``X-2Fa-Token``.
-_HEADER_NAME = re.compile(r"[A-Z0-9][A-Za-z0-9]*(?:-[A-Z0-9][A-Za-z0-9]*)*")
 
 
-def redact_query(query: str) -> str:
-    """``query`` with the values of :data:`CALLBACK_PARAMETERS` replaced."""
-    pairs = parse_qsl(query, keep_blank_values=True)
-    if not any(name in CALLBACK_PARAMETERS for name, _ in pairs):
-        return query
-    return urlencode(
-        [
-            (name, _SUBSTITUTE if name in CALLBACK_PARAMETERS else value)
-            for name, value in pairs
-        ],
-        safe="*",
-    )
-
-
-def redact_uri(uri: str) -> str:
-    """``uri`` with its query passed through :func:`redact_query`."""
-    path, separator, query = uri.partition("?")
-    return f"{path}{separator}{redact_query(query)}" if separator else uri
-
-
-def _redact_text(text: str) -> str:
-    """``text`` as a URI or as a query. Servers and proxies copy the request
-    line into many headers and variables, such as ``REQUEST_URI``,
-    ``X-Original-URI`` or ``Referer``."""
-    if not _CALLBACK_ASSIGNMENT.search(text):
-        return text
-    head, separator, _ = text.partition("?")
-    if separator and not _CALLBACK_ASSIGNMENT.search(head):
-        return redact_uri(text)
-    return redact_query(text)
-
-
-def redact_parameters(parameters: MultiValueDict) -> MultiValueDict:
-    """A copy of ``parameters`` with :data:`CALLBACK_PARAMETERS` replaced."""
-    if not any(name in parameters for name in CALLBACK_PARAMETERS):
-        return parameters
-    redacted = parameters.copy()
-    for name in CALLBACK_PARAMETERS & set(parameters):
-        redacted.setlist(name, [_SUBSTITUTE])
-    return redacted
-
-
-def _redact_meta_value(key, value):
-    if key in _HIDDEN_META_KEYS:
-        return _SUBSTITUTE
-    return _redact_text(value) if isinstance(value, str) else value
-
-
-def _meta_header_name(key) -> Optional[str]:
-    """The META name of a request header, such as ``HTTP_X_STEP_UP_TOKEN``
-    for ``X-Step-Up-Token``, or None for a key that names no header."""
-    if not isinstance(key, str):
-        return None
-    if key.startswith("HTTP_"):
-        return key
-    if _HEADER_NAME.fullmatch(key):
-        return "HTTP_" + key.upper().replace("-", "_")
-    return None
-
-
-def _is_named_pair(value) -> bool:
-    """A ``(name, value)`` tuple, such as an item of a ``parse_qsl`` result
-    or of ``request.GET.items()``. It holds what a dict entry holds."""
-    return type(value) is tuple and len(value) == 2 and isinstance(value[0], str)
-
-
-def _is_namedtuple(value) -> bool:
-    """Such as a ``urlsplit`` result, whose ``query`` can hold the code."""
-    return isinstance(value, tuple) and hasattr(type(value), "_fields")
+def _not_shown(value) -> str:
+    return f"<{type(value).__name__}: not shown>"
 
 
 def _is_container(value) -> bool:
     return (
         isinstance(value, Mapping)
         or type(value) in (list, tuple)
-        or _is_namedtuple(value)
+        or is_namedtuple(value)
     )
 
 
@@ -134,7 +59,7 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         meta = super().get_safe_request_meta(request)
         if not self.is_active(request):
             return meta
-        return {key: _redact_meta_value(key, value) for key, value in meta.items()}
+        return {key: redact_meta_value(key, value) for key, value in meta.items()}
 
     def get_post_parameters(self, request):
         parameters = super().get_post_parameters(request)
@@ -147,7 +72,18 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         cookies = super().get_safe_cookies(request)
         if not self.is_active(request):
             return cookies
-        return dict.fromkeys(cookies, _SUBSTITUTE)
+        return dict.fromkeys(cookies, SUBSTITUTE)
+
+    def get_traceback_frame_variables(self, request, tb_frame):
+        """Hides a variable whose name is in ``HIDDEN_NAMES``, such as
+        ``code`` or ``nonce``."""
+        variables = super().get_traceback_frame_variables(request, tb_frame)
+        if not self.is_active(request):
+            return variables
+        return {
+            name: SUBSTITUTE if name in HIDDEN_NAMES else value
+            for name, value in variables
+        }.items()
 
     def cleanse_special_types(self, request, value):
         return self._cleanse(request, value, depth=0)
@@ -158,19 +94,31 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         value = super().cleanse_special_types(request, value)
         if not self.is_active(request):
             return value
+        try:
+            return self._cleanse_active(request, value, depth)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # A report that fails to render is lost, so hide the value.
+            return _not_shown(value)
+
+    def _cleanse_active(self, request, value, depth):
         if isinstance(value, Request):
             # Its repr shows the full query, and it is not an HttpRequest.
             value = value._request
         if isinstance(value, HttpRequest):
             path = redact_uri(value.get_full_path())
             return f"<{type(value).__name__}: {value.method} {path!r}>"
-        if isinstance(value, MultiValueDict):
-            return redact_parameters(value)
+        if isinstance(value, HttpResponseRedirectBase):
+            return redirect_summary(value)
         cookies = getattr(request, "COOKIES", None)
         if cookies is not None and value is cookies:
-            return dict.fromkeys(value, _SUBSTITUTE)
+            return dict.fromkeys(value, SUBSTITUTE)
         if isinstance(value, str):
-            return _redact_text(value)
+            return redact_text(value)
+        if isinstance(value, (bytes, bytearray)):
+            return redact_bytes(value)
+        if isinstance(value, ValuesView) or is_other_sequence(value):
+            # A value without its key cannot show which rule applies.
+            return _not_shown(value)
         if isinstance(value, (set, frozenset, MappingView)):
             try:
                 value = list(value)
@@ -182,20 +130,27 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         if not _is_container(value):
             return value
         if depth >= _CONTAINER_DEPTH:
-            return f"<{type(value).__name__}: not shown>"
+            return _not_shown(value)
+        return self._cleanse_container(request, value, depth + 1)
+
+    def _cleanse_container(self, request, value, depth):
+        if isinstance(value, MultiValueDict):
+            return redact_parameters(
+                value, lambda item: self._cleanse(request, item, depth)
+            )
         if isinstance(value, Mapping):
-            return self._cleanse_mapping(request, value, depth + 1)
-        if _is_named_pair(value):
+            return self._cleanse_mapping(request, value, depth)
+        if is_named_pair(value):
             key, item = value
-            return (key, self._cleanse_entry(request, key, item, depth + 1))
-        if _is_namedtuple(value):
+            return (key, self._cleanse_entry(request, key, item, depth))
+        if is_namedtuple(value):
             return value._replace(
                 **{
-                    name: self._cleanse_entry(request, name, item, depth + 1)
+                    name: self._cleanse_entry(request, name, item, depth)
                     for name, item in zip(value._fields, value)
                 }
             )
-        return type(value)(self._cleanse(request, item, depth + 1) for item in value)
+        return type(value)(self._cleanse(request, item, depth) for item in value)
 
     def _cleanse_mapping(self, request, mapping, depth):
         """A plain dict of the entries. The repr of a mapping that is not a
@@ -211,10 +166,12 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
 
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``
-        or a ``parse_qs`` result, or ``request.META``."""
-        if key in _HIDDEN_KEYS or self._is_hidden_name(key):
-            return _SUBSTITUTE
-        return self._cleanse(request, _redact_meta_value(key, item), depth)
+        or a ``parse_qs`` result, ``request.META`` or a copy of
+        ``request.COOKIES``. A bytes key gets the rule for its text."""
+        name = text_of(key)
+        if name in HIDDEN_NAMES or is_hidden_cookie(name) or self._is_hidden_name(name):
+            return SUBSTITUTE
+        return self._cleanse(request, item, depth)
 
     def _is_hidden_name(self, key) -> bool:
         """Django's rule for settings and the META table, for an upper-case
@@ -223,12 +180,14 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         such as ``auth_server``, the rule would hide values on every page.
         ``cleanse_setting`` also applies the rule, but it makes a plain dict
         of a ``QueryDict``."""
+        if is_hidden_meta_name(key):
+            return True
         if isinstance(key, str) and key.isupper() and self.hidden_settings.search(key):
             return True
-        meta_name = _meta_header_name(key)
+        meta_name = meta_header_name(key)
         if meta_name is None:
             return False
-        return meta_name in _HIDDEN_META_KEYS or bool(
+        return is_hidden_meta_name(meta_name) or bool(
             self.hidden_settings.search(meta_name)
         )
 
