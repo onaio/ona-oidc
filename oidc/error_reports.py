@@ -64,6 +64,12 @@ def _redact_meta_value(key, value):
     return value
 
 
+def _is_named_pair(value) -> bool:
+    """A ``(name, value)`` tuple, such as an item of a ``parse_qsl`` result
+    or of ``request.GET.items()``. It holds what a dict entry holds."""
+    return type(value) is tuple and len(value) == 2 and isinstance(value[0], str)
+
+
 class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     """Hides callback credentials in ``META`` and in traceback variables.
 
@@ -108,6 +114,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
                     key: self._cleanse_entry(request, key, item, depth + 1)
                     for key, item in value.items()
                 }
+            if _is_named_pair(value):
+                key, item = value
+                return (key, self._cleanse_entry(request, key, item, depth + 1))
             return type(value)(
                 self._cleanse(request, item, depth + 1) for item in value
             )
@@ -115,10 +124,19 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
 
     def _cleanse_entry(self, request, key, item, depth):
         """A dict can hold the query parameters, such as ``request.GET.dict()``
-        or a ``parse_qs`` result."""
-        if key in CALLBACK_PARAMETERS:
+        or a ``parse_qs`` result, or ``request.META``."""
+        if key in CALLBACK_PARAMETERS or self._is_hidden_name(key):
             return _SUBSTITUTE
         return self._cleanse(request, _redact_meta_value(key, item), depth)
+
+    def _is_hidden_name(self, key) -> bool:
+        """Django's rule for the settings and the META table. It hides
+        ``HTTP_X_STEP_UP_TOKEN``. ``cleanse_setting`` also applies it, but
+        it makes a plain dict of a ``QueryDict``."""
+        try:
+            return bool(self.hidden_settings.search(key))
+        except TypeError:
+            return False
 
 
 class CallbackExceptionReporter(ExceptionReporter):

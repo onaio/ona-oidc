@@ -378,6 +378,8 @@ class TestHasPassed(TestCase):
     """Tests for function has_passed"""
 
     def test_a_future_deadline_has_not_passed(self):
+        """The positive half of the checks below. An entry with time left
+        stays valid."""
         self.assertFalse(has_passed(time.time() + 60))
 
     def test_a_past_or_unusable_deadline_has_passed(self):

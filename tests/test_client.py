@@ -9,10 +9,10 @@ import sys
 import threading
 import time
 import traceback
-import unittest
+import warnings
 from itertools import product
 from unittest.mock import MagicMock, patch
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
@@ -46,7 +46,10 @@ from oidc.client import (
     set_login_binding_timeout,
     state_cache_key,
 )
+from oidc.stepup import _step_up_state_key, build_step_up_url
+from tests.caches import needs_test_redis
 from tests.error_reports import escaped_frames, reported_locals
+from tests.test_stepup import KEYCLOAK
 
 #: A nonce with the shape that ``login()`` generates.
 LOGIN_NONCE = "n" * 43
@@ -1585,6 +1588,18 @@ class NonceLookupTestCase(TestCase):
         self.assertEqual(self.decode(LOGIN_NONCE)["sub"], "1")
         self.assertIsNone(cache.get(LOGIN_NONCE))
 
+    def test_the_nonce_login_sends_is_spent_once(self, *_mocks):
+        """The other tests mock ``secrets.token_urlsafe``. Here login makes
+        its own nonce, so the shape check must accept what login sends."""
+        url = OpenIDClient("default").login().url
+        nonce = parse_qs(urlparse(url).query)["nonce"][0]
+        self.assertEqual(cache.get(nonce)["auth_server"], "default")
+
+        self.assertEqual(self.decode(nonce)["sub"], "1")
+        self.assertIsNone(cache.get(nonce))
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode(nonce)
+
     def test_an_expected_nonce_skips_the_login_cache(self, *_mocks):
         """A match passes, a mismatch or a missing nonce fails, and the
         login entry stays in each case."""
@@ -2319,9 +2334,7 @@ class DatabaseConcurrentClaimLoginBindingTestCase(
         cache.clear()
 
 
-@unittest.skipUnless(
-    os.environ.get("OIDC_TEST_REDIS_URL"), "OIDC_TEST_REDIS_URL is not set"
-)
+@needs_test_redis
 class RedisConcurrentClaimLoginBindingTestCase(_ConcurrentClaimsMixin, TestCase):
     """Tests for method claim_login_binding"""
 
@@ -2399,6 +2412,16 @@ class CheckLoginBindingCacheTestCase(TestCase):
             check_login_binding_cache()
 
 
+class FixedPkceClient(OpenIDClient):
+    """A client that makes its PKCE values under the public names."""
+
+    def generate_pkce_code_verifier(self):
+        return "v" * 43
+
+    def generate_pkce_code_challenge(self, code_verifier):
+        return f"challenge-of-{code_verifier}"
+
+
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
 class DeprecatedPkceNamesTestCase(TestCase):
     """The PKCE helpers were renamed. The old names stay for one release."""
@@ -2414,3 +2437,28 @@ class DeprecatedPkceNamesTestCase(TestCase):
 
         self.assertEqual(len(verifier), client.pkce_code_verifier_length)
         self.assertEqual(challenge, client.generate_pkce_code_challenge(verifier))
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={**OPENID_CONNECT_AUTH_SERVERS, "kc": KEYCLOAK}
+    )
+    def test_login_and_step_up_call_the_public_names(self):
+        """An override of a public name sets the challenge in both URLs and
+        the verifier in both cache entries. A call to an old name raises
+        here, because its warning is an error."""
+        verifier = "v" * 43
+        challenge = f"challenge-of-{verifier}"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            login_url = FixedPkceClient("pkce").login().url
+            with patch("oidc.stepup.OpenIDClient", FixedPkceClient):
+                step_up_url, state = build_step_up_url("kc")
+
+        login_query = parse_qs(urlparse(login_url).query)
+        self.assertEqual(login_query["code_challenge"], [challenge])
+        self.assertEqual(cache.get(state_cache_key(login_query["state"][0])), verifier)
+        step_up_query = parse_qs(urlparse(step_up_url).query)
+        self.assertEqual(step_up_query["code_challenge"], [challenge])
+        self.assertEqual(
+            cache.get(_step_up_state_key(state))["code_verifier"], verifier
+        )

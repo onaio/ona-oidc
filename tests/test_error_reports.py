@@ -1,8 +1,9 @@
 """Tests for module oidc.error_reports"""
 
+import html
 import sys
 import uuid
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.functional import SimpleLazyObject
@@ -21,10 +22,6 @@ from tests.test_stepup import SERVERS
 
 def _failing_hook(request):
     raise RuntimeError("the application hook failed")
-
-
-def _unavailable_session_store():
-    raise ConnectionError("the session store is down")
 
 
 def _rendered_report(request, reporter_class, hook_argument=None) -> str:
@@ -108,6 +105,20 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
+    def test_an_evaluated_lazy_request_in_a_frame_is_redacted(self):
+        """A lazy object takes the class of what it wraps, so the request
+        check finds the request in it."""
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        lazy = SimpleLazyObject(lambda: request)
+        self.assertEqual(lazy.method, "GET")
+        self.assertIn(self.code, repr(lazy))
+
+        report = _rendered_report(request, CallbackExceptionReporter, lazy)
+
+        self.assertNotIn(self.code, report)
+        self.assertNotIn(self.state, report)
+        self.assertIn("<SimpleLazyObject: GET", html.unescape(report))
+
     def test_a_request_inside_a_frame_container_is_redacted(self):
         """DRF's exception handler keeps the request in a context dict."""
         request = self._get_callback(CallbackExceptionReporterFilter)
@@ -154,21 +165,68 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(self.state, report)
                 self.assertIn("swahili", report)
 
+    def test_a_list_of_parameter_pairs_in_a_frame_is_redacted(self):
+        """Such as a ``parse_qsl`` result or ``list(request.GET.items())``.
+        Other parameters stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
+        query = f"code={self.code}&state={self.state}&lang={lang}"
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for source, pairs in (
+            ("parse_qsl", parse_qsl(query)),
+            ("GET.items", list(RequestFactory().get(f"/cb?{query}").GET.items())),
+        ):
+            with self.subTest(source=source):
+                self.assertIn(("code", self.code), pairs)
+
+                report = _rendered_report(request, CallbackExceptionReporter, pairs)
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn(lang, report)
+
+    def test_a_hidden_name_in_a_meta_dict_in_a_frame_is_redacted(self):
+        """Django hides a META value whose name contains TOKEN, such as the
+        grant header that the README names, but only in its META table. A
+        local that holds META gets the same rule. Other headers stay."""
+        grant = f"grant-{uuid.uuid4().hex}"
+        trace = f"trace-{uuid.uuid4().hex}"
+        meta = (
+            RequestFactory()
+            .get("/gated", HTTP_X_STEP_UP_TOKEN=grant, HTTP_X_TRACE_ID=trace)
+            .META
+        )
+        self.assertEqual(meta["HTTP_X_STEP_UP_TOKEN"], grant)
+        request = self._get_callback(CallbackExceptionReporterFilter)
+
+        report = _rendered_report(request, CallbackExceptionReporter, meta)
+
+        self.assertNotIn(grant, report)
+        self.assertIn(trace, report)
+
     def test_a_lazy_object_that_raises_does_not_stop_the_report(self):
         """Such as ``request.user`` when the session store is down. A type
         check on it runs its setup again, which raises in the reporter, and
         the report is then not made."""
         request = self._get_callback(CallbackExceptionReporterFilter)
-        user = SimpleLazyObject(_unavailable_session_store)
+        # Made at run time, so only the evaluated setup can show it. With no
+        # space, the report does not wrap it.
+        outage = f"session-store-{uuid.uuid4().hex}-is-down"
+
+        def unavailable_session_store():
+            raise ConnectionError(outage)
+
+        user = SimpleLazyObject(unavailable_session_store)
 
         report = _rendered_report(request, CallbackExceptionReporter, user)
 
         self.assertIn("while evaluating", report)
-        self.assertIn("RuntimeError", report)
+        self.assertIn(f"ConnectionError({outage!r})", html.unescape(report))
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
+        """A provider that returns with form_post puts both in the POST
+        parameters."""
         request = RequestFactory().post(
             "/stepup/callback", {"code": self.code, "state": self.state}
         )

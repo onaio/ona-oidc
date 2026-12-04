@@ -2,10 +2,12 @@
 
 import json
 import math
+import re
 import time
 import unittest
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -14,6 +16,7 @@ from django.core.cache.backends.base import InvalidCacheKey
 from django.test import TestCase
 from django.test.utils import override_settings
 
+from oidc import stepup
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
     STEP_UP_STATE_TTL,
@@ -34,8 +37,10 @@ from oidc.stepup import (
     verify_email_verified,
     verify_subject,
 )
-from tests.caches import TEST_REDIS_URL, use_test_redis
+from tests.caches import needs_test_redis, use_test_redis
 from tests.error_reports import escaped_frames, reported_locals
+
+README_PATH = Path(__file__).resolve().parent.parent / "README.md"
 
 
 def _any_session(context):
@@ -576,8 +581,19 @@ class TestBuildStepUpUrl(TestCase):
     def test_a_missing_step_up_callback_fails_loudly(self):
         """Falling back to the login callback would strand every step-up
         there: it looks the state up in the login namespace and refuses."""
-        with self.assertRaises(ValueError):
-            build_step_up_url("login-only")
+        block = {k: v for k, v in KEYCLOAK["STEP_UP"].items() if k != "REDIRECT_URI"}
+        self.assertTrue(block)
+        self.assertTrue(KEYCLOAK["REDIRECT_URI"])
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+
+        with (
+            override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            patch("oidc.stepup.add_to_cache") as store,
+        ):
+            with self.assertRaisesMessage(ValueError, "REDIRECT_URI"):
+                build_step_up_url("kc")
+
+        store.assert_not_called()
 
 
 def flow_nonce(state):
@@ -1310,7 +1326,7 @@ class TestRedeemStepUp(TestCase):
         self.assertEqual(cache.get(shared), record)
 
 
-@unittest.skipUnless(TEST_REDIS_URL, "OIDC_TEST_REDIS_URL is not set")
+@needs_test_redis
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestRedeemStepUpOnRedis(TestCase):
     """Single use of the state on a cache that other processes share."""
@@ -2361,3 +2377,17 @@ class TestClaimMappedOntoTheEmailField(TestCase):
             self.assertEqual(
                 verify_email_verified("kc", claims, "ana", config), (True, "")
             )
+
+
+class TestPublicNames(unittest.TestCase):
+    """README.md says that only the names it documents are public."""
+
+    def test_each_exported_name_is_in_the_readme(self):
+        """A name in ``__all__`` that the README does not document would be
+        public in one place and not in the other."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        self.assertIn("build_step_up_url", stepup.__all__)
+
+        for name in stepup.__all__:
+            with self.subTest(name=name):
+                self.assertRegex(readme, rf"\b{re.escape(name)}\b")
