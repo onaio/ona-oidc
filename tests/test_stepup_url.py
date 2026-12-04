@@ -647,13 +647,6 @@ class TestBuildStepUpUrl(TestCase):
         with self.assertRaises(CacheWriteFailed):
             build_step_up_url("kc")
 
-    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
-    def test_a_state_the_cache_acknowledged_and_did_not_keep_is_not_returned(self):
-        """The add reports success, so only a read of the state shows that
-        the callback would answer with state_unknown."""
-        with self.assertRaises(CacheWriteFailed):
-            build_step_up_url("kc")
-
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "kc": {

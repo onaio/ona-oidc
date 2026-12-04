@@ -356,26 +356,18 @@ class TestAddToCache(TestCase):
         with self.assertRaises(CacheWriteFailed):
             add_to_cache("new-key", "value", 60, "step-up grant")
 
-    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.ForgetfulCache"}})
-    def test_a_write_the_cache_does_not_keep_is_a_failed_write(self):
-        """The entry is read back. A cache with ``default_noreply``, or one
-        that drops the entry at once, reports success for it."""
-        with self.assertRaises(CacheWriteFailed):
+    def test_a_confirmed_write_is_not_read_back(self):
+        """A read can go to a replica that does not have the entry yet, as
+        with a database cache behind a primary and replica router. So the
+        result of add is trusted, and a read that fails does not refuse the
+        write."""
+        with patch(
+            "oidc.utils.cache.get", side_effect=ConnectionError("replica")
+        ) as read:
             add_to_cache("new-key", "value", 60, "step-up grant")
 
-    def test_a_read_back_that_fails_is_a_failed_write(self):
-        """The add succeeds and the read raises, as for a lost connection.
-        The log gives only the error type, because the message can contain
-        the key."""
-        with (
-            patch("oidc.utils.cache.get", side_effect=ConnectionError("secret-key")),
-            self.assertLogs("oidc.utils", "ERROR") as logs,
-            self.assertRaises(CacheWriteFailed),
-        ):
-            add_to_cache("secret-key", "value", 60, "step-up grant")
-
-        self.assertEqual(cache.get("secret-key"), "value")
-        self.assertNotIn("secret-key", "".join(logs.output))
+        read.assert_not_called()
+        self.assertEqual(cache.get("new-key"), "value")
 
     @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
     def test_a_backend_error_is_logged_without_its_message(self):

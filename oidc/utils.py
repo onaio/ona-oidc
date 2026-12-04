@@ -169,16 +169,14 @@ def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
     return value if minimum <= value <= maximum else None
 
 
-#: What :func:`add_to_cache` reads for an entry that the cache did not keep.
-_ABSENT = object()
-
-
 def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
     """Store a new cache entry, or raise :class:`CacheWriteFailed`.
 
-    The entry is read back after the write. A cache with
-    ``default_noreply``, or one that drops the entry at once, reports
-    success for a write that it does not keep.
+    The result of ``add`` is trusted, and the entry is not read back. A read
+    can go to a replica that does not have the entry yet. The ``oidc.E003``
+    system check and ``build_step_up_url`` refuse a cache that reports
+    success for a write that it does not keep, such as the dummy cache or
+    one with ``default_noreply``.
 
     An error from the backend, such as a lost connection, raises
     :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
@@ -186,9 +184,7 @@ def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
     because the message can contain the key.
     """
     try:
-        stored = cache.add(key, value, timeout) and (
-            cache.get(key, _ABSENT) is not _ABSENT
-        )
+        stored = cache.add(key, value, timeout)
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("could not store the %s (%s)", what, type(error).__name__)
         raise CacheWriteFailed(f"the cache did not store the {what}") from None
