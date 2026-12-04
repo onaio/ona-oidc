@@ -17,6 +17,7 @@ from oidc.utils import (
     authenticate_sso,
     email_claim_is_unverified,
     get_login_query_param_allowlist,
+    has_passed,
     is_safe_login_redirect,
     is_token,
     new_token,
@@ -362,6 +363,19 @@ class TestAddToCache(TestCase):
         )
         self.assertNotIn("secret-key", str(raised.exception))
         self.assertIsNone(raised.exception.__cause__)
+
+
+class TestHasPassed(TestCase):
+    """Tests for function has_passed"""
+
+    def test_a_future_deadline_has_not_passed(self):
+        self.assertFalse(has_passed(time.time() + 60))
+
+    def test_a_past_or_unusable_deadline_has_passed(self):
+        """An unusable deadline cannot show that an entry is still valid."""
+        for deadline in (time.time() - 1, None, True, "9999999999", float("nan")):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
 
 
 class TestTokens(TestCase):

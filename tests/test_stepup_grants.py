@@ -1,5 +1,6 @@
 """Tests for module oidc.stepup_grants"""
 
+import time
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -144,6 +145,33 @@ class TestGrants(TestCase):
             patch("oidc.stepup_grants.cache.delete", return_value=True),
         ):
             self.assertFalse(spend_grant(1, "reveal-key", grant))
+
+    def test_a_grant_that_expires_after_the_read_never_spends(self):
+        """The same backends acknowledge the delete of an entry that expired
+        between the read and the delete."""
+        grant = issue_grant(1, "reveal-key")
+        clock = patch("time.time", return_value=time.time() + grant_ttl() + 1)
+        self.addCleanup(clock.stop)
+        acknowledged = []
+        real_delete = cache.delete
+
+        def delete_after_the_deadline(key, *args, **kwargs):
+            clock.start()
+            acknowledged.append(real_delete(key, *args, **kwargs))
+            return acknowledged[-1]
+
+        with patch.object(cache, "delete", side_effect=delete_after_the_deadline):
+            spent = spend_grant(1, "reveal-key", grant)
+
+        self.assertEqual(acknowledged, [True])
+        self.assertFalse(spent)
+
+    def test_a_grant_stored_without_a_deadline_never_spends(self):
+        """A record with no expiry cannot show that it is still valid."""
+        grant = issue_grant(1, "reveal-key")
+        cache.set(_grant_key(1, "reveal-key", grant), True, 300)
+
+        self.assertFalse(spend_grant(1, "reveal-key", grant))
 
     @override_settings(
         CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}}

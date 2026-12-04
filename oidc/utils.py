@@ -2,6 +2,7 @@ import logging
 import math
 import re
 import secrets
+import time
 from typing import Any, Iterable, Optional
 
 from django.conf import settings
@@ -172,6 +173,18 @@ def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
         raise CacheWriteFailed(f"the cache did not store the {what}") from None
     if not stored:
         raise CacheWriteFailed(f"the cache did not store the {what}")
+
+
+def has_passed(deadline: Any) -> bool:
+    """Whether ``deadline``, a time stored in a cache entry, has passed.
+
+    Django's database, file and local-memory caches acknowledge the delete of
+    an expired entry. A caller that spends an entry with a delete checks this
+    after the delete. A missing or unusable deadline counts as passed.
+    """
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        return True
+    return not math.isfinite(deadline) or time.time() >= deadline
 
 
 _TOKEN_BYTES = 32

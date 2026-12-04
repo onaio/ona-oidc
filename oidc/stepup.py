@@ -45,6 +45,7 @@ from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
     email_claim_is_unverified,
+    has_passed,
     is_token,
     new_token,
     parse_seconds,
@@ -184,6 +185,7 @@ def build_step_up_url(
     challenge = client.generate_pkce_code_challenge(verifier)
     state = new_token()
     nonce = new_token()
+    started_at = time.time()
     url = _authorization_url(
         client, config, satisfied_by, redirect_uri, state, nonce, challenge
     )
@@ -194,7 +196,8 @@ def build_step_up_url(
             "code_verifier": verifier,
             "context": context or {},
             _STATE_SERVER: auth_server,
-            "started_at": time.time(),
+            "started_at": started_at,
+            "expires_at": started_at + STEP_UP_STATE_TTL,
             "nonce": nonce,
             # The token request must send the URI that this request sent.
             "redirect_uri": redirect_uri,
@@ -344,6 +347,9 @@ def redeem_step_up(
     # state, only one goes on to exchange.
     if not _delete_state(key):
         logger.warning("step-up: state already consumed")
+        return None, context, "state_unknown"
+    if has_passed(stashed.get("expires_at")):
+        logger.warning("step-up: the state expired before it was spent")
         return None, context, "state_unknown"
     # A provider that refuses or a user who cancels returns ``error`` and no
     # code. The flow is over, so the state is spent, but no token request is

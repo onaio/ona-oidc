@@ -15,6 +15,7 @@ from django.test.utils import override_settings
 
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
+    STEP_UP_STATE_TTL,
     CacheWriteFailed,
     _step_up_state_key,
     binds_to_email_field,
@@ -597,6 +598,49 @@ class TestRedeemStepUp(TestCase):
                 self.assertEqual(reason, "state_unknown")
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
+
+    def test_a_state_that_expires_during_the_context_check_is_refused(self):
+        """Database, file and local-memory caches acknowledge the delete of an
+        expired entry, so the delete alone would let the code be exchanged
+        after the state's deadline."""
+        _, state = build_step_up_url("kc")
+        clock = patch("time.time", return_value=time.time() + STEP_UP_STATE_TTL + 1)
+        self.addCleanup(clock.stop)
+        acknowledged = []
+        real_delete = cache.delete
+
+        def late_context_check(context):
+            clock.start()
+            return None
+
+        def recording_delete(key, *args, **kwargs):
+            acknowledged.append(real_delete(key, *args, **kwargs))
+            return acknowledged[-1]
+
+        with (
+            patch.object(cache, "delete", side_effect=recording_delete),
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as exchange,
+        ):
+            claims, _, reason = redeem_step_up(
+                "kc", "code", state, check_context=late_context_check
+            )
+
+        self.assertEqual(acknowledged, [True])
+        self.assertEqual((claims, reason), (None, "state_unknown"))
+        exchange.assert_not_called()
+
+    def test_a_state_stored_without_a_deadline_is_refused(self):
+        """A record with no expiry cannot show that it is still valid."""
+        _, state = build_step_up_url("kc")
+        key = _step_up_state_key(state)
+        entry = {k: v for k, v in cache.get(key).items() if k != "expires_at"}
+        cache.set(key, entry, 300)
+
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+
+        self.assertEqual((claims, reason), (None, "state_unknown"))
 
     def test_the_state_is_single_use(self):
         """An outstanding state is a live authorisation; spending it twice
