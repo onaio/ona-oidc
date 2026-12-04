@@ -691,6 +691,11 @@ They replace the values of `code`, `state`, `id_token` and `access_token`
 in those fields, in `REQUEST_URI`, `RAW_URI` and the POST parameters, and
 only when `DEBUG` is off, as Django's filter does.
 
+The settings apply to every error report of the application, not only to
+the callback. Each report thus hides the values of these parameters on
+every page, for example `state` in `/orders?state=pending`. It also hides
+them in a dict in the traceback variables that has one of these keys.
+
 The `oidc.W008` system check warns when step-up is configured and a
 setting does not name one of these classes or a subclass of it. A
 `reporter_class` that you set on `AdminEmailHandler` in `LOGGING` replaces
