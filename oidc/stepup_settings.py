@@ -110,8 +110,9 @@ def deployment_problems() -> List[str]:
     popup_origin = getattr(settings, "STEP_UP_POPUP_ORIGIN", None)
     if popup_origin and origin_of(popup_origin) is None:
         problems.append(
-            "STEP_UP_POPUP_ORIGIN must be an http or https origin, such as "
-            "https://app.example"
+            "STEP_UP_POPUP_ORIGIN must be an http or https URL with a valid "
+            "host, no credentials and no space or control character, such as "
+            "https://app.example. Only its origin is used"
         )
     # None and "" select the default, as grant_ttl() reads them.
     configured_ttl = getattr(settings, "STEP_UP_GRANT_TTL", None)
@@ -144,7 +145,7 @@ def _authorization_endpoint_problem(server) -> Optional[str]:
         return endpoint_query_problem(endpoint)
     return (
         "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
-        "valid host, no credentials and no space at either end"
+        "valid host, no credentials and no space or control character"
     )
 
 
@@ -154,8 +155,8 @@ def _token_endpoint_problem(server) -> Optional[str]:
         return None
     return (
         "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space at either end, because step-up uses "
-        "the code flow"
+        "host, no credentials and no space or control character, because "
+        "step-up uses the code flow"
     )
 
 
@@ -165,8 +166,8 @@ def _jwks_endpoint_problem(server) -> Optional[str]:
         return None
     return (
         "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space at either end, because step-up "
-        "verifies the ID token with its keys"
+        "host, no credentials and no space or control character, because "
+        "step-up verifies the ID token with its keys"
     )
 
 

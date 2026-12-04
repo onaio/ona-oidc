@@ -264,10 +264,9 @@ refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
 URLs, and the provider client must allow the code flow. The server must
 also set `ISSUER` (see [ID token validation](#id-token-validation)). The
 callback gets the keys that verify the ID token from `JWKS_ENDPOINT`.
-Each URL must have
-a valid host, no user name or password, and no space at either end. The
-`oidc.E003` system check and `build_step_up_url` refuse a URL that does
-not.
+Each URL must have a valid host, no user name or password, and no space
+or control character anywhere. The `oidc.E003` system check and
+`build_step_up_url` refuse a URL that does not.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
@@ -307,7 +306,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space at either end. It must not go to the login callback. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space or control character. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no spaces. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
@@ -485,7 +484,10 @@ A step-up callback built on `StepUpCallbackMixin` answers with a page
 that posts the result to the window that opened it. Set
 `STEP_UP_POPUP_ORIGIN` to the origin of that window, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
-When neither gives an http or https origin, `step_up_popup_callback`
+Each is an http or https URL with a valid host, no user name or password
+and no space or control character, such as `https://app.example`. Only the
+origin of the URL is used. When neither gives such a URL,
+`step_up_popup_callback`
 answers with a 500 error before it reads the state. The state stays
 unused and no hook runs. The `oidc.W004` system check warns when step-up
 is configured and `STEP_UP_POPUP_ORIGIN` is not set. Only the popup

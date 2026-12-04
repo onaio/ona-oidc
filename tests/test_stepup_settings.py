@@ -76,6 +76,19 @@ BROKEN = {
     ),
     "a cache that does not wait for replies": _case(CACHES=_NO_REPLY),
     "a popup origin that is not an origin": _case(STEP_UP_POPUP_ORIGIN="*"),
+    "a padded popup origin": _case(STEP_UP_POPUP_ORIGIN="https://app.example "),
+    "a REDIRECT_URI with a tab": _case(
+        _with_step_up(REDIRECT_URI="https://app.example/step\tup/callback")
+    ),
+    "a TOKEN_ENDPOINT with a space in its path": _case(
+        _with_server(TOKEN_ENDPOINT="https://kc.example/realms/r/to ken")
+    ),
+    "a JWKS_ENDPOINT with a NUL": _case(
+        _with_server(JWKS_ENDPOINT="https://kc.example/realms/r/certs\x00")
+    ),
+    "an AUTHORIZATION_ENDPOINT with a line break in its query": _case(
+        _with_server(AUTHORIZATION_ENDPOINT="https://kc.example/auth?p=a\nb")
+    ),
     "a grant TTL over a day": _case(STEP_UP_GRANT_TTL=10**6),
     "a NONCE_CACHE_TIMEOUT of None": _case(_with_server(NONCE_CACHE_TIMEOUT=None)),
     "a PKCE_CODE_CHALLENGE_TIMEOUT of None": _case(

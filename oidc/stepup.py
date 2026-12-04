@@ -581,8 +581,9 @@ def render_step_up_popup(
     ``target_origin`` is never ``*``. Whatever the application passes back is
     a credential for the gated action, and a permissive target hands it to any
     page listening. Returns empty unless ``target_origin`` is an http or
-    https URL, such as ``https://app.example``, with no credentials and no
-    host that is clearly invalid. So a caller can refuse loudly
+    https URL, such as ``https://app.example``, with no credentials, no
+    space or control character and no host that is clearly invalid. So a
+    caller can refuse loudly
     rather than ship a page whose ``postMessage`` throws inside a popup where
     nobody sees it, or posts to anyone. Only the origin of the URL is used.
 

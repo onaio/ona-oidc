@@ -131,10 +131,19 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
     return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
+def has_space_or_control(value: str) -> bool:
+    """Whether ``value`` holds a space or an ASCII control character.
+    ``urlsplit`` drops a tab or a line break anywhere, and a control
+    character at the start, so the parts that it gives can pass where the
+    text does not. The provider gets the text."""
+    return any(char.isspace() or char < " " or char == "\x7f" for char in value)
+
+
 def is_http_url(value: Any) -> bool:
-    """Whether ``value`` is an absolute http or https URL with no space at
-    either end, no credentials and no host that is clearly invalid."""
-    if not isinstance(value, str) or value != value.strip():
+    """Whether ``value`` is an absolute http or https URL with no space or
+    control character, no credentials and no host that is clearly
+    invalid."""
+    if not isinstance(value, str) or has_space_or_control(value):
         return False
     try:
         parts = urlsplit(value)
@@ -217,23 +226,14 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
 
 
 def origin_of(value: Any) -> Optional[str]:
-    """The ``scheme://host[:port]`` of an http or https URL, or None.
+    """The ``scheme://host[:port]`` of a URL that :func:`is_http_url`
+    accepts, or None.
 
     A path is dropped, as browsers drop it from a ``postMessage`` target.
     """
-    if not isinstance(value, str):
+    if not is_http_url(value):
         return None
-    try:
-        parts = urlsplit(value.strip())
-        port = parts.port
-    except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None
-    bracketed = "[" in parts.netloc
-    if "@" in parts.netloc or port == 0:
-        return None
-    if not host_is_usable(parts.hostname, bracketed):
-        return None
-    host = f"[{parts.hostname}]" if bracketed else parts.hostname
+    parts = urlsplit(value)
+    host = f"[{parts.hostname}]" if "[" in parts.netloc else parts.hostname
+    port = parts.port
     return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
