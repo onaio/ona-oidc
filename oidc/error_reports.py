@@ -100,10 +100,12 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return redact_parameters(value)
         if depth < _CONTAINER_DEPTH and type(value) in (dict, list, tuple):
             # A local can hold the request in a container, as the context dict
-            # of DRF's exception handler does.
+            # of DRF's exception handler does, or hold request.META itself.
             if isinstance(value, dict):
                 return {
-                    key: self._cleanse(request, item, depth + 1)
+                    key: self._cleanse(
+                        request, _redact_meta_value(key, item), depth + 1
+                    )
                     for key, item in value.items()
                 }
             return type(value)(

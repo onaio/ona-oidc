@@ -124,6 +124,20 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
 
+    def test_request_meta_in_a_frame_is_redacted(self):
+        """A local can hold ``request.META``, whose ``QUERY_STRING`` and raw
+        URIs carry the full query."""
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        meta = request.META
+        self.assertIn(self.code, meta["QUERY_STRING"])
+        self.assertIn(self.code, meta["REQUEST_URI"])
+
+        report = _rendered_report(request, CallbackExceptionReporter, meta)
+
+        self.assertNotIn(self.code, report)
+        self.assertNotIn(self.state, report)
+        self.assertIn("lang=sw", report)
+
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
         request = RequestFactory().post(
             "/stepup/callback", {"code": self.code, "state": self.state}
