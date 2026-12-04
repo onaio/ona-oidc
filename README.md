@@ -134,10 +134,17 @@ provider that sends several audiences without `azp`. Turning it off
 also accepts a token whose `azp` names another client. When
 `ISSUER` is set, the token's `iss` claim must match it exactly; use the
 `issuer` value from the provider's
-`/.well-known/openid-configuration` document. For Microsoft
+`/.well-known/openid-configuration` document. `ISSUER` can also be a list,
+and the claim must then match one entry. For Microsoft
 Entra ID that value contains your tenant id — tokens never carry the
 literal `common`, so a multi-tenant app on the `common` endpoint
-cannot use a single exact-match `ISSUER` and should leave it unset.
+cannot use a single exact-match `ISSUER`. Set it to the list of the
+issuers of the tenants that you accept. For login only, you can leave it
+unset. A server with a `STEP_UP` block must set `ISSUER`, as text or a
+list of text with no space at either end. The `oidc.E003` system check
+and `build_step_up_url` refuse a server without it. Without the `iss`
+check, a user of another tenant who holds the user's address could pass
+step-up with their own factor.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
 setting.
@@ -254,8 +261,10 @@ are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
 an int from 43 to 128. For the default, leave the setting out. Step-up
 refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
 `TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are absolute http or https
-URLs, and the provider client must allow the code flow. The callback gets
-the keys that verify the ID token from `JWKS_ENDPOINT`. Each URL must have
+URLs, and the provider client must allow the code flow. The server must
+also set `ISSUER` (see [ID token validation](#id-token-validation)). The
+callback gets the keys that verify the ID token from `JWKS_ENDPOINT`.
+Each URL must have
 a valid host, no user name or password, and no space at either end. The
 `oidc.E003` system check and `build_step_up_url` refuse a URL that does
 not.
@@ -285,6 +294,7 @@ Add a `STEP_UP` block to the auth server:
 OPENID_CONNECT_AUTH_SERVERS = {
     "keycloak": {
         # ...the login settings...
+        "ISSUER": "https://keycloak.example/realms/app",
         "STEP_UP": {
             "REDIRECT_URI": "https://app.example/stepup/callback",
             "CLAIM": "acr",

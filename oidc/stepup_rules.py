@@ -50,6 +50,25 @@ def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
     return None
 
 
+def _is_trimmed_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
+def issuer_problem(server) -> Optional[str]:
+    """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
+    another tenant of a multi-tenant provider could then hold the user's
+    address and pass step-up with their own factor. A list holds the
+    issuer of each tenant that the app accepts."""
+    issuer = server.get("ISSUER")
+    issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
+    if issuers and all(_is_trimmed_text(value) for value in issuers):
+        return None
+    return (
+        "ISSUER must be the issuer of the provider, or a list of them, as text "
+        "with no space at either end, because step-up checks the iss claim"
+    )
+
+
 def prompt_problem(block) -> Optional[str]:
     """``""`` means no prompt at run time, as ``None`` does. With ``none``
     the provider shows no prompt, so the user cannot prove a factor."""

@@ -43,6 +43,14 @@ BROKEN = {
     "a PKCE verifier that is too short": _case(
         _with_server(PKCE_CODE_VERIFIER_LENGTH=42)
     ),
+    "no ISSUER": _case(_with_server(ISSUER=None)),
+    "a blank ISSUER": _case(_with_server(ISSUER="  ")),
+    "a padded ISSUER": _case(_with_server(ISSUER="https://kc.example/realms/r ")),
+    "an empty ISSUER list": _case(_with_server(ISSUER=[])),
+    "an ISSUER list with a blank entry": _case(
+        _with_server(ISSUER=["https://login.example/t1/v2.0", ""])
+    ),
+    "an ISSUER that is not text": _case(_with_server(ISSUER=True)),
     "a relative REDIRECT_URI": _case(_with_step_up(REDIRECT_URI="/stepup/cb")),
     "no CLAIM": _case(_with_step_up(CLAIM="")),
     "a PROMPT of none": _case(_with_step_up(PROMPT="none")),
@@ -134,6 +142,20 @@ class TestOneRuleList(TestCase):
                     build_step_up_url("kc")
                 self.assertIn(problems[0], str(raised.exception))
                 store.assert_not_called()
+
+    def test_a_list_of_issuers_is_accepted(self):
+        """A multi-tenant Microsoft Entra ID app accepts the issuer of each
+        tenant that it serves. The ID token check accepts a list."""
+        issuers = ["https://login.example/t1/v2.0", "https://login.example/t2/v2.0"]
+        for issuer in (issuers, tuple(issuers)):
+            with (
+                self.subTest(issuer=issuer),
+                override_settings(**_case(_with_server(ISSUER=issuer))),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
     def test_the_check_reports_every_problem_and_the_builder_the_first(self):
         """A second problem must not hide behind the first in the check."""
