@@ -605,24 +605,26 @@ class TestEmailVerificationCheck(TestCase):
     def test_a_server_check_that_passes_a_missing_claim_is_reported(self):
         """With CHECK_EMAIL_VERIFIED alone, a token with no email_verified
         claim passes. Entra ID and Azure AD B2C omit the claim."""
-        opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
-        for server in (
-            {"CHECK_EMAIL_VERIFIED": True},
-            {"CHECK_EMAIL_VERIFIED": "true", "REQUIRE_VERIFIED_EMAIL": False},
-        ):
-            servers = {"kc": {**opted_out["kc"], **server}}
-            with (
-                self.subTest(server=server),
-                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+        for claim in ("email", "emails"):
+            opted_out = _with_step_up(SUBJECT_CLAIM=claim, REQUIRE_VERIFIED_EMAIL=False)
+            for server in (
+                {"CHECK_EMAIL_VERIFIED": True},
+                {"CHECK_EMAIL_VERIFIED": "true", "REQUIRE_VERIFIED_EMAIL": False},
             ):
-                [warning] = check_step_up_email_is_verified()
+                servers = {"kc": {**opted_out["kc"], **server}}
+                with (
+                    self.subTest(claim=claim, server=server),
+                    override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                ):
+                    [warning] = check_step_up_email_is_verified()
 
-                self.assertEqual(warning.id, "oidc.W006")
-                self.assertIn("set REQUIRE_VERIFIED_EMAIL to True", warning.hint)
+                    self.assertEqual(warning.id, "oidc.W006")
+                    self.assertIn("set REQUIRE_VERIFIED_EMAIL to True", warning.hint)
 
-    def test_an_emails_binding_is_reported_whatever_the_server_requires(self):
-        """email_verified covers only the email claim. A token can mark its
-        own email claim verified and list the user's address in emails."""
+    def test_an_emails_binding_is_silent_when_the_server_requires_the_claim(self):
+        """Step-up then accepts only a verified email claim that matched. It
+        refuses a flag that covers another address, and a token with no
+        flag."""
         listed = {"MAP_CLAIM_TO_MODEL": {"emails": "email"}}
         for claim, viewset_config in (("emails", {}), (None, listed)):
             opted_out = _with_step_up(SUBJECT_CLAIM=claim, REQUIRE_VERIFIED_EMAIL=False)
@@ -635,11 +637,7 @@ class TestEmailVerificationCheck(TestCase):
                 ),
             ):
                 self.assertEqual(subject_binding(servers["kc"]["STEP_UP"])[0], "emails")
-
-                [warning] = check_step_up_email_is_verified()
-
-                self.assertEqual(warning.id, "oidc.W006")
-                self.assertIn("emails", warning.hint)
+                self.assertEqual(check_step_up_email_is_verified(), [])
 
     def test_a_server_value_that_login_refuses_is_silent(self):
         """OpenIDClient raises ImproperlyConfigured for it, so no step-up

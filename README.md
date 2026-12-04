@@ -209,17 +209,20 @@ claim, such as Microsoft Entra ID, and providers that send only `emails`,
 such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
 `False` in the server's `STEP_UP` block only for a provider that proves
 address ownership in a different way. Step-up then applies the server's
-`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`, as login does. Both
-are off by default. With the defaults, the opt-out turns off all checks of
-the address, and an unverified address at the provider passes step-up.
-`CHECK_EMAIL_VERIFIED` alone passes a token with no `email_verified`
-claim. The server settings check only the `email` claim. Thus for an
-`emails` binding, the opt-out leaves the matched address unchecked. A
-token can mark its own `email` verified and list the user's address in
-`emails`. The `oidc.W006` system check warns when the opt-out is set and
-the server does not set `REQUIRE_VERIFIED_EMAIL`. For an `emails` binding,
-it warns whatever the server sets. An app that builds its own
-step-up callback must call `verify_email_verified` itself.
+`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`. Both are off by
+default. With the defaults, the opt-out turns off all checks of the
+address, and an unverified address at the provider passes step-up. When
+the server checks, step-up refuses a token with an `email_verified` claim
+if the address that matched is not the `email` claim. The flag then covers
+a different address. Login does not make this check. A token with no
+`email_verified` claim passes with `CHECK_EMAIL_VERIFIED` alone, and fails
+with `REQUIRE_VERIFIED_EMAIL`. Thus only `REQUIRE_VERIFIED_EMAIL` makes
+sure that the address that matched is verified, for an `email` or an
+`emails` binding. With it, a provider that sends only `emails`, such as
+Azure AD B2C, fails step-up. The `oidc.W006` system check warns when the
+opt-out is set and the server does not set `REQUIRE_VERIFIED_EMAIL`. An
+app that builds its own step-up callback must call `verify_email_verified`
+itself.
 
 ### Step-up authentication
 

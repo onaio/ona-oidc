@@ -736,7 +736,10 @@ def verify_email_verified(
     Set ``REQUIRE_VERIFIED_EMAIL`` to ``False`` in the STEP_UP block only for
     a provider that proves address ownership in a different way, or that
     sends only the ``emails`` list. The server's ``CHECK_EMAIL_VERIFIED`` and
-    ``REQUIRE_VERIFIED_EMAIL`` then apply, as they do for login.
+    ``REQUIRE_VERIFIED_EMAIL`` then apply. When they check, this refuses a
+    token whose ``email_verified`` covers an address other than
+    ``expected``. A token with no ``email_verified`` passes unless the server
+    sets ``REQUIRE_VERIFIED_EMAIL``.
 
     It applies only when the bound claim is ``email`` or ``emails``.
     ``email_verified`` says nothing about another claim mapped onto the email
@@ -747,8 +750,12 @@ def verify_email_verified(
         return True, ""
     if config.get("REQUIRE_VERIFIED_EMAIL") is False:
         client = OpenIDClient(auth_server)
-        unverified = client.check_email_verified and email_claim_is_unverified(
-            claims, client.require_verified_email
+        flag_covers_another = "email_verified" in claims and not (
+            _is_the_email_claim(claims, expected)
+        )
+        unverified = client.check_email_verified and (
+            flag_covers_another
+            or email_claim_is_unverified(claims, client.require_verified_email)
         )
     else:
         matched_email = _is_the_email_claim(claims, expected)

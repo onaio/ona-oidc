@@ -1921,3 +1921,73 @@ class TestVerifyEmailVerified(TestCase):
         self.assertEqual(
             verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
         )
+
+
+_OPTED_OUT = {"REQUIRE_VERIFIED_EMAIL": False}
+_BY_EMAILS_OPTED_OUT = {"SUBJECT_CLAIM": "emails", "REQUIRE_VERIFIED_EMAIL": False}
+_SERVER_CHECKS = (
+    {"CHECK_EMAIL_VERIFIED": True},
+    {"REQUIRE_VERIFIED_EMAIL": True},
+)
+
+
+class TestEmailOptOutWithServerChecks(TestCase):
+    """With the step-up opt-out, the server settings apply. email_verified
+    covers only the email claim, so it cannot vouch for an address that
+    matched through the emails list."""
+
+    VICTIM = "ana@example.org"
+
+    def _verify(self, server, claims, config):
+        servers = {"kc": {**KEYCLOAK, **server}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            return verify_email_verified("kc", claims, self.VICTIM, config)
+
+    def test_a_flag_for_another_address_is_refused(self):
+        """The token marks something verified and lists the user's address.
+        The flag vouches for no address that matched."""
+        claims = {"emails": ["mallory@a.example", self.VICTIM], "email_verified": True}
+        for config in (_OPTED_OUT, _BY_EMAILS_OPTED_OUT):
+            for server in _SERVER_CHECKS:
+                with self.subTest(config=config, server=server):
+                    self.assertEqual(
+                        verify_subject(claims, self.VICTIM, config), (True, "")
+                    )
+                    self.assertEqual(
+                        self._verify(server, claims, config),
+                        (False, "email_unverified"),
+                    )
+
+    def test_a_flag_for_the_email_claim_that_matched_is_accepted(self):
+        """The flag covers the email claim, and that claim is the address
+        that matched."""
+        claims = {
+            "email": self.VICTIM,
+            "emails": ["old@example.org", self.VICTIM],
+            "email_verified": True,
+        }
+        for config in (_OPTED_OUT, _BY_EMAILS_OPTED_OUT):
+            for server in _SERVER_CHECKS:
+                with self.subTest(config=config, server=server):
+                    self.assertEqual(self._verify(server, claims, config), (True, ""))
+
+    def test_a_token_with_no_flag_keeps_the_server_rules(self):
+        """Azure AD B2C sends only emails and no flag. REQUIRE_VERIFIED_EMAIL
+        refuses it, CHECK_EMAIL_VERIFIED alone and the defaults pass it."""
+        claims = {"emails": ["mallory@a.example", self.VICTIM]}
+        for config in (_OPTED_OUT, _BY_EMAILS_OPTED_OUT):
+            for server, expected in (
+                ({"REQUIRE_VERIFIED_EMAIL": True}, (False, "email_unverified")),
+                ({"CHECK_EMAIL_VERIFIED": True}, (True, "")),
+                ({}, (True, "")),
+            ):
+                with self.subTest(config=config, server=server):
+                    self.assertEqual(self._verify(server, claims, config), expected)
+
+    def test_with_the_server_checks_off_nothing_is_refused(self):
+        """The opt-out with the server defaults checks no address. The
+        oidc.W006 system check warns about it."""
+        claims = {"emails": ["mallory@a.example", self.VICTIM], "email_verified": True}
+        for config in (_OPTED_OUT, _BY_EMAILS_OPTED_OUT):
+            with self.subTest(config=config):
+                self.assertEqual(self._verify({}, claims, config), (True, ""))
