@@ -1,5 +1,6 @@
 """Tests for module oidc.stepup_grants"""
 
+import enum
 import time
 import uuid
 from unittest.mock import patch
@@ -76,6 +77,18 @@ class TestGrants(TestCase):
             with self.subTest(subject=subject):
                 grant = issue_grant(subject, "reveal-key")
                 self.assertTrue(spend_grant(subject, "reveal-key", grant))
+
+    def test_an_enum_scope_is_its_value(self):
+        """str() gives "Action.REVEAL" for a member of an enum that mixes
+        in str, though the member equals "reveal". A grant for the member
+        spends as "reveal", and not as another action."""
+
+        class Action(str, enum.Enum):
+            REVEAL = "reveal"
+
+        grant = issue_grant(1, Action.REVEAL)
+        self.assertFalse(spend_grant(1, "disable", grant))
+        self.assertTrue(spend_grant(1, "reveal", grant))
 
     def test_an_unreachable_cache_spends_nothing(self):
         """The gated action refuses, rather than failing with a 500."""

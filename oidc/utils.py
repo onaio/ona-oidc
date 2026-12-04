@@ -134,6 +134,17 @@ def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
     )
 
 
+def plain_text(value: Any) -> str:
+    """``value`` as the text that it holds. For a member of an enum that
+    mixes in ``str`` or ``int``, ``str()`` gives ``Class.MEMBER``, not the
+    value that it compares equal to."""
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int.__repr__(value)
+    return str(value)
+
+
 class CacheWriteFailed(RuntimeError):
     """The cache did not store a new entry, so a flow that needs it fails."""
 

@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlsplit
 from django.core.exceptions import ImproperlyConfigured
 
 from oidc.client import RESERVED_AUTHORIZE_PARAMS
-from oidc.utils import parse_seconds
+from oidc.utils import parse_seconds, plain_text
 
 #: The parameters that step-up sends, and those that make the provider ignore
 #: them. ``claims`` is not one, because step-up merges it.
@@ -207,7 +207,7 @@ def as_level(value: Any) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = str(value)
+    text = plain_text(value)
     if not text or any(char.isspace() for char in text):
         return None
     return text

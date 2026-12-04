@@ -1,5 +1,6 @@
 """Tests for module oidc.stepup_subject"""
 
+import enum
 import uuid
 
 from django.test import TestCase
@@ -142,6 +143,22 @@ class TestVerifySubject(TestCase):
                 self.assertEqual(
                     verify_subject({"sub": claim}, expected, config), (True, "")
                 )
+
+    def test_an_enum_value_matches_its_value(self):
+        """str() gives "Address.ANA" for a member of an enum that mixes in
+        str, though the member equals the address. Another address still
+        does not match."""
+
+        class Address(str, enum.Enum):
+            ANA = "Ana@Example.org"
+
+        claims = {"email": "ana@example.org"}
+
+        self.assertEqual(verify_subject(claims, Address.ANA, {}), (True, ""))
+        self.assertEqual(
+            verify_subject({"email": "bo@example.org"}, Address.ANA, {})[1],
+            "subject_mismatch",
+        )
 
     def test_a_blank_email_falls_back_to_the_emails_list(self):
         """As login does. Otherwise a user who can sign in fails step-up."""

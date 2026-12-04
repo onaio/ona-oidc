@@ -1,6 +1,8 @@
 """Tests for module oidc.stepup: the step-up URL and request"""
 
+import enum
 import json
+import time
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -13,6 +15,7 @@ from oidc.stepup import (
     _step_up_state_key,
     build_step_up_url,
     step_up_state_auth_server,
+    verify_assurance,
 )
 from tests.error_reports import escaped_frames, reported_locals
 from tests.stepup_fixtures import (
@@ -394,6 +397,24 @@ class TestBuildStepUpUrl(TestCase):
         url, _ = build_step_up_url("kc")
 
         self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["2"])
+
+    def test_an_enum_level_is_asked_for_by_its_value(self):
+        """str() gives "Level.GOLD" for a member of an enum that mixes in
+        str. The provider must get "gold", which the member equals."""
+
+        class Level(str, enum.Enum):
+            GOLD = "gold"
+
+        block = {**KEYCLOAK["STEP_UP"], "SATISFIED_BY": [Level.GOLD]}
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            url, state = build_step_up_url("kc")
+            fresh = {"acr": "gold", "auth_time": int(time.time())}
+            claims, _, reason = _redeem_with(fresh, "kc", state)
+
+        self.assertEqual(parse_qs(urlparse(url).query)["acr_values"], ["gold"])
+        self.assertIsNone(reason)
+        self.assertEqual(verify_assurance(claims, block), (True, ""))
 
     def test_a_set_of_levels_is_asked_for_in_one_order(self):
         """Set order changes from process to process. Ten levels, so a set

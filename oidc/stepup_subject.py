@@ -10,7 +10,7 @@ from django.conf import settings
 from oidc import settings as default_settings
 from oidc.client import OpenIDClient
 from oidc.stepup_rules import CLIENT_SETTING_ERRORS
-from oidc.utils import email_claim_is_unverified, without_blank_emails
+from oidc.utils import email_claim_is_unverified, plain_text, without_blank_emails
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = str(value)
+    text = plain_text(value)
     if not text.strip():
         return None
     return text.lower() if is_email else text

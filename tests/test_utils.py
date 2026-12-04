@@ -1,8 +1,10 @@
 """Tests for module oidc.utils"""
 
+import enum
 import math
 import time
 import traceback
+import uuid
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -25,6 +27,7 @@ from oidc.utils import (
     is_token,
     new_token,
     parse_seconds,
+    plain_text,
     str_to_bool,
 )
 from tests.error_reports import escaped_frames, reported_locals
@@ -394,6 +397,33 @@ class TestAddToCache(TestCase):
         self.assertTrue(raised.exception.__suppress_context__)
         printed = "".join(traceback.format_exception(raised.exception))
         self.assertNotIn("secret-key", printed)
+
+
+class TestPlainText(TestCase):
+    """Tests for function plain_text"""
+
+    def test_an_enum_member_gives_its_value(self):
+        """str() gives "Level.GOLD" for a member of an enum that mixes in
+        str, though the member equals "gold"."""
+
+        class Level(str, enum.Enum):
+            GOLD = "gold"
+
+        class Rank(int, enum.Enum):
+            TWO = 2
+
+        self.assertEqual(str(Level.GOLD), "Level.GOLD")
+        self.assertEqual(plain_text(Level.GOLD), "gold")
+        self.assertIs(type(plain_text(Level.GOLD)), str)
+        self.assertEqual(plain_text(Rank.TWO), "2")
+
+    def test_other_values_give_their_text(self):
+        """The positive half: text, ints and UUIDs keep the text that str()
+        gives."""
+        value = uuid.uuid4()
+        for item, expected in (("gold", "gold"), (2, "2"), (value, str(value))):
+            with self.subTest(item=item):
+                self.assertEqual(plain_text(item), expected)
 
 
 class TestHasPassed(TestCase):
