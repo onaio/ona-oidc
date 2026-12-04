@@ -86,11 +86,23 @@ class StepUpCallbackMixin:
 
         ``config`` is the completing server's ``STEP_UP`` block. Defaults to
         the user attribute :func:`oidc.stepup.subject_binding` names for it.
+
+        Read the value from the server side, for example the user record.
+        Never derive it from ``claims``. A value such as ``claims["email"]``
+        always matches the token, and the subject check then accepts any
+        account.
         """
         _claim, field = subject_binding(config)
         return getattr(request.user, field, None)
 
     def step_up_auth_server(self) -> str:
+        """The auth server to complete against when the caller and the state
+        do not name one.
+
+        The default is the first server with a ``STEP_UP`` block, or ``""``
+        when there is none. Override it to use a different server for this
+        view.
+        """
         return find_step_up_auth_server() or ""
 
     def _popup_origin(self) -> Tuple[Any, str]:
