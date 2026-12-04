@@ -55,6 +55,9 @@ The callback accepts the token only when all of these conditions are true:
 - The subject claim matches the signed-in user. By default, it is the claim
   that `MAP_CLAIM_TO_MODEL` maps onto the `email` field, for example `upn`, or
   else `email` and `emails`. `SUBJECT_CLAIM` sets a different claim.
+- For a subject that is a UUID, the claim holds the canonical text of the
+  UUID: lower case, with hyphens. Step-up refuses other forms, such as upper
+  case.
 - For an `email` or `emails` subject, the `email` claim is the matched
   address, and `email_verified` is `true` or the string `"true"` in any case.
 - For another claim mapped onto the `email` field, such as `upn`, the
