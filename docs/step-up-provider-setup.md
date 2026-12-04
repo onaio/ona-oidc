@@ -230,6 +230,24 @@ WSO2 omits `auth_time` for `max_age=0` unless the request asks for it as an
 essential claim. The library always asks for it. Make sure that an issued
 token has `auth_time`.
 
+**Release `email_verified`:** by default, step-up refuses a token with no
+true `email_verified`. WSO2 maps this claim to the local attribute
+`http://wso2.org/claims/identity/emailVerified`. Release it to the
+application:
+
+1. In the Console, go to **Applications**. Select the application, then open
+   its **User Attributes** tab.
+2. Under the `email` scope, select **Email** and **Email Verified**. Click
+   **Update**.
+3. Set the auth server's `SCOPE` to `openid email`. WSO2 releases only the
+   attributes of the requested scopes.
+
+Each user also needs the value `true` in this attribute. Email verification
+sets it. An example is the account confirmation of self-registration. An
+administrator can also set it, for example through the SCIM 2.0 API. If
+your users do not have the value, read about `REQUIRE_VERIFIED_EMAIL` in the
+README. Decode an ID token, and make sure that it has `email_verified`.
+
 **Stop enrolment during step-up:** by default, WSO2 lets a user with no TOTP
 authenticator scan a new QR code during login. The token then names the TOTP
 authenticator.
