@@ -41,6 +41,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc import settings as default_settings
 from oidc.client import NonceVerificationFailed, OpenIDClient
+from oidc.stepup_redirect import redirect_uri_problem
 from oidc.utils import (
     CacheWriteFailed,
     add_to_cache,
@@ -90,10 +91,14 @@ def _step_up_state_key(state: str) -> str:
     return f"{_STEP_UP_STATE_PREFIX}{state}"
 
 
+def _server_config(auth_server: str) -> dict:
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
+    return servers.get(auth_server) or {}
+
+
 def step_up_config(auth_server: str) -> dict:
     """The ``STEP_UP`` block for ``auth_server``, or ``{}``."""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
-    return (servers.get(auth_server) or {}).get("STEP_UP") or {}
+    return _server_config(auth_server).get("STEP_UP") or {}
 
 
 def step_up_redirect_uri(auth_server: str) -> Optional[str]:
@@ -153,8 +158,8 @@ def build_step_up_url(
 
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` block, has no absolute http or https authorization or
-        token endpoint, no step-up ``REDIRECT_URI`` or no valid
-        ``SATISFIED_BY``.
+        token endpoint, a step-up ``REDIRECT_URI`` that the ``oidc.E003``
+        check refuses, or no valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -172,9 +177,10 @@ def build_step_up_url(
         raise ValueError(
             f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
         )
+    problem = redirect_uri_problem(config, _server_config(auth_server))
+    if problem:
+        raise ValueError(f"auth server {auth_server!r}: {problem}")
     redirect_uri = step_up_redirect_uri(auth_server)
-    if not redirect_uri:
-        raise ValueError(f"auth server {auth_server!r} has no step-up REDIRECT_URI")
     # Without valid levels the callback refuses every token, so the user would
     # prove a factor for nothing.
     satisfied_by = _satisfied_by(config)

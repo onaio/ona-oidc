@@ -128,6 +128,28 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_a_callback_uri_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. The provider would refuse the
+        request, or send the user where the state cannot be redeemed."""
+        for uri in (
+            "/stepup/callback",
+            "https://app.example/stepup/callback#done",
+            KEYCLOAK["REDIRECT_URI"],
+            "https://app.example/oidc/kc/callback/step-up",
+        ):
+            with (
+                self.subTest(uri=uri),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=_with_redirect_uri(uri)),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "REDIRECT_URI"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""
