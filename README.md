@@ -896,13 +896,15 @@ as a list of its redacted items with the type, such as
 `<ErrorList: [...]>`. These show only their type: a dict values view, a
 mapping that cannot be read, and a value that the filter cannot read.
 
-The filter cannot find a bare token, which is a value with no name and
-no query. An example is the state, which is the second item of the result
-of `build_step_up_url`. Decorate each function that keeps this result or
-the state in a variable with `sensitive_variables`, as `start_step_up`
-in [Wiring a step-up callback](#wiring-a-step-up-callback) does. A
-variable with the name `state` is hidden, but a variable such as `result`
-or `flow` is not.
+When the first item of a pair, or a key, holds a secret, the filter also
+hides the value. Thus the result of `build_step_up_url` shows neither the
+state in the URL nor the state that follows it. The filter cannot find a
+bare token, which is a value with no name and no query. An example is the
+state in a variable after `url, state = build_step_up_url(...)`. Decorate
+each function that keeps the state in a variable with
+`sensitive_variables`, as `start_step_up` in
+[Wiring a step-up callback](#wiring-a-step-up-callback) does. A variable
+with the name `state` is hidden, but a variable such as `flow` is not.
 
 The filter looks three levels deep into dicts, other mappings, lists,
 tuples, pairs and other sequences. A deeper container shows only its type.

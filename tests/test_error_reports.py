@@ -358,7 +358,8 @@ class TestCallbackErrorReports(SimpleTestCase):
     def test_a_url_in_a_pair_or_in_a_key_is_redacted(self):
         """Such as the ``(url, state)`` that ``build_step_up_url`` gives, or
         a dict with the URL as a key. The URL shows without its state and
-        nonce. The rest of the URL stays."""
+        nonce, and the value next to it is hidden, because it is often the
+        same state. The rest of the URL stays."""
         url, state = build_step_up_url("kc")
         query = parse_qs(urlsplit(url).query)
         self.assertEqual(query["state"], [state])
@@ -376,7 +377,7 @@ class TestCallbackErrorReports(SimpleTestCase):
                 )
 
                 self.assertNotIn(nonce, report)
-                self.assertNotIn(f"state={state}", report)
+                self.assertNotIn(state, report)
                 self.assertIn(f"state={substitute}", report)
                 self.assertIn(urlsplit(url).path, report)
 
