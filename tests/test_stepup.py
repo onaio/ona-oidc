@@ -1538,9 +1538,11 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_absent")
 
-    def test_wso2_answers_with_amr_as_executor_class_names(self):
+    def test_wso2_answers_with_amr_as_authenticator_names(self):
         """Not RFC 8176 values, which is why the claim is configuration
-        rather than a constant."""
+        rather than a constant. The names are examples. The real names depend
+        on the WSO2 version and authenticator, and come from a decoded
+        token."""
         config = {
             "CLAIM": "amr",
             "SATISFIED_BY": ["TOTPAuthenticator"],
