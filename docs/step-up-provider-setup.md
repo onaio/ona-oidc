@@ -51,7 +51,9 @@ Most wrong configurations block the user. Two opt-outs remove a condition:
   applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`,
   which are off by default. With the defaults, no check covers the address.
   A provider account that holds the user's address without proof then passes
-  step-up with its own factor. The `oidc.W006` system check warns about this.
+  step-up with its own factor. `CHECK_EMAIL_VERIFIED` alone passes a token
+  with no `email_verified` claim. The `oidc.W006` system check warns unless
+  the server sets `REQUIRE_VERIFIED_EMAIL`.
 - `REQUIRE_AUTH_TIME: False` accepts a token with no `auth_time`. For that
   token, step-up cannot tell when the user signed in. If the provider uses
   the earlier session and does not ask for a factor, the user passes with no

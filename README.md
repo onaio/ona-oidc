@@ -269,7 +269,11 @@ back to its default, and the `oidc.E003` system check refuses a bad value
 in any of these settings. The cache must be shared by
 every process, and it must confirm each write and delete.
 `oidc.W001` warns when `MAX_AGE` is not 0. `oidc.W002` warns when
-`CACHES["default"]` is a local-memory cache, which processes do not share.
+`CACHES["default"]` is a local-memory cache, which processes do not
+share, or a file-based cache, which hosts do not share. `oidc.W004` warns when
+`STEP_UP_POPUP_ORIGIN` is not set. `oidc.W005` warns when `SUBJECT_FIELD`
+is not a field of the user model. `oidc.W006` warns when the
+`REQUIRE_VERIFIED_EMAIL` opt-out leaves the address unchecked.
 
 To make the provider ask for the second factor, see
 [Identity provider setup for step-up](docs/step-up-provider-setup.md).
