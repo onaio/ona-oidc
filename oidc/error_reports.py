@@ -20,7 +20,7 @@ from rest_framework.request import Request
 CALLBACK_PARAMETERS = frozenset({"code", "state", "id_token", "access_token"})
 
 _SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
-# How deep a filter looks into plain dicts, lists and tuples for a request.
+# How deep a filter looks into containers. A deeper one shows only its type.
 _CONTAINER_DEPTH = 3
 # The SSO header carries the library's bearer JWT. Django's rule does not
 # match its name.
@@ -146,15 +146,15 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         cookies = getattr(request, "COOKIES", None)
         if cookies is not None and value is cookies:
             return dict.fromkeys(value, _SUBSTITUTE)
-        if depth >= _CONTAINER_DEPTH:
-            return value
         # A local can hold the request in a container, as the context dict
         # of DRF's exception handler does, or hold request.META or
         # request.headers itself.
+        if not isinstance(value, Mapping) and type(value) not in (list, tuple):
+            return value
+        if depth >= _CONTAINER_DEPTH:
+            return f"<{type(value).__name__}: not shown>"
         if isinstance(value, Mapping):
             return self._cleanse_mapping(request, value, depth + 1)
-        if type(value) not in (list, tuple):
-            return value
         if _is_named_pair(value):
             key, item = value
             return (key, self._cleanse_entry(request, key, item, depth + 1))

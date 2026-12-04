@@ -454,3 +454,19 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(self.state, report)
                 self.assertIn(trace, report)
                 self.assertIn("app.example/stepup/callback?code=", report)
+
+    def test_a_container_below_the_depth_limit_is_not_shown(self):
+        """The filter reads three levels of containers. A deeper container
+        shows only its type, so a secret below the limit does not show. The
+        levels above it stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
+        nested = {"a": {"lang": lang, "b": {"c": {"code": self.code}}}}
+        request = self._get_callback(CallbackExceptionReporterFilter)
+
+        report = html.unescape(
+            _rendered_report(request, CallbackExceptionReporter, nested)
+        )
+
+        self.assertNotIn(self.code, report)
+        self.assertIn("'c': '<dict: not shown>'", report)
+        self.assertIn(lang, report)
