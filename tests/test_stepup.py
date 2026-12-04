@@ -1371,6 +1371,37 @@ class TestVerifySubject(TestCase):
                     (False, "subject_unverifiable"),
                 )
 
+    def test_a_padded_email_address_matches(self):
+        """Login trims addresses, so a padded one is the same user."""
+        for claim, expected in (
+            ("  Ana@Example.org ", "ana@example.org"),
+            ("ana@example.org", " ana@example.org "),
+        ):
+            with self.subTest(claim=claim, expected=expected):
+                self.assertEqual(
+                    verify_subject({"email": claim}, expected, {}), (True, "")
+                )
+
+    def test_a_boolean_never_matches(self):
+        """Python treats True as an int, and str(True) is "True"."""
+        config = {"SUBJECT_CLAIM": "sub"}
+        for claim, expected in ((True, "True"), (False, "False"), ("True", True)):
+            with self.subTest(claim=claim, expected=expected):
+                self.assertEqual(
+                    verify_subject({"sub": claim}, expected, config),
+                    (False, "subject_unverifiable"),
+                )
+
+    def test_an_int_matches_its_text(self):
+        """A provider can send a numeric sub, and a user field can be an
+        int."""
+        config = {"SUBJECT_CLAIM": "sub"}
+        for claim, expected in ((5, "5"), ("5", 5)):
+            with self.subTest(claim=claim, expected=expected):
+                self.assertEqual(
+                    verify_subject({"sub": claim}, expected, config), (True, "")
+                )
+
     def test_a_blank_email_falls_back_to_the_emails_list(self):
         """As login does. Otherwise a user who can sign in fails step-up."""
         for email in ("", "  ", 5, None):
