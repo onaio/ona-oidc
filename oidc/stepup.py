@@ -243,11 +243,7 @@ def _authorization_url(
         "code_challenge_method": "S256",
         # Not optional. See the module docstring.
         "max_age": _max_age(config),
-        # WSO2 Identity Server leaves auth_time out of the ID token for
-        # max_age=0 unless it is requested as an essential claim.
-        "claims": json.dumps(
-            {"id_token": {"auth_time": {"essential": True}}}, separators=(",", ":")
-        ),
+        "claims": _claims_request(client.authorization_endpoint),
     }
 
     # acr_values (OIDC Core 3.1.2.1) only means something when acr is the
@@ -263,6 +259,29 @@ def _authorization_url(
         params["prompt"] = prompt
 
     return _with_query(client.authorization_endpoint, params)
+
+
+def _claims_request(endpoint: str) -> str:
+    """The endpoint's ``claims`` request, with ``auth_time`` made essential.
+
+    WSO2 Identity Server leaves auth_time out of the ID token for max_age=0
+    unless it is requested as an essential claim. The claims that the endpoint
+    requests are kept, because a provider can release a subject claim only on
+    request. A value that is not a JSON object cannot be merged, and is
+    replaced.
+    """
+    configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
+    try:
+        claims = json.loads(configured) if configured else {}
+    except ValueError:
+        claims = {}
+    if not isinstance(claims, dict):
+        claims = {}
+    id_token = claims.get("id_token")
+    if not isinstance(id_token, dict):
+        id_token = {}
+    merged = {**claims, "id_token": {**id_token, "auth_time": {"essential": True}}}
+    return json.dumps(merged, separators=(",", ":"))
 
 
 def seconds_setting(

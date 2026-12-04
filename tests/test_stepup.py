@@ -6,7 +6,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from django.core.cache import cache
 from django.core.cache.backends.base import InvalidCacheKey
@@ -185,6 +185,53 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(
             json.loads(claims[0]), {"id_token": {"auth_time": {"essential": True}}}
         )
+
+    def test_it_keeps_the_claims_the_endpoint_requests(self):
+        """A subject claim released only on request would be left out of the
+        ID token, and the subject check would refuse."""
+        configured = {
+            "id_token": {"employee_id": {"essential": True}},
+            "userinfo": {"name": None},
+        }
+        claims_query = quote(json.dumps(configured))
+        endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={claims_query}"
+
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            url, _ = build_step_up_url("kc")
+
+        claims = parse_qs(urlparse(url).query)["claims"]
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(
+            json.loads(claims[0]),
+            {
+                "id_token": {
+                    "employee_id": {"essential": True},
+                    "auth_time": {"essential": True},
+                },
+                "userinfo": {"name": None},
+            },
+        )
+
+    def test_unusable_endpoint_claims_are_replaced(self):
+        """A value that is not a JSON object cannot be merged."""
+        for value in ("not json", "[1]", '{"id_token": "x"}'):
+            endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
+            with (
+                self.subTest(value=value),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={
+                        "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
+                    }
+                ),
+            ):
+                url, _ = build_step_up_url("kc")
+
+                claims = json.loads(parse_qs(urlparse(url).query)["claims"][0])
+                self.assertEqual(claims["id_token"], {"auth_time": {"essential": True}})
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
