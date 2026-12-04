@@ -139,9 +139,11 @@ the account console.
 
 ## WSO2 Identity Server
 
-WSO2 puts the names of the authenticators that ran in the `amr` claim. The
-names depend on the WSO2 version and the authenticator. Complete a sign-in
-with the second factor and read the names from the decoded ID token. WSO2
+WSO2 puts the names of the authenticators that ran in the `amr` claim. On
+WSO2 Identity Server 7.3.0, a sign-in with TOTP gives
+`["BasicAuthenticator", "totp"]`. Other versions and authenticators can give
+other names. Complete a sign-in with the second factor and read the names
+from the decoded ID token. WSO2
 sets `acr` only when an adaptive script sets it. Use option A or option B.
 
 **Option A: ask for the factor at each login.** Make the login flow of the
