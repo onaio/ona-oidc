@@ -119,8 +119,16 @@ request selects the level.
 2. Copy the built-in `browser` flow. In the copy, do these steps:
    - Put the **Username Password Form** in a conditional subflow. Guard the
      subflow with **Condition - Level of Authentication** at level 1.
-   - Put the **OTP Form** in a conditional subflow. Guard the subflow with
-     **Condition - Level of Authentication** at level 2.
+   - Add a conditional subflow for level 2. Guard it with **Condition - Level
+     of Authentication** at level 2.
+   - In the level 2 subflow, add a conditional subflow, for example
+     `Level 2 OTP`. In it, add **Condition - User Configured** and
+     **OTP Form**. Set both to Required.
+   - In the level 2 subflow, after `Level 2 OTP`, add a conditional subflow,
+     for example `Deny without OTP`. In it, add **Condition - sub-flow
+     executed** and **Deny Access**. Set both to Required.
+   - Configure the condition. Set **Flow name** to `Level 2 OTP` and
+     **Check result** to `not-executed`.
    - Disable the copied **Conditional OTP** subflow. Otherwise each user with
      an OTP credential gets the OTP step at each login.
 3. Bind the copy as the browser flow of the realm, or of the client.
@@ -138,9 +146,13 @@ Relying-party values: `CLAIM: "acr"` and `SATISFIED_BY: ["gold"]`.
 Keycloak 26 keeps `acr` as session state. Without `max_age=0`, a later request
 for `gold` gets `acr=gold` and no prompt. Keep `MAX_AGE` at `0`.
 
-**Stop enrolment during step-up:** the OTP form shows a QR code to a user with
-no OTP credential. Make users configure OTP outside this flow, for example in
-the account console.
+**Stop enrolment during step-up:** a required OTP form gives a user with no
+OTP credential the OTP setup. That user then enrols a new factor and passes
+step-up. In the flow above, **Condition - User Configured** runs the OTP form
+only for a user with an OTP credential. For another user, `Level 2 OTP` does
+not run, and **Deny Access** stops the step-up. Make users configure OTP
+outside this flow, for example in the account console. Then try a step-up as
+a user with no OTP credential. Keycloak must deny access.
 
 ---
 
