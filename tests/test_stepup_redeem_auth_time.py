@@ -2,6 +2,7 @@
 
 import math
 import time
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
@@ -18,6 +19,7 @@ from oidc.stepup import (
     step_up_state_auth_server,
     verify_assurance,
 )
+from tests.error_reports import escaped_frames, reported_locals
 from tests.stepup_fixtures import (
     KEYCLOAK,
     SERVERS,
@@ -378,6 +380,22 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
                 )
 
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", good)[2])
+
+    def test_an_error_report_from_the_state_lookup_hides_the_state(self):
+        """The state is live while the callback looks up its auth server, so
+        an error that escapes the lookup must not show it."""
+        _, state = build_step_up_url("kc")
+        with patch("oidc.stepup._read_state", side_effect=RuntimeError):
+            frames = escaped_frames(
+                lambda: step_up_state_auth_server(state),
+                RuntimeError,
+                "step_up_state_auth_server",
+            )
+
+        self.assertEqual(frames[0].f_locals["state"], state)
+        self.assertIn("state", reported_locals(frames[0]))
+        for frame in frames:
+            self.assertNotIn(state, str(reported_locals(frame)))
 
     def test_a_login_state_cannot_be_redeemed_as_a_step_up(self):
         """The two flows keep separate namespaces; sharing one would let a

@@ -95,6 +95,7 @@ def step_up_redirect_uri(auth_server: str) -> Optional[str]:
     return uri if isinstance(uri, str) and uri.strip() else None
 
 
+@sensitive_variables()
 def step_up_state_auth_server(state: str, unreadable: Any = None) -> Any:
     """The auth server an outstanding step-up was started against.
 
