@@ -606,6 +606,33 @@ class TestEmailVerificationCheck(TestCase):
 
                 self.assertEqual(ids, ["oidc.W006"])
 
+    def test_an_opt_out_with_the_default_binding_is_reported(self):
+        """With no SUBJECT_CLAIM, MAP_CLAIM_TO_MODEL sets the claim. The check
+        reads the binding, not only the SUBJECT_CLAIM key."""
+        block = {
+            key: value
+            for key, value in KEYCLOAK["STEP_UP"].items()
+            if key != "SUBJECT_CLAIM"
+        }
+        servers = {
+            "kc": {**KEYCLOAK, "STEP_UP": {**block, "REQUIRE_VERIFIED_EMAIL": False}}
+        }
+        for mapping, claim in (({}, "email"), ({"emails": "email"}, "emails")):
+            with (
+                self.subTest(mapping=mapping),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=servers,
+                    OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": mapping},
+                ),
+            ):
+                self.assertNotIn("SUBJECT_CLAIM", servers["kc"]["STEP_UP"])
+                self.assertEqual(
+                    subject_binding(servers["kc"]["STEP_UP"]), (claim, "email")
+                )
+                ids = [w.id for w in check_step_up_email_is_verified()]
+
+                self.assertEqual(ids, ["oidc.W006"])
+
     def test_a_server_check_that_passes_a_missing_claim_is_reported(self):
         """With CHECK_EMAIL_VERIFIED alone, a token with no email_verified
         claim passes. Entra ID and Azure AD B2C omit the claim."""
