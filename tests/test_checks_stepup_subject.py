@@ -134,8 +134,8 @@ class TestEmailVerificationCheck(TestCase):
                 self.assertEqual(check_step_up_email_is_verified(), [])
 
     def test_a_server_value_that_login_refuses_is_silent(self):
-        """OpenIDClient raises ImproperlyConfigured for it, so no step-up
-        completes on that server."""
+        """OpenIDClient raises ImproperlyConfigured for it, so oidc.E003
+        reports it and no step-up starts on that server."""
         opted_out = _with_step_up(REQUIRE_VERIFIED_EMAIL=False)
         for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL"):
             servers = {"kc": {**opted_out["kc"], key: "maybe"}}

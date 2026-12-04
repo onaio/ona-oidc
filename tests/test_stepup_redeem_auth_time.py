@@ -96,8 +96,11 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
         self.assertEqual(beyond[2], "auth_time_stale")
 
     def test_a_skew_as_long_as_the_age_limit_is_no_allowance(self):
-        """Otherwise a session from before the flow passes both checks."""
+        """Otherwise a session from before the flow passes both checks. The
+        builder refuses this setting, so the flow starts before the setting
+        changes, and the callback reads the setting again."""
         started_at = 1_000_000.75
+        state = _start_flow_at(started_at)
         servers = {
             "kc": {
                 **KEYCLOAK,
@@ -112,7 +115,7 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
             _, _, reason = _redeem_with(
                 {"acr": "gold", "auth_time": math.floor(started_at) - 1},
                 "kc",
-                _start_flow_at(started_at),
+                state,
             )
 
         self.assertEqual(reason, "auth_time_stale")

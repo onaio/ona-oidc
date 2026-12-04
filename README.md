@@ -311,11 +311,19 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
 from 1 to 86400 seconds. The default is 300. A time setting may be an int
-or text of digits, such as `"300"`. `None` or `""` means the default. At
-run time, a bad time setting falls back to its default, but
-`build_step_up_url` refuses a bad `STATE_TTL_SECONDS` with `ValueError`.
-The `oidc.E003` system check refuses a bad value in any of these settings. The cache must be shared by
-every process, and it must confirm each write and delete.
+or text of digits, such as `"300"`. `None` or `""` means the default.
+The `oidc.E003` system check refuses a bad value in any of these settings.
+The cache must be shared by every process, and it must confirm each write
+and delete.
+
+`build_step_up_url` refuses each setting that `oidc.E003` refuses, with
+`ValueError`, before it stores a state. A server such as gunicorn does not
+run system checks, so this stops a flow that would fail after the user
+proves a factor. The rules include the cache, `STEP_UP_POPUP_ORIGIN` when
+it is set, `STEP_UP_GRANT_TTL`, and the login settings that `OpenIDClient`
+reads, such as `NONCE_CACHE_TIMEOUT` and `REQUESTS_TIMEOUT`. The callback
+reads the settings again. If a time setting changes to a bad value after a
+flow starts, the callback uses the default of that setting.
 
 The cache must also keep each entry until the entry expires. A cache that
 evicts entries can drop an open state or a grant under load. For example,
@@ -332,9 +340,9 @@ user must do the step-up again. Size the cache as
    state. Put what the callback needs to check in `context`: the user's
    id, the action and a random binding that you also store in the session
    that starts the flow. The id and the action alone also match another
-   session of the same user. It raises `ValueError` for a server that
-   is not configured or not set up for step-up, and `CacheWriteFailed` when the cache does not
-   store the state.
+   session of the same user. It raises `ValueError` for each setting that
+   the `oidc.E003` system check refuses, and `CacheWriteFailed` when the
+   cache does not store the state.
 2. Serve the step-up `REDIRECT_URI` with a view that uses
    `oidc.stepup_viewsets.StepUpCallbackMixin`. Override
    `verify_step_up_context` to compare the stored `context` with the

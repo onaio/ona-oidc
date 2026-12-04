@@ -30,7 +30,6 @@ import json
 import logging
 import math
 import time
-from collections.abc import Mapping
 from html import escape
 from typing import Any, Callable, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -40,22 +39,16 @@ from django.core.cache import cache
 from django.views.decorators.debug import sensitive_variables
 
 from oidc.client import NonceVerificationFailed, OpenIDClient
-from oidc.stepup_redirect import redirect_uri_problem
 from oidc.stepup_rules import (
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     STEP_UP_STATE_TTL,
     as_level,
-    endpoint_query_problem,
-    is_http_url,
     origin_of,
     parse_levels,
-    pkce_length_problem,
-    prompt_problem,
     seconds_setting,
-    state_ttl_problem,
-    text_problem,
 )
+from oidc.stepup_settings import server_settings, step_up_problems
 from oidc.stepup_subject import verify_email_verified
 from oidc.utils import CacheWriteFailed, add_to_cache, has_passed, is_token, new_token
 
@@ -81,14 +74,9 @@ def _step_up_state_key(state: str) -> str:
     return f"{_STEP_UP_STATE_PREFIX}{state}"
 
 
-def _server_config(auth_server: str) -> dict:
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {}) or {}
-    return servers.get(auth_server) or {}
-
-
 def step_up_config(auth_server: str) -> dict:
     """The ``STEP_UP`` block for ``auth_server``, or ``{}``."""
-    return _server_config(auth_server).get("STEP_UP") or {}
+    return server_settings(auth_server).get("STEP_UP") or {}
 
 
 def step_up_redirect_uri(auth_server: str) -> Optional[str]:
@@ -163,13 +151,9 @@ def build_step_up_url(
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
 
-    :raises ValueError: when the server is not configured or has no
-        ``STEP_UP`` dict, has no absolute http or https authorization,
-        token or JWKS endpoint, has an authorization endpoint query,
-        ``PKCE_CODE_VERIFIER_LENGTH``, a step-up ``REDIRECT_URI``, ``CLAIM``,
-        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
-        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or has no
-        valid ``SATISFIED_BY``.
+    :raises ValueError: for each setting that the ``oidc.E003`` system
+        check refuses, before any state is stored. The message names the
+        first problem. :mod:`oidc.stepup_settings` holds the rules.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -209,51 +193,14 @@ def build_step_up_url(
 def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, ...]]:
     """``(config, client, satisfied_by)`` for a server that can start a step-up.
 
-    :raises ValueError: for the problems that :func:`build_step_up_url` lists.
+    :raises ValueError: for the first problem that
+        :func:`oidc.stepup_settings.step_up_problems` gives.
     """
+    problems = step_up_problems(auth_server)
+    if problems:
+        raise ValueError(f"auth server {auth_server!r}: {problems[0]}")
     config = step_up_config(auth_server)
-    if not config:
-        raise ValueError(f"auth server {auth_server!r} has no STEP_UP block")
-    if not isinstance(config, Mapping):
-        raise ValueError(f"auth server {auth_server!r}: STEP_UP must be a dict")
-    server = _server_config(auth_server)
-    # Before the client, which converts the length with int().
-    pkce_problem = pkce_length_problem(server)
-    if pkce_problem:
-        raise ValueError(f"auth server {auth_server!r}: {pkce_problem}")
-    client = OpenIDClient(auth_server)
-    if not is_http_url(client.authorization_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https AUTHORIZATION_ENDPOINT"
-        )
-    # Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
-    if not is_http_url(client.token_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
-        )
-    # The callback verifies the ID token with keys from this URL.
-    if not is_http_url(client.jwks_endpoint):
-        raise ValueError(
-            f"auth server {auth_server!r} has no http or https JWKS_ENDPOINT"
-        )
-    problems = (
-        redirect_uri_problem(config, server),
-        endpoint_query_problem(client.authorization_endpoint),
-        text_problem(config, "CLAIM"),
-        text_problem(config, "SUBJECT_CLAIM", optional=True),
-        text_problem(config, "SUBJECT_FIELD", optional=True),
-        prompt_problem(config),
-        state_ttl_problem(config),
-    )
-    problem = next((problem for problem in problems if problem), None)
-    if problem:
-        raise ValueError(f"auth server {auth_server!r}: {problem}")
-    # Without valid levels the callback refuses every token, so the user would
-    # prove a factor for nothing.
-    satisfied_by = _satisfied_by(config)
-    if not satisfied_by:
-        raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
-    return config, client, satisfied_by
+    return config, OpenIDClient(auth_server), parse_levels(config["SATISFIED_BY"])
 
 
 def _authorization_url(
@@ -326,6 +273,7 @@ def _claims_request(endpoint: str) -> str:
 
 
 def _state_ttl(config: dict) -> int:
+    """:func:`_checked_settings` has refused a bad value."""
     return (
         seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL)
         or STEP_UP_STATE_TTL
@@ -333,7 +281,7 @@ def _state_ttl(config: dict) -> int:
 
 
 def _max_age(config: dict) -> int:
-    """0 for a bad value, so that it cannot lose the forced prompt."""
+    """:func:`_checked_settings` has refused a bad value."""
     return seconds_setting(config, "MAX_AGE", 0, minimum=0) or 0
 
 

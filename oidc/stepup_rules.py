@@ -135,8 +135,9 @@ def seconds_setting(
     """``config[key]`` as whole seconds up to a day, ``default`` when it is
     unset, None or ``""``, or None when it is not valid.
 
-    At run time a caller uses a safe default for None. The ``oidc.E003``
-    system check reports it.
+    The ``oidc.E003`` system check and ``build_step_up_url`` refuse None.
+    The callback reads the settings again, so it uses a safe default for
+    None.
     """
     value = config.get(key)
     if value is None or value == "":
@@ -145,11 +146,7 @@ def seconds_setting(
 
 
 def state_ttl_problem(config: dict) -> Optional[str]:
-    """The ``oidc.E003`` problem with ``STATE_TTL_SECONDS``, or None.
-
-    :func:`oidc.stepup.build_step_up_url` refuses a bad value. It does not use the
-    default.
-    """
+    """The problem with ``STATE_TTL_SECONDS``, or None."""
     if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
         limit = TIME_SETTING_LIMIT_SECONDS
         return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"

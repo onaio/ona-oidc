@@ -451,8 +451,11 @@ class TestBuildStepUpUrl(TestCase):
 
                 self.assertEqual(parse_qs(urlparse(url).query)["max_age"], ["600"])
 
-    def test_a_max_age_that_is_not_valid_is_sent_as_zero(self):
-        """A bad value must not lose the forced prompt."""
+    def test_a_max_age_that_is_not_valid_is_refused(self):
+        """System checks may not have run. A bad value must not lose the
+        forced prompt, and the user must not prove a factor for a flow that
+        the settings break. A valid value is sent, as the test above
+        shows."""
         for max_age in (True, -1, "0 ", float("nan"), 10**5, "9" * 5000):
             servers = {
                 "kc": {
@@ -463,10 +466,12 @@ class TestBuildStepUpUrl(TestCase):
             with (
                 self.subTest(max_age=max_age),
                 override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
             ):
-                url, _ = build_step_up_url("kc")
+                with self.assertRaisesMessage(ValueError, "MAX_AGE"):
+                    build_step_up_url("kc")
 
-                self.assertEqual(parse_qs(urlparse(url).query)["max_age"], ["0"])
+                store.assert_not_called()
 
     def test_it_asks_for_the_servers_scope(self):
         """A bare ``openid`` drops the claim the subject check reads, and the
