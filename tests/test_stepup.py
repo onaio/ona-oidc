@@ -588,16 +588,26 @@ class TestRedeemStepUp(TestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=moved):
             self.assertEqual(self._exchange_sends(state), started_with)
 
-    def test_a_state_without_a_stored_uri_sends_the_setting(self):
-        """A state stored before the URI was kept still completes."""
-        _, state = build_step_up_url("kc")
-        key = _step_up_state_key(state)
-        stored = {k: v for k, v in cache.get(key).items() if k != "redirect_uri"}
-        cache.set(key, stored, 300)
+    def test_a_state_without_a_stored_uri_is_refused(self):
+        """Every state stores the URI the builder checked. The setting may
+        have changed since, and it was not checked."""
+        for stored_uri in ({}, {"redirect_uri": None}, {"redirect_uri": ""}):
+            _, state = build_step_up_url("kc")
+            key = _step_up_state_key(state)
+            kept = {k: v for k, v in cache.get(key).items() if k != "redirect_uri"}
+            cache.set(key, {**kept, **stored_uri}, 300)
+            with (
+                self.subTest(stored_uri=stored_uri),
+                patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange,
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
 
-        self.assertEqual(
-            self._exchange_sends(state), KEYCLOAK["STEP_UP"]["REDIRECT_URI"]
-        )
+                self.assertEqual((claims, reason), (None, "state_unknown"))
+                exchange.assert_not_called()
 
     def test_an_error_report_from_a_direct_caller_hides_the_flow_secrets(self):
         """An app's own callback calls this without the mixin. A context

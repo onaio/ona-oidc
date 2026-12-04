@@ -414,6 +414,10 @@ def _exchange(
     if not nonce:
         logger.warning("step-up: the state carries no nonce")
         return None, "nonce_mismatch"
+    redirect_uri = stashed.get("redirect_uri")
+    if not isinstance(redirect_uri, str) or not redirect_uri:
+        logger.warning("step-up: the state carries no callback URI")
+        return None, "state_unknown"
     try:
         # Inside the try because OpenIDClient raises for an unknown auth
         # server, and that is a refusal like any other exchange failure.
@@ -421,9 +425,7 @@ def _exchange(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            # A state without a stored URI uses the setting.
-            redirect_uri=stashed.get("redirect_uri")
-            or step_up_redirect_uri(auth_server),
+            redirect_uri=redirect_uri,
         )
         id_token = tokens.get("id_token")
         claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)
