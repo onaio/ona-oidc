@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from django.http.request import HttpHeaders
 from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.utils.datastructures import MultiValueDict
 from django.utils.functional import SimpleLazyObject
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
@@ -350,6 +351,34 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertIn("verify_step_up_context", report)
         self.assertNotIn(self.code, report)
         self.assertNotIn(state, report)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
+    )
+    def test_a_url_in_a_pair_or_in_a_key_is_redacted(self):
+        """Such as the ``(url, state)`` that ``build_step_up_url`` gives, or
+        a dict with the URL as a key. The URL shows without its state and
+        nonce. The rest of the URL stays."""
+        url, state = build_step_up_url("kc")
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["state"], [state])
+        nonce = query["nonce"][0]
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        substitute = SafeExceptionReporterFilter.cleansed_substitute
+        for shape, local in (
+            ("pair", (url, state)),
+            ("dict key", {url: "started"}),
+            ("QueryDict key", MultiValueDict({url: ["started"]})),
+        ):
+            with self.subTest(shape=shape):
+                report = html.unescape(
+                    rendered_report(request, CallbackExceptionReporter, local)
+                )
+
+                self.assertNotIn(nonce, report)
+                self.assertNotIn(f"state={state}", report)
+                self.assertIn(f"state={substitute}", report)
+                self.assertIn(urlsplit(url).path, report)
 
     def _get_with_cookies(self, filter_class, **extra):
         """A callback request with the session cookie, the library's ``SSO``

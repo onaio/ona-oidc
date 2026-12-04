@@ -105,6 +105,17 @@ def redact_bytes(value):
     return type(value)(redacted.encode("latin-1"))
 
 
+def redact_key(key):
+    """``key`` through :func:`redact_text` when it is text or bytes. A key
+    can be a URL, such as the first item of ``build_step_up_url``'s
+    result."""
+    if isinstance(key, str):
+        return redact_text(key)
+    if isinstance(key, (bytes, bytearray)):
+        return redact_bytes(key)
+    return key
+
+
 def _redact_parameter(value):
     return redact_text(value) if isinstance(value, str) else value
 
@@ -119,10 +130,11 @@ def redact_parameters(
     hides_name=is_parameter_name,
 ):
     """A copy of ``parameters``. A name for which ``hides_name`` is true
-    gets the substitute. Each other value goes through ``redact_value``."""
+    gets the substitute. Each other value goes through ``redact_value``.
+    Each name goes through :func:`redact_key`."""
     return MultiValueDict(
         {
-            name: (
+            redact_key(name): (
                 [SUBSTITUTE]
                 if hides_name(name)
                 else [redact_value(value) for value in values]

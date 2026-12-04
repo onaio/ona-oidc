@@ -318,7 +318,8 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertNotIn(self.code, report)
 
     def test_bytes_that_hold_the_query_are_redacted(self):
-        """Bytes and byte pairs get the rule for text and for pairs. Other
+        """Bytes and byte pairs get the rule for text and for pairs. A URL
+        as the first item of a pair gets the rule for text. Other
         parameters stay."""
         # Short, so that the report does not wrap the bytes in it.
         lang = f"lang-{uuid.uuid4().hex[:8]}"
@@ -327,6 +328,7 @@ class TestErrorReportRedaction(SimpleTestCase):
             ("bytes", b"/cb?" + query),
             ("bytearray", bytearray(query)),
             ("byte pairs", parse_qsl(query)),
+            ("URL in a pair", (b"/cb?" + query, b"x")),
         ):
             with self.subTest(shape=shape):
                 self.assertIn(self.code, repr(local))

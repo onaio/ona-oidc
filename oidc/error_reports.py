@@ -25,6 +25,7 @@ from oidc.error_report_redaction import (
     is_other_sequence,
     meta_header_name,
     redact_bytes,
+    redact_key,
     redact_meta_value,
     redact_parameters,
     redact_text,
@@ -143,7 +144,7 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return self._cleanse_mapping(request, value, depth)
         if is_named_pair(value):
             key, item = value
-            return (key, self._cleanse_entry(request, key, item, depth))
+            return (redact_key(key), self._cleanse_entry(request, key, item, depth))
         if is_namedtuple(value):
             return value._replace(
                 **{
@@ -162,7 +163,8 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         except Exception:  # pylint: disable=broad-exception-caught
             return f"<{type(mapping).__name__}: not readable>"
         return {
-            key: self._cleanse_entry(request, key, item, depth) for key, item in items
+            redact_key(key): self._cleanse_entry(request, key, item, depth)
+            for key, item in items
         }
 
     def _cleanse_entry(self, request, key, item, depth):

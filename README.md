@@ -885,15 +885,25 @@ The settings apply to every error report of the application, not only to
 the callback. Each report thus hides the values of these parameters on
 every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they hide each variable with one of these names,
-except `csrfmiddlewaretoken`. They also hide the value of each key with one of these names, and of the
-session cookie, the CSRF cookie and `SSO`. They do this in a dict, in
-another mapping such as `request.headers`, in a `QueryDict`, or in a
-`(name, value)` pair. They do this also in sets, in dict views such as
+except `csrfmiddlewaretoken`. They also hide the value of each key with one
+of these names, and of the session cookie, the CSRF cookie and `SSO`. They
+do this in a dict, in another mapping such as `request.headers`, in a
+`QueryDict`, or in a `(name, value)` pair. A key or a first item that is
+text or bytes gets the rule for text, so a URL there shows without its
+credentials. They do this also in sets, in dict views such as
 `request.META.items()`, in named tuples such as a `urlsplit` result, in a
 redirect response, and in text or bytes that hold a URL or a query. These
 show only their type: a dict values view, a mapping that cannot be read, a
 sequence other than a list or a tuple, such as a `deque`, and a value that
 the filter cannot read.
+
+The filter cannot find a bare token, which is a value with no name and
+no query. An example is the state, which is the second item of the result
+of `build_step_up_url`. Decorate each function that keeps this result or
+the state in a variable with `sensitive_variables`, as `start_step_up`
+in [Wiring a step-up callback](#wiring-a-step-up-callback) does. A
+variable with the name `state` is hidden, but a variable such as `result`
+or `flow` is not.
 
 The filter looks three levels deep into dicts, other mappings, lists,
 tuples and pairs. A deeper container shows only its type. The filter does
