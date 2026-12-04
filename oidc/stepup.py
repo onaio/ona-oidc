@@ -920,17 +920,20 @@ def _host_is_usable(hostname: str, bracketed: bool) -> bool:
 
 
 def is_http_url(value: Any) -> bool:
-    """Whether ``value`` is an absolute http or https URL."""
-    if not isinstance(value, str):
+    """Whether ``value`` is an absolute http or https URL with no space at
+    either end, no credentials and no host that is clearly invalid."""
+    if not isinstance(value, str) or value != value.strip():
         return False
     try:
         parts = urlsplit(value)
         port = parts.port
     except ValueError:
         return False
-    return (
-        parts.scheme.lower() in ("http", "https") and bool(parts.hostname) and port != 0
-    )
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return False
+    if "@" in parts.netloc or port == 0:
+        return False
+    return _host_is_usable(parts.hostname, "[" in parts.netloc)
 
 
 def origin_of(value: Any) -> Optional[str]:

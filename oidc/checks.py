@@ -433,7 +433,10 @@ def _authorization_endpoint_problem(server):
     endpoint = server.get("AUTHORIZATION_ENDPOINT")
     if is_http_url(endpoint):
         return endpoint_query_problem(endpoint)
-    return "AUTHORIZATION_ENDPOINT must be an absolute http or https URL"
+    return (
+        "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
+        "valid host, no credentials and no space at either end"
+    )
 
 
 def _token_endpoint_problem(server):
@@ -441,8 +444,9 @@ def _token_endpoint_problem(server):
     if is_http_url(server.get("TOKEN_ENDPOINT")):
         return None
     return (
-        "TOKEN_ENDPOINT must be an absolute http or https URL, because step-up "
-        "uses the code flow"
+        "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
+        "host, no credentials and no space at either end, because step-up uses "
+        "the code flow"
     )
 
 

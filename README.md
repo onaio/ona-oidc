@@ -251,7 +251,8 @@ the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
 are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
 an int from 43 to 128. The server needs an `AUTHORIZATION_ENDPOINT` and a
 `TOKEN_ENDPOINT` that are absolute http or https URLs, and the provider
-client must allow the code flow.
+client must allow the code flow. Each URL must have a valid host, no user
+name or password, and no space at either end.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a

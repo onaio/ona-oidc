@@ -356,6 +356,30 @@ class TestStepUpConfigurationCheck(TestCase):
                     "AUTHORIZATION_ENDPOINT": "kc.example/auth",
                 }
             },
+            "a padded AUTHORIZATION_ENDPOINT": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "https://kc.example/auth ",
+                }
+            },
+            "an AUTHORIZATION_ENDPOINT with credentials": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "https://user:pass@kc.example/auth",
+                }
+            },
+            "an AUTHORIZATION_ENDPOINT with a space in the host": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "AUTHORIZATION_ENDPOINT": "https://k c.example/auth",
+                }
+            },
+            "a TOKEN_ENDPOINT with credentials": {
+                "kc": {
+                    **_with_step_up()["kc"],
+                    "TOKEN_ENDPOINT": "https://user:pass@kc.example/token",
+                }
+            },
             "a REDIRECT_URI with a fragment": _with_step_up(
                 REDIRECT_URI="https://app.example/stepup/callback#done"
             ),
@@ -446,6 +470,18 @@ class TestStepUpConfigurationCheck(TestCase):
                 self.assertEqual(
                     [e.id for e in check_step_up_configuration()], ["oidc.E003"]
                 )
+
+    def test_endpoints_with_a_port_and_a_path_are_accepted(self):
+        """The counterpart of the endpoint cases in the test above."""
+        servers = {
+            "kc": {
+                **_with_step_up()["kc"],
+                "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
+                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_configuration(), [])
 
     def test_a_pkce_verifier_length_outside_the_rfc_range_is_an_error(self):
         """RFC 7636 4.1 allows 43 to 128 characters, and step-up always uses

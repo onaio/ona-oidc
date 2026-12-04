@@ -136,6 +136,46 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_an_endpoint_with_padding_credentials_or_a_bad_host_is_refused(self):
+        """Padding is not part of the URL that the provider serves. User
+        credentials in the authorization endpoint go into the browser's
+        address bar and history. A host with a space is not a host."""
+        for setting in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT"):
+            good = KEYCLOAK[setting]
+            for endpoint in (
+                f"{good} ",
+                f" {good}",
+                good.replace("https://", "https://user:pass@"),
+                good.replace("kc.example", "k c.example"),
+            ):
+                servers = {"kc": {**KEYCLOAK, setting: endpoint}}
+                with (
+                    self.subTest(setting=setting, endpoint=endpoint),
+                    override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                    patch("oidc.stepup.add_to_cache") as store,
+                ):
+                    with self.assertRaisesMessage(ValueError, setting):
+                        build_step_up_url("kc")
+
+                    store.assert_not_called()
+
+    def test_an_endpoint_with_a_port_and_a_path_is_accepted(self):
+        """The counterpart of the test above. A port and a path are part of
+        a valid endpoint, and the authorization URL keeps both."""
+        servers = {
+            "kc": {
+                **KEYCLOAK,
+                "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
+                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+            }
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            url, _ = build_step_up_url("kc")
+
+        parts = urlparse(url)
+        self.assertEqual(parts.netloc, "kc.example:8443")
+        self.assertEqual(parts.path, "/realms/r/auth")
+
     def test_a_callback_uri_the_system_check_refuses_is_refused(self):
         """System checks may not have run. The provider would refuse the
         request, or send the user where the state cannot be redeemed."""
