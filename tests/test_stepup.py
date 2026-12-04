@@ -696,11 +696,28 @@ class TestRedeemStepUp(TestCase):
                 "kc", "code", state, check_context=lambda context: "state_unbound"
             )
 
-        self.assertEqual(
-            (claims, context, reason), (None, {"user": 1}, "state_unbound")
-        )
+        self.assertEqual((claims, reason), (None, "state_unbound"))
         exchange.assert_not_called()
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
+
+    def test_a_refused_context_is_not_handed_back(self):
+        """The context holds the session binding. A caller that the context
+        check refuses gets none of it, as for a callback to the wrong
+        server."""
+        stored = {"user": 1, "binding": "b"}
+        _, state = build_step_up_url("kc", context=stored)
+        seen = []
+
+        def refuse(context):
+            seen.append(context)
+            return "state_unbound"
+
+        claims, context, reason = redeem_step_up(
+            "kc", "code", state, check_context=refuse
+        )
+
+        self.assertEqual(seen, [stored])
+        self.assertEqual((claims, context, reason), (None, {}, "state_unbound"))
 
     def test_only_none_accepts_the_context(self):
         """A hook that returns a failed comparison, such as ``False``, must

@@ -362,7 +362,8 @@ def redeem_step_up(
     returns None to accept or a refusal reason. Any other value, such as
     ``False`` or ``""``, refuses with ``state_unbound``. It binds the flow to
     the session that started it, so it is required. A refused callback leaves
-    the state, so a callback from another session cannot cancel the flow.
+    the state and gets ``{}`` as the context. So a callback from another
+    session cannot cancel the flow or read its context.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
     :func:`verify_email_verified` and :func:`verify_assurance` on them, as
@@ -388,7 +389,7 @@ def redeem_step_up(
     refusal = check_context(context)
     if refusal is not None:
         reason = refusal if isinstance(refusal, str) and refusal else "state_unbound"
-        return None, context, reason
+        return None, {}, reason
     # Delete-as-check, as in spend_grant: of two callbacks racing on one
     # state, only one goes on to exchange.
     if not _delete_state(key):
