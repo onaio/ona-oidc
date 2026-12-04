@@ -373,7 +373,8 @@ Get the discovery document of the provider. Make sure that the endpoints are
 correct and that `claims_supported` lists the assurance claim:
 
 ```sh
-curl -s https://<provider-host>/.well-known/openid-configuration \
+# Replace this URL with the discovery URL of your provider.
+curl -s 'https://provider.example/.well-known/openid-configuration' \
   | jq '{authorization_endpoint, token_endpoint, claims_supported}'
 ```
 
