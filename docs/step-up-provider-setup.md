@@ -66,9 +66,12 @@ Most wrong configurations block the user. Two opt-outs remove a condition:
   `email_verified` claim. The `oidc.W006` system check warns unless the
   server sets `REQUIRE_VERIFIED_EMAIL`.
 - `REQUIRE_AUTH_TIME: False` accepts a token with no `auth_time`. For that
-  token, step-up cannot tell when the user signed in. If the provider uses
-  the earlier session and does not ask for a factor, the user passes with no
-  new factor.
+  token, step-up cannot tell when the user signed in. The browser can change
+  `max_age` and `prompt` in the request. Thus freshness depends only on the
+  policy of the provider. That policy must force a new sign-in with the
+  factor at each step-up. If the provider uses the earlier session and does
+  not ask for a factor, the user passes with no new factor. The `oidc.W009`
+  system check warns about this opt-out.
 
 ## Provider tasks
 
@@ -207,7 +210,12 @@ again. This skips single sign-on. B2C cannot ask for MFA alone.
 
 Make sure the flow puts `auth_time` in the token. If it does not, set
 `REQUIRE_AUTH_TIME: False`. Step-up then does not check the age of the sign-in.
-It relies on `prompt=login` for a new sign-in.
+The browser can remove `prompt=login` from the request. If the B2C session
+already ran the step-up flow, B2C can then sign the user in with no prompt.
+The token has the flow name, and step-up accepts it. Thus with this opt-out,
+only B2C can make the sign-in fresh. Set the session behaviour of the step-up
+user flow or custom policy so that B2C asks for the sign-in and the factor
+each time. For the settings that do this, check the B2C documentation.
 
 B2C sends the address only in the `emails` list. The default email check
 refuses this token with `email_unverified`. Set
