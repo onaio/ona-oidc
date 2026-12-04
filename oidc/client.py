@@ -805,8 +805,12 @@ class OpenIDClient:
         :param request_mode: Overrides ``REQUEST_MODE``, for this request
             only.
         :return: ID Token as a string
+        :raises ValueError: If ``request_mode`` is not None and not one of
+            ``REQUEST_MODES``. No request is sent.
         :raises TokenVerificationFailed: If the token retrieval fails
         """
+        if request_mode is not None and request_mode not in REQUEST_MODES:
+            raise ValueError(f"request_mode must be one of {REQUEST_MODES}")
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         data = {
             "grant_type": "authorization_code",
@@ -818,7 +822,7 @@ class OpenIDClient:
 
         if code_verifier is not None:
             data["code_verifier"] = code_verifier
-        mode = request_mode or self.request_mode
+        mode = self.request_mode if request_mode is None else request_mode
         response = None
         failure_type = None
         try:
