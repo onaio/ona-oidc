@@ -423,15 +423,28 @@ of `acrs` that matches is enough. Step-up sends no `acr_values`, because
 
 Set `ISSUER` to the `issuer` value of the discovery document of your tenant,
 `https://login.microsoftonline.com/<tenant ID>/v2.0/.well-known/openid-configuration`.
-Do not use the `common` or `organizations` document. Its `issuer` holds a
+The value is `https://login.microsoftonline.com/<tenant ID>/v2.0`. Do not use
+the URL of the document itself. Do not use the `common` or `organizations`
+document. Its `issuer` holds a
 `{tenantid}` template. Single-tenant Entra ID, the setup in this section,
 needs one issuer. With more than one tenant in `ISSUER`, each listed tenant
 can issue a token for any address that its administrators set. In that
 case, bind `oid` or `sub`, or list only tenants that you trust as much as
 your own. Task 7 tells how.
 
-Entra ID also omits `email_verified`. Read about `REQUIRE_VERIFIED_EMAIL` in
-the README.
+Choose the claim that identifies the user. By default, step-up reads
+`email`. Entra ID sends `email` for a user of your tenant only when the app
+registration has `email` as an optional claim of the ID token. Without it,
+each step-up fails with `subject_unverifiable`. Use one of these:
+
+- Add `email` as an optional claim. Entra ID omits `email_verified`, so also
+  read about `REQUIRE_VERIFIED_EMAIL` in the README. The `oidc.W006` system
+  check then warns that step-up does not check the address.
+- Bind `oid` or `sub` with `SUBJECT_CLAIM`, and set `SUBJECT_FIELD` to the
+  user field that stores that value.
+
+Do not bind `preferred_username`. A user or an administrator can change it,
+and the `oidc.W007` system check warns about it.
 
 References:
 
