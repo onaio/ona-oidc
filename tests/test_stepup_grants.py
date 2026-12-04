@@ -1,6 +1,7 @@
 """Tests for module oidc.stepup_grants"""
 
 import time
+import uuid
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -50,6 +51,28 @@ class TestGrants(TestCase):
         grant = issue_grant("None", "reveal-key")
         self.assertFalse(spend_grant(None, "reveal-key", grant))
         self.assertTrue(spend_grant("None", "reveal-key", grant))
+
+    def test_a_subject_is_text_an_int_or_a_uuid(self):
+        """The key is built from str(subject). A user object prints as its
+        display name, so two users with one name would share their grants."""
+
+        class User:
+            def __init__(self, pk):
+                self.pk = pk
+
+            def __str__(self):
+                return "Ana"
+
+        for subject in (User(1), 1.0, b"1", ["1"]):
+            with self.subTest(subject=subject):
+                with self.assertRaises(ValueError):
+                    issue_grant(subject, "reveal-key")
+        grant = issue_grant(1, "reveal-key")
+        self.assertFalse(spend_grant(User(1), "reveal-key", grant))
+        for subject in ("ana", 7, uuid.uuid4()):
+            with self.subTest(subject=subject):
+                grant = issue_grant(subject, "reveal-key")
+                self.assertTrue(spend_grant(subject, "reveal-key", grant))
 
     def test_an_unreachable_cache_spends_nothing(self):
         """The gated action refuses, rather than failing with a 500."""

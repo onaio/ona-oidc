@@ -4,9 +4,9 @@ A step-up ends at a callback, but the action it authorises arrives on a later
 request. A grant carries the proof across that gap. Each grant works once, for
 one subject and one audience, and expires.
 
-The subject is any stable key the application has for the caller, because this
-module does not know the user model. The audience is the application's own
-name for what was proved.
+The subject is a stable key for the caller, because this module does not know
+the user model. Pass the user's primary key: text, an int or a UUID. The
+audience is the application's own name for what was proved.
 
 Grants are optional. An application can instead act on the verified claims
 the callback mixin hands over, for example by setting a session flag.
@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from typing import Any, Optional
 
 from django.conf import settings
@@ -47,8 +48,14 @@ def grant_ttl() -> int:
     return parse_seconds(configured, MAX_GRANT_TTL) or DEFAULT_GRANT_TTL
 
 
+#: A user object prints as its display name, which two users can share.
+_SUBJECT_TYPES = (str, int, uuid.UUID)
+
+
 def _scope_is_valid(subject: Any, audience: Any) -> bool:
     """A blank or absent scope is shared by every caller that has none."""
+    if isinstance(subject, bool) or not isinstance(subject, _SUBJECT_TYPES):
+        return False
     return all(
         value is not None and not isinstance(value, bool) and str(value).strip()
         for value in (subject, audience)
@@ -72,7 +79,8 @@ def issue_grant(subject: Any, audience: str) -> str:
     to view recovery codes could switch two-factor off instead. A grant not
     bound to whoever earned it is spendable by anyone who obtains the string.
 
-    :raises ValueError: when ``subject`` or ``audience`` is absent or blank.
+    :raises ValueError: when ``subject`` or ``audience`` is absent or blank,
+        or when ``subject`` is not text, an int or a UUID.
     :raises oidc.utils.CacheWriteFailed: when the cache does not store the
         grant, or cannot be reached. A grant that is not stored fails on its
         first use.
@@ -94,8 +102,8 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     """Redeem a grant, once.
 
     False when the grant is absent, malformed, expired, already spent, or
-    minted for another subject or audience, and when the cache cannot be
-    reached.
+    minted for another subject or audience, when ``subject`` is not text, an
+    int or a UUID, and when the cache cannot be reached.
 
     The delete is what makes the grant single-use. ``cache.delete`` reports
     whether it removed anything, so of two requests racing on one grant
