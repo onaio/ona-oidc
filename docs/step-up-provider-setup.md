@@ -150,6 +150,31 @@ for `gold` gets `acr=gold` and no prompt. Keep `MAX_AGE` at `0`. The browser
 can remove `max_age` from the request. **Max Age** `0` on the level 2
 condition makes Keycloak ask for the code at each request for level 2.
 
+**Make `email_verified` true:** by default, step-up refuses a token whose
+`email_verified` is not true. Keycloak sends `false` for these users:
+
+- A user that an administrator created with **Email verified** off.
+- A brokered user, when the identity provider has **Trust Email** off.
+- A self-registered user, when the realm does not verify email.
+
+Make the claim true for each user who can do a step-up. Use one or more of
+these methods:
+
+- In **Users**, open the user. Turn on **Email verified**, then click
+  **Save**. Do this only when you know that the user owns the address.
+- Make the user verify the address. On the **Details** tab of the user, add
+  the **Verify Email** required action. Or, in **Realm settings** >
+  **Login**, turn on **Verify email**. Keycloak then asks each user with an
+  unverified address to verify it at the next sign-in. Both methods need
+  email configured for the realm.
+- On each identity provider that verifies addresses, turn on **Trust Email**.
+  Keycloak then marks the address of a brokered user as verified. It does
+  this at the first login, and at later logins when the sync mode is
+  `FORCE`.
+
+Then try a step-up as a user whose address is not verified. The step-up must
+fail with `email_unverified`.
+
 **Stop enrolment during step-up:** a required OTP form gives a user with no
 OTP credential the OTP setup. That user then enrols a new factor and passes
 step-up. In the flow above, **Condition - User Configured** runs the OTP form
