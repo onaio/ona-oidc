@@ -257,9 +257,35 @@ class TestStepUpConfigurationCheck(TestCase):
                 **_with_step_up()["kc"],
                 "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
                 "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+                "JWKS_ENDPOINT": "https://kc.example:8443/realms/r/certs",
             }
         }
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_configuration(), [])
+
+    def test_a_jwks_endpoint_that_is_not_an_http_url_is_an_error(self):
+        """The callback verifies the ID token with keys from this URL, so it
+        would fail after the user proves a factor. Only a server with a
+        STEP_UP block is checked."""
+        good = KEYCLOAK["JWKS_ENDPOINT"]
+        self.assertTrue(good.startswith("https://"))
+        without = {k: v for k, v in KEYCLOAK.items() if k != "JWKS_ENDPOINT"}
+        for case, server in (
+            ("no JWKS_ENDPOINT", without),
+            ("a relative JWKS_ENDPOINT", {**KEYCLOAK, "JWKS_ENDPOINT": "/certs"}),
+            ("no scheme", {**KEYCLOAK, "JWKS_ENDPOINT": "kc.example/certs"}),
+            ("a padded JWKS_ENDPOINT", {**KEYCLOAK, "JWKS_ENDPOINT": f"{good} "}),
+        ):
+            with (
+                self.subTest(case),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+            ):
+                errors = check_step_up_configuration()
+
+                self.assertEqual([e.id for e in errors], ["oidc.E003"])
+                self.assertIn("JWKS_ENDPOINT", errors[0].msg)
+        login_only = {**without, "JWKS_ENDPOINT": "/certs", "STEP_UP": {}}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS={"login": login_only}):
             self.assertEqual(check_step_up_configuration(), [])
 
     def test_a_pkce_verifier_length_outside_the_rfc_range_is_an_error(self):

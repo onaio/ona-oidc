@@ -251,10 +251,13 @@ names on every step-up.
 Step-up always uses the authorization code flow with S256 PKCE, whatever
 the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
 are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
-an int from 43 to 128. The server needs an `AUTHORIZATION_ENDPOINT` and a
-`TOKEN_ENDPOINT` that are absolute http or https URLs, and the provider
-client must allow the code flow. Each URL must have a valid host, no user
-name or password, and no space at either end.
+an int from 43 to 128. The server needs an `AUTHORIZATION_ENDPOINT`, a
+`TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are absolute http or https
+URLs, and the provider client must allow the code flow. The callback gets
+the keys that verify the ID token from `JWKS_ENDPOINT`. Each URL must have
+a valid host, no user name or password, and no space at either end. The
+`oidc.E003` system check and `build_step_up_url` refuse a URL that does
+not.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
 the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a

@@ -59,6 +59,26 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_a_jwks_endpoint_that_is_not_an_http_url_is_refused(self):
+        """The callback verifies the ID token with keys from this URL, so
+        the user would prove a factor for a flow that cannot complete."""
+        without = {k: v for k, v in KEYCLOAK.items() if k != "JWKS_ENDPOINT"}
+        for case, server in (
+            ("missing", without),
+            ("relative", {**KEYCLOAK, "JWKS_ENDPOINT": "/certs"}),
+            ("no scheme", {**KEYCLOAK, "JWKS_ENDPOINT": "kc.example/certs"}),
+            ("ftp", {**KEYCLOAK, "JWKS_ENDPOINT": "ftp://kc.example/certs"}),
+        ):
+            with (
+                self.subTest(case),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "JWKS_ENDPOINT"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
     def test_an_authorization_endpoint_that_is_not_an_http_url_is_refused(self):
         """The popup would resolve a relative URL against the application's
         origin, and the flow would fail before it reaches the provider."""
@@ -83,7 +103,7 @@ class TestBuildStepUpUrl(TestCase):
         """Padding is not part of the URL that the provider serves. User
         credentials in the authorization endpoint go into the browser's
         address bar and history. A host with a space is not a host."""
-        for setting in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT"):
+        for setting in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT", "JWKS_ENDPOINT"):
             good = KEYCLOAK[setting]
             for endpoint in (
                 f"{good} ",
@@ -110,10 +130,13 @@ class TestBuildStepUpUrl(TestCase):
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
                 "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+                "JWKS_ENDPOINT": "https://kc.example:8443/realms/r/certs",
             }
         }
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
-            url, _ = build_step_up_url("kc")
+            url, state = build_step_up_url("kc")
+
+        self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
         parts = urlparse(url)
         self.assertEqual(parts.netloc, "kc.example:8443")

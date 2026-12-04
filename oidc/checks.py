@@ -450,6 +450,17 @@ def _token_endpoint_problem(server):
     )
 
 
+def _jwks_endpoint_problem(server):
+    """The callback verifies the ID token with keys from this URL."""
+    if is_http_url(server.get("JWKS_ENDPOINT")):
+        return None
+    return (
+        "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
+        "host, no credentials and no space at either end, because step-up "
+        "verifies the ID token with its keys"
+    )
+
+
 def _cache_problems() -> list:
     """With ``default_noreply``, pymemcache reports success for an ``add`` or a
     ``delete`` without waiting for the server. Two requests could then both
@@ -472,6 +483,7 @@ def _step_up_problems(block, server) -> list:
         redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
+        _jwks_endpoint_problem(server),
         pkce_length_problem(server),
         text_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),

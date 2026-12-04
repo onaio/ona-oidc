@@ -184,8 +184,8 @@ def build_step_up_url(
     because the provider returns to a URL, not to the control the user clicked.
 
     :raises ValueError: when the server is not configured or has no
-        ``STEP_UP`` dict, has no absolute http or https authorization or
-        token endpoint, has an authorization endpoint query,
+        ``STEP_UP`` dict, has no absolute http or https authorization,
+        token or JWKS endpoint, has an authorization endpoint query,
         ``PKCE_CODE_VERIFIER_LENGTH``, a step-up ``REDIRECT_URI``, ``CLAIM``,
         ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
         ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or has no
@@ -245,6 +245,11 @@ def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, 
     if not is_http_url(client.token_endpoint):
         raise ValueError(
             f"auth server {auth_server!r} has no http or https TOKEN_ENDPOINT"
+        )
+    # The callback verifies the ID token with keys from this URL.
+    if not is_http_url(client.jwks_endpoint):
+        raise ValueError(
+            f"auth server {auth_server!r} has no http or https JWKS_ENDPOINT"
         )
     problems = (
         redirect_uri_problem(config, _server_config(auth_server)),
