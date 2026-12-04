@@ -1,5 +1,6 @@
 """Tests for module oidc.utils"""
 
+import math
 import time
 
 from django.contrib.auth import get_user_model
@@ -352,7 +353,8 @@ class TestAddToCache(TestCase):
 
     @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
     def test_a_backend_error_is_logged_without_its_message(self):
-        """The message names the key, and a step-up key contains the grant."""
+        """The message names the key, and a step-up state key contains the
+        state."""
         with self.assertLogs("oidc.utils", "ERROR") as logs:
             with self.assertRaises(CacheWriteFailed) as raised:
                 add_to_cache("secret-key", True, 60, "step-up grant")
@@ -374,6 +376,12 @@ class TestHasPassed(TestCase):
     def test_a_past_or_unusable_deadline_has_passed(self):
         """An unusable deadline cannot show that an entry is still valid."""
         for deadline in (time.time() - 1, None, True, "9999999999", float("nan")):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+    def test_an_infinite_deadline_has_passed(self):
+        """A deadline that never comes would make an entry valid forever."""
+        for deadline in (math.inf, -math.inf):
             with self.subTest(deadline=deadline):
                 self.assertTrue(has_passed(deadline))
 
