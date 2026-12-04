@@ -1718,10 +1718,16 @@ class TestPopupRendering(TestCase):
                 self.assertNotIn('"grant"', html)
 
     def test_it_reports_a_failure_without_a_grant(self):
-        """A refusal sends its reason to the opener."""
-        html = render_step_up_popup("https://app.example", reason="claim_absent")
+        """A refusal sends its reason to the opener, and never a grant or a
+        success, even when a grant is passed."""
+        html = render_step_up_popup(
+            "https://app.example", grant="g-1", reason="claim_absent"
+        )
 
-        self.assertIn("claim_absent", html)
+        self.assertIn('"error": "claim_absent"', html)
+        self.assertNotIn('"verified"', html)
+        self.assertNotIn('"grant"', html)
+        self.assertNotIn("g-1", html)
 
     def test_an_empty_or_non_text_reason_is_a_refusal(self):
         """As in redeem_step_up, a refusal without a usable reason is
@@ -1750,6 +1756,22 @@ class TestPopupRendering(TestCase):
         html = render_step_up_popup("https://app.example", grant="g", nonce="n-1")
 
         self.assertIn('<script nonce="n-1">', html)
+
+    def test_the_nonce_cannot_break_out_of_its_attribute(self):
+        """The nonce is HTML-escaped, so a quote cannot end the attribute."""
+        html = render_step_up_popup(
+            "https://app.example", grant="g", nonce='n"><script>x'
+        )
+
+        self.assertIn('<script nonce="n&quot;&gt;&lt;script&gt;x">', html)
+        self.assertEqual(html.count("<script"), 1)
+
+    def test_an_empty_grant_is_not_sent(self):
+        """An empty string is no grant. The step-up is verified alone."""
+        html = render_step_up_popup("https://app.example", grant="")
+
+        self.assertIn('"verified": true', html)
+        self.assertNotIn('"grant"', html)
 
     def test_a_wildcard_origin_renders_nothing(self):
         """A ``*`` target would send the grant to any page."""
