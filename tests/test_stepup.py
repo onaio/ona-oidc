@@ -1723,6 +1723,19 @@ class TestPopupRendering(TestCase):
 
         self.assertIn("claim_absent", html)
 
+    def test_an_empty_or_non_text_reason_is_a_refusal(self):
+        """As in redeem_step_up, a refusal without a usable reason is
+        ``state_unbound``. It is never sent as a success."""
+        for reason in ("", False, 0, 7):
+            with self.subTest(reason=reason):
+                html = render_step_up_popup(
+                    "https://app.example", grant="g-1", reason=reason
+                )
+
+                self.assertIn('"error": "state_unbound"', html)
+                self.assertNotIn('"verified"', html)
+                self.assertNotIn('"grant"', html)
+
     def test_a_verified_step_up_with_no_grant_is_not_a_failure(self):
         """The mixin allows applications that set a flag or write an audit
         record instead of minting a grant, so a verified step-up with no grant

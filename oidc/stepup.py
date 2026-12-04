@@ -942,14 +942,18 @@ def render_step_up_popup(
     rather than ship a page whose ``postMessage`` throws inside a popup where
     nobody sees it, or posts to anyone. Only the origin of the URL is used.
 
+    Any ``reason`` other than None is a refusal. An empty or non-text
+    ``reason`` is sent as ``state_unbound``, as in :func:`redeem_step_up`.
+
     ``nonce`` is the request's Content-Security-Policy nonce. A policy without
     ``'unsafe-inline'`` blocks the script otherwise.
     """
     origin = origin_of(target_origin)
     if not origin:
         return ""
-    if reason:
-        message = {"type": "oidc-step-up", "error": str(reason)}
+    if reason is not None:
+        refusal = reason if isinstance(reason, str) and reason else "state_unbound"
+        message = {"type": "oidc-step-up", "error": refusal}
     else:
         message = {"type": "oidc-step-up", "verified": True}
         if isinstance(grant, str) and grant:
