@@ -87,12 +87,14 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         return self._cleanse(request, value, depth=0)
 
     def _cleanse(self, request, value, depth):
-        if isinstance(value, Request):
-            # Its repr shows the full query, and it is not an HttpRequest.
-            value = value._request
+        # Django's method gives text for a lazy object whose setup raises. A
+        # type check before it runs that setup again, outside a try.
         value = super().cleanse_special_types(request, value)
         if not self.is_active(request):
             return value
+        if isinstance(value, Request):
+            # Its repr shows the full query, and it is not an HttpRequest.
+            value = value._request
         if isinstance(value, HttpRequest):
             path = redact_uri(value.get_full_path())
             return f"<{type(value).__name__}: {value.method} {path!r}>"

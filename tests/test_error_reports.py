@@ -4,6 +4,7 @@ import sys
 import uuid
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.utils.functional import SimpleLazyObject
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
 from rest_framework.request import Request
@@ -19,6 +20,10 @@ from tests.test_stepup import SERVERS
 
 def _failing_hook(request):
     raise RuntimeError("the application hook failed")
+
+
+def _unavailable_session_store():
+    raise ConnectionError("the session store is down")
 
 
 def _rendered_report(request, reporter_class, hook_argument=None) -> str:
@@ -128,6 +133,20 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
         self.assertIn("lang=sw", report)
+
+    def test_a_lazy_object_that_raises_does_not_stop_the_report(self):
+        """Such as ``request.user`` when the session store is down. A type
+        check on it runs its setup again, which raises in the reporter, and
+        the report is then not made."""
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        user = SimpleLazyObject(_unavailable_session_store)
+
+        report = _rendered_report(request, CallbackExceptionReporter, user)
+
+        self.assertIn("while evaluating", report)
+        self.assertIn("RuntimeError", report)
+        self.assertNotIn(self.code, report)
+        self.assertNotIn(self.state, report)
 
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
         request = RequestFactory().post(
