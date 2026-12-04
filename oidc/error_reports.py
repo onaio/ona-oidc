@@ -130,13 +130,15 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         return self._cleanse(request, _redact_meta_value(key, item), depth)
 
     def _is_hidden_name(self, key) -> bool:
-        """Django's rule for the settings and the META table. It hides
-        ``HTTP_X_STEP_UP_TOKEN``. ``cleanse_setting`` also applies it, but
-        it makes a plain dict of a ``QueryDict``."""
-        try:
-            return bool(self.hidden_settings.search(key))
-        except TypeError:
-            return False
+        """Django's rule for the META table, for a request header only, such
+        as ``HTTP_X_STEP_UP_TOKEN``. For other keys, such as ``auth_server``,
+        the rule would hide values on every page. ``cleanse_setting`` also
+        applies the rule, but it makes a plain dict of a ``QueryDict``."""
+        return (
+            isinstance(key, str)
+            and key.startswith("HTTP_")
+            and bool(self.hidden_settings.search(key))
+        )
 
 
 class CallbackExceptionReporter(ExceptionReporter):

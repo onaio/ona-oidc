@@ -6,9 +6,10 @@ Kept here rather than in each consuming application because the hard parts are
 identity-provider knowledge, not application policy:
 
 * No two providers answer the same way. Keycloak emits ``acr``, WSO2 answers
-  with ``amr`` (an array of authenticator names such as ``totp``, not RFC 8176
-  values), and Azure AD B2C with ``tfp`` (a user-flow name). The claim is
-  configuration for that reason.
+  with ``amr`` (an array of authenticator names, not RFC 8176 values), and
+  Azure AD B2C with ``tfp`` (a user-flow name). The WSO2 names depend on the
+  version and the authenticator, so read them from a decoded token. The claim
+  is configuration for that reason.
 * ``acr`` on its own is session state. Measured on Keycloak 26: once a session
   has reached a level, every later authorization request for that level
   returns the claim with the ORIGINAL ``auth_time`` and prompts the user for
@@ -486,7 +487,11 @@ def _state_is_well_formed(stashed: Any) -> bool:
 def _is_finite_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value)
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An int too large for a float, such as a 400-digit JSON number.
+        return False
 
 
 @sensitive_variables()
@@ -526,11 +531,9 @@ def _exchange(
 
 
 def _auth_time(claims: dict) -> Optional[float]:
-    try:
-        auth_time = float(claims["auth_time"])
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
-    return auth_time if math.isfinite(auth_time) else None
+    """``auth_time`` when it is a finite JSON number, else None."""
+    auth_time = claims.get("auth_time")
+    return float(auth_time) if _is_finite_number(auth_time) else None
 
 
 def _max_auth_age(config: dict) -> int:
@@ -654,8 +657,8 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
 
     # Freshness is checked apart from strength. A level can be satisfied by an
     # authentication from hours ago, which defeats step-up for revealing a
-    # credential. Deployments whose provider will not return auth_time may
-    # keep the prompt and forfeit the proof.
+    # credential. A deployment whose provider will not return auth_time can
+    # opt out. Freshness then depends only on the provider's policy.
     if config.get("REQUIRE_AUTH_TIME") is False:
         return True, ""
 

@@ -11,6 +11,7 @@ from django.utils.module_loading import import_string
 
 from oidc.checks import (
     check_request_mode,
+    check_step_up_accepts_no_auth_time,
     check_step_up_configuration,
     check_step_up_demands_fresh_authentication,
     check_step_up_email_is_verified,
@@ -100,6 +101,19 @@ class TestFreshAuthenticationCheck(TestCase):
         warnings = check_step_up_demands_fresh_authentication()
 
         self.assertEqual([w.id for w in warnings], ["oidc.W001"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"kc": {"STEP_UP": {"MAX_AGE": 600}}}
+    )
+    def test_the_warning_says_what_step_up_then_does(self):
+        """An answer from the session carries the old auth_time, and redeem
+        refuses it. The warning must name that refusal, and must not say
+        that the claim is accepted."""
+        [warning] = check_step_up_demands_fresh_authentication()
+
+        self.assertIn("auth_time_stale", warning.msg)
+        self.assertIn("REQUIRE_AUTH_TIME", warning.msg)
+        self.assertNotIn("still returning the assurance claim", warning.msg)
 
     def test_the_warning_follows_the_value_that_is_sent(self):
         """A bad ``MAX_AGE`` is sent as 0, so it forces the prompt. Text of
@@ -577,6 +591,7 @@ class TestStepUpConfigurationCheck(TestCase):
         """System checks run on every manage.py command; one that raises
         takes all of them down."""
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
+        self.assertEqual(check_step_up_accepts_no_auth_time(), [])
 
 
 class TestSubjectFieldCheck(TestCase):
@@ -797,6 +812,50 @@ class TestUsernameBindingCheck(TestCase):
                 self.assertEqual(ids, expected)
 
 
+class TestAuthTimeOptOutCheck(TestCase):
+    """Without auth_time, step-up cannot show that the sign-in is new. The
+    browser can change max_age and prompt in the request, so only the
+    provider's policy can force a new sign-in."""
+
+    def test_the_opt_out_is_reported(self):
+        """The server name is in the message, and the hint names the
+        provider's policy."""
+        servers = {
+            "b2c": _with_step_up(REQUIRE_AUTH_TIME=False)["kc"],
+            "kc": KEYCLOAK,
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_accepts_no_auth_time()
+
+        self.assertEqual(warning.id, "oidc.W009")
+        self.assertIn("for: b2c.", warning.msg)
+        self.assertIn("policy", warning.hint)
+
+    def test_only_false_is_reported(self):
+        """verify_assurance turns off the auth_time check only for False. A
+        falsy value such as None or 0 keeps the check, so it is silent."""
+        for value in (True, None, 0, ""):
+            servers = _with_step_up(REQUIRE_AUTH_TIME=value)
+            with (
+                self.subTest(value=value),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_accepts_no_auth_time(), [])
+
+    def test_a_block_without_the_setting_is_silent(self):
+        """The default requires auth_time."""
+        block = {
+            key: value
+            for key, value in KEYCLOAK["STEP_UP"].items()
+            if key != "REQUIRE_AUTH_TIME"
+        }
+        self.assertTrue(block)
+        servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_accepts_no_auth_time(), [])
+
+
 class TestChecksSurviveBadServers(TestCase):
     """A check that raises takes every other check down with it."""
 
@@ -810,6 +869,7 @@ class TestChecksSurviveBadServers(TestCase):
         self.assertEqual(check_step_up_subject_field_exists(), [])
         self.assertEqual(check_step_up_email_is_verified(), [])
         self.assertEqual(check_step_up_subject_is_not_a_username(), [])
+        self.assertEqual(check_step_up_accepts_no_auth_time(), [])
 
 
 def _oidc_message_ids():

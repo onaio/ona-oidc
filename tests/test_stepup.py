@@ -19,6 +19,7 @@ from django.test.utils import override_settings
 from oidc import stepup
 from oidc.client import NonceVerificationFailed, OpenIDClient
 from oidc.stepup import (
+    AUTH_TIME_LEEWAY_SECONDS,
     STEP_UP_STATE_TTL,
     CacheWriteFailed,
     _step_up_state_key,
@@ -1135,6 +1136,50 @@ class TestRedeemStepUp(TestCase):
 
         self.assertEqual(reason, "auth_time_stale")
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+            }
+        }
+    )
+    def test_the_opt_out_still_refuses_an_auth_time_before_the_flow(self):
+        """REQUIRE_AUTH_TIME False removes only the age check. The README
+        says a numeric auth_time must still not be before the flow started,
+        and verify_assurance accepts these claims, so only redeem refuses."""
+        config = step_up_config("kc")
+        self.assertIs(config["REQUIRE_AUTH_TIME"], False)
+        started_at = time.time() - 10
+        claims = {"acr": "gold", "auth_time": math.floor(started_at) - 1}
+        self.assertEqual(verify_assurance(claims, config), (True, ""))
+
+        redeemed, _, reason = _redeem_with(claims, "kc", _start_flow_at(started_at))
+
+        self.assertIsNone(redeemed)
+        self.assertEqual(reason, "auth_time_stale")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+            }
+        }
+    )
+    def test_the_opt_out_accepts_a_token_with_no_auth_time(self):
+        """The opt-out exists for a provider that sends no auth_time. A
+        missing auth_time does not count as a time before the flow."""
+        config = step_up_config("kc")
+        self.assertIs(config["REQUIRE_AUTH_TIME"], False)
+        _, state = build_step_up_url("kc")
+
+        claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
+
+        self.assertIsNone(reason)
+        self.assertNotIn("auth_time", claims)
+        self.assertEqual(verify_assurance(claims, config), (True, ""))
+
     def test_an_authentication_during_the_flow_is_accepted(self):
         """An auth_time after the flow started is fresh."""
         _, state = build_step_up_url("kc")
@@ -1430,14 +1475,51 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
 
-    def test_a_non_finite_auth_time_does_not_satisfy(self):
-        """NaN compares false both ways, so it would pass every age check."""
+    def test_an_auth_time_within_the_clock_leeway_satisfies(self):
+        """A provider clock that runs a little ahead is not a refusal."""
         satisfied, reason = verify_assurance(
-            {"acr": "gold", "auth_time": float("nan")}, KEYCLOAK["STEP_UP"]
+            {"acr": "gold", "auth_time": time.time() + AUTH_TIME_LEEWAY_SECONDS / 2},
+            KEYCLOAK["STEP_UP"],
+        )
+
+        self.assertEqual((satisfied, reason), (True, ""))
+
+    def test_an_auth_time_just_past_the_clock_leeway_does_not_satisfy(self):
+        """One second past the leeway is refused, so the leeway is the
+        limit and not a larger value."""
+        satisfied, reason = verify_assurance(
+            {"acr": "gold", "auth_time": time.time() + AUTH_TIME_LEEWAY_SECONDS + 1},
+            KEYCLOAK["STEP_UP"],
         )
 
         self.assertFalse(satisfied)
-        self.assertEqual(reason, "auth_time_absent")
+        self.assertEqual(reason, "auth_time_stale")
+
+    def test_an_auth_time_that_is_not_a_finite_number_is_absent(self):
+        """auth_time is a JSON number (OpenID Connect Core 2). Text of a
+        fresh time is not one. Python treats True as 1, which would give
+        auth_time_stale. NaN compares false both ways, so it would pass
+        every age check."""
+        now = int(time.time())
+        for value in (str(now), True, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                satisfied, reason = verify_assurance(
+                    {"acr": "gold", "auth_time": value}, KEYCLOAK["STEP_UP"]
+                )
+
+                self.assertFalse(satisfied)
+                self.assertEqual(reason, "auth_time_absent")
+
+    def test_an_int_or_a_float_auth_time_is_read(self):
+        """The counterpart of the test above: a fresh number passes."""
+        for value in (int(time.time()), time.time()):
+            with self.subTest(value=type(value).__name__):
+                self.assertEqual(
+                    verify_assurance(
+                        {"acr": "gold", "auth_time": value}, KEYCLOAK["STEP_UP"]
+                    ),
+                    (True, ""),
+                )
 
     def test_only_false_turns_off_the_auth_time_check(self):
         """A null setting must not drop the freshness proof."""
@@ -1456,9 +1538,11 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_absent")
 
-    def test_wso2_answers_with_amr_as_executor_class_names(self):
+    def test_wso2_answers_with_amr_as_authenticator_names(self):
         """Not RFC 8176 values, which is why the claim is configuration
-        rather than a constant."""
+        rather than a constant. The names are examples. The real names depend
+        on the WSO2 version and authenticator, and come from a decoded
+        token."""
         config = {
             "CLAIM": "amr",
             "SATISFIED_BY": ["TOTPAuthenticator"],
