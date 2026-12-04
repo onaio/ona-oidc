@@ -164,6 +164,33 @@ BROKEN = {
         _with_server(ISSUER="https://kc.example/realms/my realm")
     ),
     "an ISSUER that is not a URL": _case(_with_server(ISSUER="kc")),
+    "an ISSUER that is the discovery URL": _case(
+        _with_server(
+            ISSUER="https://kc.example/realms/r/.well-known/openid-configuration"
+        )
+    ),
+    "an ISSUER that is the discovery URL with a slash at the end": _case(
+        _with_server(
+            ISSUER="https://kc.example/realms/r/.well-known/openid-configuration/"
+        )
+    ),
+    "an ISSUER with a query": _case(
+        _with_server(ISSUER="https://t.b2clogin.com/t/v2.0/?p=b2c_1_x")
+    ),
+    "an ISSUER with an empty query": _case(
+        _with_server(ISSUER="https://kc.example/realms/r?")
+    ),
+    "an ISSUER with a fragment": _case(
+        _with_server(ISSUER="https://kc.example/realms/r#r")
+    ),
+    "an ISSUER list with a discovery URL": _case(
+        _with_server(
+            ISSUER=[
+                "https://kc.example/realms/r",
+                "https://kc.example/realms/s/.well-known/openid-configuration",
+            ]
+        )
+    ),
     "an ISSUER that is a template": _case(
         _with_server(ISSUER="https://login.microsoftonline.com/{tenantid}/v2.0")
     ),

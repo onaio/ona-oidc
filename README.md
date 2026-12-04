@@ -143,8 +143,11 @@ cannot use a single exact-match `ISSUER`. Set it to the list of the
 issuers of the tenants that you accept. For login only, you can leave it
 unset. A server with a `STEP_UP` block must set `ISSUER`, as one issuer
 URL or a list of them. Each must be an http or https URL with a valid host,
-no user name or password, no brace and no space or hidden character. A
-brace shows a template, such as `{tenantid}`, that no token carries. The
+no user name or password, no query, no fragment, no brace and no space or
+hidden character. A brace shows a template, such as `{tenantid}`, that no
+token carries. Use the `issuer` value of the discovery document, not the
+URL of the document: a URL whose path ends with
+`/.well-known/openid-configuration` is refused. The
 `oidc.E003` system check
 and `build_step_up_url` refuse a server without it. Without the `iss`
 check, a user of another tenant who holds the user's address could pass

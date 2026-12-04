@@ -120,7 +120,9 @@ def issuer_problem(server) -> Optional[str]:
     address and pass step-up with their own factor. A list holds the
     issuer of each tenant that the app accepts. It does not bind a user to
     one tenant, because each listed tenant can issue any address. A brace
-    shows a template, such as ``{tenantid}``, that no token carries."""
+    shows a template, such as ``{tenantid}``, that no token carries. The
+    ``iss`` claim has no query and no fragment, and it is not the URL of the
+    discovery document."""
     issuer = server.get("ISSUER")
     issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
     if issuers and all(_is_issuer(value) for value in issuers):
@@ -128,13 +130,18 @@ def issuer_problem(server) -> Optional[str]:
     return (
         "ISSUER must be the issuer URL of the provider, or a list of them. "
         "Each must be an http or https URL with a valid host, no credentials, "
-        "no brace and no space or hidden character, because step-up checks "
-        "the iss claim"
+        "no query, no fragment, no brace and no space or hidden character, "
+        "and not the discovery URL, because step-up checks the iss claim"
     )
 
 
+_DISCOVERY_PATH = "/.well-known/openid-configuration"
+
+
 def _is_issuer(value: Any) -> bool:
-    return is_http_url(value) and "{" not in value and "}" not in value
+    if not is_http_url(value) or any(char in value for char in "{}?#"):
+        return False
+    return not urlsplit(value).path.rstrip("/").lower().endswith(_DISCOVERY_PATH)
 
 
 def prompt_problem(block) -> Optional[str]:
