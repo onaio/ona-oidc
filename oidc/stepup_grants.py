@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from django.conf import settings
 from django.core.cache import cache
+from django.views.decorators.debug import sensitive_variables
 
 from oidc.utils import (
     add_to_cache,
@@ -79,6 +80,8 @@ def _grant_key(subject: Any, audience: str, grant: str) -> str:
     return f"{_GRANT_PREFIX}{hashlib.sha256(parts.encode()).hexdigest()}"
 
 
+# Hides the grant from error reports, here and in the functions it calls.
+@sensitive_variables()
 def issue_grant(subject: Any, audience: str) -> str:
     """Mint a grant valid only for ``audience``, and only for ``subject``.
 
@@ -105,6 +108,7 @@ def issue_grant(subject: Any, audience: str) -> str:
     return grant
 
 
+@sensitive_variables()
 def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     """Redeem a grant, once.
 

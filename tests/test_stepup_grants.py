@@ -12,6 +12,7 @@ from django.test.utils import override_settings
 from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
 from oidc.utils import CacheWriteFailed
 from tests.caches import needs_test_redis, use_test_redis
+from tests.error_reports import escaped_frames, reported_locals
 
 
 class TestGrants(TestCase):
@@ -273,6 +274,34 @@ class TestGrants(TestCase):
     def test_grants_are_not_guessable(self):
         """Short grants would be brute-forceable within the TTL."""
         self.assertGreaterEqual(len(issue_grant(1, "reveal-key")), 32)
+
+    def _assert_reports_hide(self, frames, grant):
+        """``grant`` is a local of the first frame, and no frame's report
+        shows it."""
+        self.assertEqual(frames[0].f_locals["grant"], grant)
+        self.assertIn("grant", reported_locals(frames[0]))
+        for frame in frames:
+            self.assertNotIn(grant, str(reported_locals(frame)))
+
+    def test_an_error_report_from_issue_grant_hides_the_grant(self):
+        """The cache refuses the grant after it is minted."""
+        with patch("oidc.stepup_grants.cache.add", return_value=False):
+            frames = escaped_frames(
+                lambda: issue_grant(1, "reveal-key"), CacheWriteFailed, "issue_grant"
+            )
+
+        self.assertGreaterEqual(len(frames[0].f_locals["grant"]), 32)
+        self._assert_reports_hide(frames, frames[0].f_locals["grant"])
+
+    def test_an_error_report_from_spend_grant_hides_the_grant(self):
+        """An error that escapes it, here from the expiry check."""
+        grant = issue_grant(1, "reveal-key")
+        with patch("oidc.stepup_grants.has_passed", side_effect=RuntimeError):
+            frames = escaped_frames(
+                lambda: spend_grant(1, "reveal-key", grant), RuntimeError, "spend_grant"
+            )
+
+        self._assert_reports_hide(frames, grant)
 
 
 @needs_test_redis

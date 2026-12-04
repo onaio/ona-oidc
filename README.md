@@ -394,7 +394,10 @@ user must do the step-up again. Size the cache as
    logs and error reports show the URL. Read the grant with
    `request.headers.get("X-Step-Up-Token")`, and call
    `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. A grant can be
-   spent once.
+   spent once. Spend it before other work in the gated view. An error
+   report can show the view's variables, but a spent grant cannot be used
+   again. If the view must do other work first, decorate it with
+   `sensitive_variables()`.
 
 ```python
 import secrets
