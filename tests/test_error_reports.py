@@ -2,6 +2,7 @@
 
 import sys
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.functional import SimpleLazyObject
@@ -133,6 +134,25 @@ class TestCallbackErrorReports(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
         self.assertIn("lang=sw", report)
+
+    def test_a_dict_of_callback_parameters_in_a_frame_is_redacted(self):
+        """Such as ``request.GET.dict()`` or a ``parse_qs`` result. Other
+        parameters stay."""
+        request = self._get_callback(CallbackExceptionReporterFilter)
+        for parameters in (
+            {"code": self.code, "state": self.state, "lang": "swahili"},
+            parse_qs(urlsplit(self.uri).query) | {"lang": ["swahili"]},
+        ):
+            with self.subTest(parameters=type(parameters["code"]).__name__):
+                self.assertIn(self.code, repr(parameters))
+
+                report = _rendered_report(
+                    request, CallbackExceptionReporter, parameters
+                )
+
+                self.assertNotIn(self.code, report)
+                self.assertNotIn(self.state, report)
+                self.assertIn("swahili", report)
 
     def test_a_lazy_object_that_raises_does_not_stop_the_report(self):
         """Such as ``request.user`` when the session store is down. A type
