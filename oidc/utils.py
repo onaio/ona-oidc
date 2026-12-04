@@ -194,7 +194,11 @@ def has_passed(deadline: Any) -> bool:
     """
     if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
         return True
-    return not math.isfinite(deadline) or time.time() >= deadline
+    try:
+        return not math.isfinite(deadline) or time.time() >= deadline
+    except OverflowError:
+        # An int too large for a float.
+        return True
 
 
 _TOKEN_BYTES = 32

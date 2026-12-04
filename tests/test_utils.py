@@ -416,6 +416,13 @@ class TestHasPassed(TestCase):
             with self.subTest(deadline=deadline):
                 self.assertTrue(has_passed(deadline))
 
+    def test_an_int_too_large_for_a_float_has_passed(self):
+        """JSON decodes a 400-digit number as an int, and isfinite() raises
+        for it. Such a deadline is as unusable as an infinite one."""
+        for deadline in (10**400, -(10**400)):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
 
 class TestTokens(TestCase):
     """``is_token`` decides whether a value from a request reaches a cache key."""
