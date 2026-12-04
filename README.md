@@ -334,9 +334,10 @@ from oidc.stepup_viewsets import StepUpCallbackMixin
 
 def start_step_up(request, action):
     binding = secrets.token_urlsafe(32)
-    request.session["step_up_binding"] = binding
     context = {"user": request.user.pk, "action": action, "binding": binding}
-    return build_step_up_url("keycloak", context)
+    url, state = build_step_up_url("keycloak", context)
+    request.session["step_up_binding"] = binding
+    return url, state
 
 
 class StepUpCallback(StepUpCallbackMixin, View):
@@ -362,7 +363,9 @@ class StepUpCallback(StepUpCallbackMixin, View):
 ```
 
 A new flow replaces the binding, so only the latest flow in a session can
-complete.
+complete. `start_step_up` stores the binding only after
+`build_step_up_url` returns. A start that fails thus leaves the open flow
+able to complete.
 
 ### Step-up popup
 
