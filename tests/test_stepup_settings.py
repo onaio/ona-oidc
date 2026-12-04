@@ -3,7 +3,7 @@
 import enum
 import json
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
@@ -31,6 +31,11 @@ def _case(servers=None, **other):
 
 
 _KC_AUTH = KEYCLOAK["AUTHORIZATION_ENDPOINT"]
+
+
+def _asking_for(claims: dict) -> str:
+    """The Keycloak authorization endpoint with ``claims`` in its query."""
+    return f"{_KC_AUTH}?{urlencode({'claims': json.dumps(claims)})}"
 
 
 class _Url(str, enum.Enum):
@@ -164,10 +169,47 @@ BROKEN = {
         _with_server(ISSUER="https://kc.example/realms/my realm")
     ),
     "an ISSUER that is not a URL": _case(_with_server(ISSUER="kc")),
+    "an ISSUER that is the discovery URL": _case(
+        _with_server(
+            ISSUER="https://kc.example/realms/r/.well-known/openid-configuration"
+        )
+    ),
+    "an ISSUER that is the discovery URL with a slash at the end": _case(
+        _with_server(
+            ISSUER="https://kc.example/realms/r/.well-known/openid-configuration/"
+        )
+    ),
+    "an ISSUER with a query": _case(
+        _with_server(ISSUER="https://t.b2clogin.com/t/v2.0/?p=b2c_1_x")
+    ),
+    "an ISSUER with an empty query": _case(
+        _with_server(ISSUER="https://kc.example/realms/r?")
+    ),
+    "an ISSUER with a fragment": _case(
+        _with_server(ISSUER="https://kc.example/realms/r#r")
+    ),
+    "an ISSUER list with a discovery URL": _case(
+        _with_server(
+            ISSUER=[
+                "https://kc.example/realms/r",
+                "https://kc.example/realms/s/.well-known/openid-configuration",
+            ]
+        )
+    ),
     "an ISSUER that is a template": _case(
         _with_server(ISSUER="https://login.microsoftonline.com/{tenantid}/v2.0")
     ),
     "a CLAIM with a soft hyphen": _case(_with_step_up(CLAIM="ac\u00adr")),
+    "a CLAIM with a variation selector": _case(_with_step_up(CLAIM="acr\ufe0f")),
+    "a SATISFIED_BY level with a Hangul filler": _case(
+        _with_step_up(SATISFIED_BY=["gold\u3164"])
+    ),
+    "an ISSUER with a combining grapheme joiner": _case(
+        _with_server(ISSUER="https://kc.example/realms/r\u034f")
+    ),
+    "an ISSUER with a host that is not ASCII": _case(
+        _with_server(ISSUER="https://kc.ex\u00e4mple/realms/r")
+    ),
     "a SUBJECT_CLAIM with a zero-width joiner": _case(
         _with_step_up(SUBJECT_CLAIM="em\u200dail")
     ),
@@ -183,6 +225,11 @@ BROKEN = {
     "a CLIENT_ID that is not text": _case(_with_server(CLIENT_ID=42)),
     "a padded CLIENT_ID": _case(_with_server(CLIENT_ID="app ")),
     "a CLIENT_ID with a zero-width space": _case(_with_server(CLIENT_ID="ap\u200bp")),
+    "an empty CLIENT_ID": _case(_with_server(CLIENT_ID="")),
+    "a CLIENT_ID with a tab inside": _case(_with_server(CLIENT_ID="my\tapp")),
+    "a CLIENT_ID with a line break at the start": _case(
+        _with_server(CLIENT_ID="\napp")
+    ),
     "a CLIENT_SECRET with a line break at the end": _case(
         _with_server(CLIENT_SECRET="secret\n")
     ),
@@ -221,6 +268,25 @@ BROKEN = {
         _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?Prompt=none")
     ),
     "a PROMPT of none in capitals": _case(_with_step_up(PROMPT="login NONE")),
+    "an endpoint claims query that asks for a level that SATISFIED_BY lacks": _case(
+        _with_server(
+            AUTHORIZATION_ENDPOINT=_asking_for(
+                {"id_token": {"acr": {"essential": True, "value": "silver"}}}
+            )
+        )
+    ),
+    "an endpoint claims query that asks for levels that SATISFIED_BY lacks": _case(
+        _with_server(
+            AUTHORIZATION_ENDPOINT=_asking_for(
+                {"id_token": {"acr": {"values": ["gold", "silver"]}}}
+            )
+        )
+    ),
+    "an endpoint claims query that asks for a level that is not text": _case(
+        _with_server(
+            AUTHORIZATION_ENDPOINT=_asking_for({"id_token": {"acr": {"value": None}}})
+        )
+    ),
     "an endpoint claims query in another case": _case(
         _with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?Claims=%7B%7D")
     ),
@@ -230,6 +296,8 @@ BROKEN = {
 _TENANT = "5b3c6a3e-1f2d-4c5b-9a8e-0d1c2b3a4f5e"
 _B2C = "https://t.b2clogin.com/t.onmicrosoft.com"
 _ENTRA = f"https://login.microsoftonline.com/{_TENANT}"
+#: Entra ID asks for an authentication context in the claims query.
+_ENTRA_CONTEXT = {"id_token": {"acrs": {"essential": True, "value": "c1"}}}
 
 
 def _provider(issuer, endpoints, client_id, **step_up):
@@ -278,7 +346,8 @@ DOCUMENTED_PROVIDERS = {
     "entra": _provider(
         f"{_ENTRA}/v2.0",
         (
-            f"{_ENTRA}/oauth2/v2.0/authorize",
+            f"{_ENTRA}/oauth2/v2.0/authorize?"
+            + urlencode({"claims": json.dumps(_ENTRA_CONTEXT)}),
             f"{_ENTRA}/oauth2/v2.0/token",
             f"{_ENTRA}/discovery/v2.0/keys",
         ),
@@ -315,8 +384,14 @@ class TestDocumentedProviders(TestCase):
                     )
             self.assertEqual(check_step_up_configuration(), [])
             b2c_url, _ = build_step_up_url("b2c")
+            entra_url, _ = build_step_up_url("entra")
 
         self.assertEqual(parse_qs(urlparse(b2c_url).query)["p"], ["b2c_1_stepup"])
+        [entra_claims] = parse_qs(urlparse(entra_url).query)["claims"]
+        self.assertEqual(
+            json.loads(entra_claims)["id_token"]["acrs"],
+            _ENTRA_CONTEXT["id_token"]["acrs"],
+        )
 
 
 class TestOneRuleList(TestCase):
@@ -375,6 +450,16 @@ class TestOneRuleList(TestCase):
 
                 self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
+    def test_a_client_id_with_a_space_inside_is_accepted(self):
+        """RFC 6749 allows a space in a client ID, and the aud check
+        compares the text exactly. The positive half of the CLIENT_ID
+        rows."""
+        with override_settings(**_case(_with_server(CLIENT_ID="my app"))):
+            self.assertEqual(step_up_problems("kc"), [])
+            url, _ = build_step_up_url("kc")
+
+        self.assertEqual(parse_qs(urlparse(url).query)["client_id"], ["my app"])
+
     def test_the_client_secret_is_not_in_the_problem(self):
         """The check prints its errors, and the builder raises with them."""
         secret = "s3cr3t-value"
@@ -420,6 +505,26 @@ class TestOneRuleList(TestCase):
                 "id_token": {"auth_time": {"essential": True}},
             },
         )
+
+    def test_an_endpoint_claims_query_that_asks_for_held_levels_is_accepted(self):
+        """The positive half of the rows that ask for a level. A request for
+        another claim is not compared with SATISFIED_BY."""
+        for claims in (
+            {"id_token": {"acr": {"essential": True, "value": "gold"}}},
+            {"id_token": {"acr": {"values": ["gold"]}}},
+            {"id_token": {"acr": None, "email": {"value": "a@example.com"}}},
+        ):
+            endpoint = _asking_for(claims)
+            with (
+                self.subTest(claims=claims),
+                override_settings(
+                    **_case(_with_server(AUTHORIZATION_ENDPOINT=endpoint))
+                ),
+            ):
+                self.assertEqual(check_step_up_configuration(), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
     def test_a_list_of_issuers_is_accepted(self):
         """A multi-tenant Microsoft Entra ID app accepts the issuer of each

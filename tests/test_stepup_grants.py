@@ -14,6 +14,17 @@ from oidc.utils import CacheWriteFailed
 from tests.caches import needs_test_redis, use_test_redis
 from tests.error_reports import escaped_frames, reported_locals
 
+_DUMMY = {"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}}
+
+#: The local-memory cache keeps its entries in one store for each process,
+#: so this reads the grants that the default cache of the tests wrote.
+_NO_REPLY = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "OPTIONS": {"default_noreply": True},
+    }
+}
+
 
 class TestGrants(TestCase):
     """Tests for functions issue_grant and spend_grant"""
@@ -139,6 +150,34 @@ class TestGrants(TestCase):
         user proved a factor."""
         with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
+
+    def test_a_cache_that_confirms_writes_it_does_not_keep_issues_no_grant(self):
+        """The dummy cache and default_noreply report success for a write
+        that they do not keep. A server such as gunicorn runs no system
+        checks, so oidc.E003 alone does not stop them."""
+        self.assertTrue(spend_grant(1, "reveal-key", issue_grant(1, "reveal-key")))
+        for caches in (_DUMMY, _NO_REPLY):
+            with (
+                self.subTest(caches=caches),
+                override_settings(CACHES=caches),
+                patch("oidc.utils.cache.add", wraps=cache.add) as add,
+                self.assertLogs("oidc.utils", "ERROR"),
+            ):
+                with self.assertRaises(CacheWriteFailed):
+                    issue_grant(1, "reveal-key")
+                add.assert_not_called()
+
+    def test_a_cache_that_does_not_wait_for_a_delete_spends_nothing(self):
+        """With default_noreply, every delete reports success, so two
+        requests could both spend one grant. The grant stays in the shared
+        local-memory store, and spends once the option is gone."""
+        grant = issue_grant(1, "reveal-key")
+        with (
+            override_settings(CACHES=_NO_REPLY),
+            self.assertLogs("oidc.stepup_grants", "ERROR"),
+        ):
+            self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
 
     def test_a_colon_cannot_move_the_subject_audience_boundary(self):
         """Unescaped, subject "1:x" with audience "y" and subject "1" with

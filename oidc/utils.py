@@ -3,14 +3,17 @@ import math
 import re
 import secrets
 import time
-from typing import Any, Iterable, Optional
+from collections.abc import Mapping
+from typing import Any, Iterable, List, Optional
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.cache.backends.dummy import DummyCache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.module_loading import import_string
 from django.views.decorators.debug import sensitive_variables
 
 import jwt
@@ -175,20 +178,52 @@ def parse_seconds(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
     return int(value) if minimum <= value <= maximum else None
 
 
+def default_cache_is(backend_class) -> bool:
+    """Whether ``CACHES['default']`` is a ``backend_class``."""
+    caches = getattr(settings, "CACHES", {}) or {}
+    path = caches.get("default", {}).get("BACKEND", "")
+    try:
+        return issubclass(import_string(path), backend_class)
+    except (ImportError, TypeError):
+        return False
+
+
+def cache_problems() -> List[str]:
+    """The problems with a default cache that confirms a write or a delete
+    that it does not make.
+
+    With ``default_noreply``, pymemcache reports success for an ``add`` or a
+    ``delete`` without waiting for the server. Two requests could then both
+    spend one grant or redeem one state. The dummy cache reports success and
+    stores nothing, so every step-up fails after the user proves a factor.
+    """
+    caches = getattr(settings, "CACHES", {}) or {}
+    options = caches.get("default", {}).get("OPTIONS") or {}
+    problems = []
+    if isinstance(options, Mapping) and options.get("default_noreply"):
+        problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
+    if default_cache_is(DummyCache):
+        problems.append("CACHES['default'] must store entries, not be a DummyCache")
+    return problems
+
+
 def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
     """Store a new cache entry, or raise :class:`CacheWriteFailed`.
 
     The result of ``add`` is trusted, and the entry is not read back. A read
-    can go to a replica that does not have the entry yet. The ``oidc.E003``
-    system check and ``build_step_up_url`` refuse a cache that reports
-    success for a write that it does not keep, such as the dummy cache or
-    one with ``default_noreply``.
+    can go to a replica that does not have the entry yet. So a cache that
+    :func:`cache_problems` refuses, such as the dummy cache or one with
+    ``default_noreply``, raises :class:`CacheWriteFailed` before the write.
 
     An error from the backend, such as a lost connection, raises
     :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
     as they handle a refused write. The log gives only the error type,
     because the message can contain the key.
     """
+    problems = cache_problems()
+    if problems:
+        logger.error("could not store the %s: %s", what, problems[0])
+        raise CacheWriteFailed(f"the cache did not store the {what}")
     try:
         stored = cache.add(key, value, timeout)
     except Exception as error:  # pylint: disable=broad-exception-caught

@@ -98,6 +98,25 @@ class TestRedeemStepUp(ClearsCache, TestCase):
         self.assertEqual((claims, reason), (None, "client_unconfigured"))
         post.assert_not_called()
 
+    def test_an_issuer_removed_mid_flow_is_client_unconfigured(self):
+        """Without ISSUER, the ID token check does not compare iss, so a
+        token from another tenant would pass. No token request is sent."""
+        for issuer in (None, "https://login.example/{tenantid}/v2.0"):
+            _, state = build_step_up_url("kc")
+            broken = {**SERVERS, "kc": {**KEYCLOAK, "ISSUER": issuer}}
+            with (
+                self.subTest(issuer=issuer),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=broken),
+                patch("oidc.client.requests.post") as post,
+                self.assertLogs("oidc.stepup", "ERROR"),
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
+
+                self.assertEqual((claims, reason), (None, "client_unconfigured"))
+                post.assert_not_called()
+
     def test_the_exchange_sends_the_uri_the_flow_started_with(self):
         """RFC 6749 4.1.3: a URI changed by a rollout while the user is at
         the provider would make the provider refuse the exchange."""

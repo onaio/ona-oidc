@@ -67,16 +67,51 @@ DEFAULT_MAX_AUTH_AGE_SECONDS = 5 * 60
 TIME_SETTING_LIMIT_SECONDS = 24 * 60 * 60
 
 
+#: The Default_Ignorable_Code_Point ranges of Unicode, and the braille
+#: blank and the Khitan filler. Python prints some of them, such as a
+#: variation selector or a Hangul filler, but they show as nothing.
+_INVISIBLE_RANGES = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x16FE4, 0x16FE4),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def is_hidden(char: str) -> bool:
+    """Whether ``char`` shows as nothing: a character that does not print,
+    such as a control character, or one that prints blank, such as a
+    zero-width space or a variation selector."""
+    code = ord(char)
+    return not char.isprintable() or any(
+        low <= code <= high for low, high in _INVISIBLE_RANGES
+    )
+
+
 def has_space_or_hidden(value: str) -> bool:
-    """Whether ``value`` holds whitespace or a character that does not
-    print, such as a control character or a zero-width space.
+    """Whether ``value`` holds whitespace or a hidden character.
 
     ``urlsplit`` drops a tab or a line break anywhere, and IDNA drops some
     characters from a host, so the parts that they give can pass where the
     text does not. The provider gets the text. A claim name with such a
     character never matches.
     """
-    return any(char.isspace() or not char.isprintable() for char in value)
+    return any(char.isspace() or is_hidden(char) for char in value)
 
 
 def is_text(value: Any) -> bool:
@@ -120,21 +155,34 @@ def issuer_problem(server) -> Optional[str]:
     address and pass step-up with their own factor. A list holds the
     issuer of each tenant that the app accepts. It does not bind a user to
     one tenant, because each listed tenant can issue any address. A brace
-    shows a template, such as ``{tenantid}``, that no token carries."""
+    shows a template, such as ``{tenantid}``, that no token carries. The
+    ``iss`` claim has no query and no fragment, and it is not the URL of the
+    discovery document. The host must be ASCII, because a provider can
+    write an international host in its ASCII form, and the check compares
+    the text exactly."""
     issuer = server.get("ISSUER")
     issuers = list(issuer) if isinstance(issuer, (list, tuple)) else [issuer]
     if issuers and all(_is_issuer(value) for value in issuers):
         return None
     return (
         "ISSUER must be the issuer URL of the provider, or a list of them. "
-        "Each must be an http or https URL with a valid host, no credentials, "
-        "no brace and no space or hidden character, because step-up checks "
-        "the iss claim"
+        "Each must be an http or https URL with a valid ASCII host, no "
+        "credentials, no query, no fragment, no brace and no space or hidden "
+        "character, and not the discovery URL, because step-up checks the "
+        "iss claim"
     )
 
 
+_DISCOVERY_PATH = "/.well-known/openid-configuration"
+
+
 def _is_issuer(value: Any) -> bool:
-    return is_http_url(value) and "{" not in value and "}" not in value
+    if not is_http_url(value) or any(char in value for char in "{}?#"):
+        return False
+    parts = urlsplit(value)
+    if not parts.hostname.isascii():
+        return False
+    return not parts.path.rstrip("/").lower().endswith(_DISCOVERY_PATH)
 
 
 def prompt_problem(block) -> Optional[str]:
@@ -189,6 +237,40 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     )
 
 
+def endpoint_claims(endpoint: str) -> dict:
+    """The ``claims`` request in the query of ``endpoint``, or ``{}`` when
+    there is none or it is not a JSON object."""
+    configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
+    try:
+        claims = json.loads(configured) if configured else {}
+    except ValueError:
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def requested_level_problem(
+    endpoint: str, claim: str, levels: Tuple[str, ...]
+) -> Optional[str]:
+    """The ``claims`` query of the endpoint can ask for a value of
+    ``claim``, as Microsoft Entra ID asks for an authentication context.
+    The provider then sends that value, so each value that the query asks
+    for must be in ``SATISFIED_BY``."""
+    id_token = endpoint_claims(endpoint).get("id_token")
+    request = id_token.get(claim) if isinstance(id_token, dict) else None
+    if not isinstance(request, dict):
+        return None
+    asked = [request["value"]] if "value" in request else []
+    if "values" in request:
+        values = request["values"]
+        asked.extend(values if isinstance(values, list) else [values])
+    if all(as_level(value) in levels for value in asked):
+        return None
+    return (
+        f"the claims query of AUTHORIZATION_ENDPOINT asks for a {claim} value "
+        "that STEP_UP['SATISFIED_BY'] does not hold"
+    )
+
+
 def pkce_length_problem(server) -> Optional[str]:
     """RFC 7636 section 4.1 allows a code verifier of 43 to 128 characters.
     Login uses the length only with ``USE_PKCE``, but step-up always uses
@@ -222,10 +304,19 @@ def client_problems(server, default_scope: str) -> Tuple[Optional[str], ...]:
 
 
 def _client_id_problem(client_id: Any) -> Optional[str]:
-    """The ID token check compares ``aud`` with the ID exactly."""
-    if is_word(client_id):
+    """The ID token check compares ``aud`` with the ID exactly. RFC 6749
+    allows a space inside a client ID."""
+    if (
+        is_text(client_id)
+        and client_id
+        and not has_space_or_hidden(client_id[0] + client_id[-1])
+        and not any(is_hidden(char) for char in client_id)
+    ):
         return None
-    return "CLIENT_ID must be text with no space or hidden character"
+    return (
+        "CLIENT_ID must be text that is not empty, with no hidden character "
+        "and no space at either end"
+    )
 
 
 def _client_secret_problem(secret: Any) -> Optional[str]:

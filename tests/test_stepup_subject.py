@@ -633,6 +633,29 @@ class TestClaimMappedOntoTheEmailField(TestCase):
             with self.subTest(server=server):
                 self.assertEqual(self._verify(server, claims, {}), (True, ""))
 
+    def test_the_email_field_of_a_custom_user_model_follows_the_server_settings(
+        self,
+    ):
+        """The subject check compares that field as an address, in any
+        case. So the address check must cover it too. The default user model
+        has no such field, so the same binding passes there."""
+        servers = {"kc": {**KEYCLOAK, "REQUIRE_VERIFIED_EMAIL": True}}
+        config = {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "mail"}
+        claims = {"upn": self.ADDRESS, "email_verified": False}
+        user_model = SimpleNamespace(get_email_field_name=lambda: "mail")
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(
+                verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
+            )
+            with patch("oidc.stepup_subject.get_user_model", return_value=user_model):
+                self.assertEqual(
+                    verify_subject(claims, self.ADDRESS.upper(), config), (True, "")
+                )
+                self.assertEqual(
+                    verify_email_verified("kc", claims, self.ADDRESS, config),
+                    (False, "email_unverified"),
+                )
+
     def test_a_binding_to_another_field_ignores_the_server_settings(self):
         """Login applies them only to the email field."""
         servers = {"kc": {**KEYCLOAK, "REQUIRE_VERIFIED_EMAIL": True}}

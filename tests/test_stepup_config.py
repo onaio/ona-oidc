@@ -1,12 +1,13 @@
 """Tests for module oidc.stepup: settings and public names"""
 
+import inspect
 import re
 import unittest
 
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc import stepup
+from oidc import checks, stepup, utils
 from oidc.stepup import (
     find_step_up_auth_server,
     parse_levels,
@@ -14,6 +15,7 @@ from oidc.stepup import (
     step_up_config,
     step_up_redirect_uri,
 )
+from oidc.stepup_viewsets import StepUpCallbackMixin
 from tests.stepup_fixtures import KEYCLOAK, README_PATH, SERVERS, _with_redirect_uri
 
 
@@ -139,3 +141,46 @@ class TestPublicNames(unittest.TestCase):
         for name in stepup.__all__:
             with self.subTest(name=name):
                 self.assertRegex(readme, rf"\b{re.escape(name)}\b")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+    def test_each_name_that_apps_import_is_public_in_its_module(self):
+        """Apps import these names. The README documents each one with the
+        module that it is in, and the two in oidc.stepup are in
+        ``__all__``."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        for module, name in (
+            (stepup, "find_step_up_auth_server"),
+            (stepup, "step_up_config"),
+            (stepup, "verify_email_verified"),
+            (stepup, "CacheWriteFailed"),
+            (utils, "CacheWriteFailed"),
+            (checks, "check_step_up_configuration"),
+        ):
+            with self.subTest(name=f"{module.__name__}.{name}"):
+                self.assertTrue(hasattr(module, name))
+                self.assertIn(f"`{module.__name__}.{name}", readme)
+        self.assertIn("find_step_up_auth_server", stepup.__all__)
+        self.assertIn("step_up_config", stepup.__all__)
+        self.assertIs(stepup.CacheWriteFailed, utils.CacheWriteFailed)
+        self.assertEqual(stepup.find_step_up_auth_server(), "kc")
+        self.assertEqual(stepup.step_up_config("kc"), KEYCLOAK["STEP_UP"])
+        self.assertEqual(stepup.step_up_config("unknown"), {})
+
+    def test_the_documented_mixin_methods_and_parameters_exist(self):
+        """Apps call these methods of StepUpCallbackMixin, and pass the
+        auth server to the two that complete a flow."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        for method in (
+            "complete_step_up",
+            "step_up_popup_callback",
+            "step_up_popup_response",
+            "step_up_auth_server",
+        ):
+            with self.subTest(method=method):
+                self.assertTrue(callable(getattr(StepUpCallbackMixin, method)))
+                self.assertRegex(readme, rf"`{method}\(")
+        for method in ("complete_step_up", "step_up_popup_callback"):
+            with self.subTest(method=method):
+                signature = inspect.signature(getattr(StepUpCallbackMixin, method))
+                self.assertIsNone(signature.parameters["auth_server"].default)
+                self.assertRegex(readme, rf"`{method}\([^`]*auth_server=None\)`")

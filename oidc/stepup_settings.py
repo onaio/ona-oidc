@@ -10,8 +10,6 @@ from collections.abc import Mapping
 from typing import Any, List, Optional
 
 from django.conf import settings
-from django.core.cache.backends.dummy import DummyCache
-from django.utils.module_loading import import_string
 
 from oidc import settings as default_settings
 from oidc.client import OpenIDClient
@@ -32,12 +30,13 @@ from oidc.stepup_rules import (
     parse_levels,
     pkce_length_problem,
     prompt_problem,
+    requested_level_problem,
     seconds_setting,
     state_ttl_problem,
     text_problem,
 )
 from oidc.stepup_subject import claim_map_problem, subject_binding
-from oidc.utils import parse_seconds
+from oidc.utils import cache_problems, parse_seconds
 
 _DEFAULT_SERVER = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
 
@@ -53,16 +52,6 @@ def server_settings(auth_server: Any) -> Mapping:
         # A name that cannot be a dict key, such as a list.
         return {}
     return server if isinstance(server, Mapping) else {}
-
-
-def default_cache_is(backend_class) -> bool:
-    """Whether ``CACHES['default']`` is a ``backend_class``."""
-    caches = getattr(settings, "CACHES", {}) or {}
-    path = caches.get("default", {}).get("BACKEND", "")
-    try:
-        return issubclass(import_string(path), backend_class)
-    except (ImportError, TypeError):
-        return False
 
 
 def step_up_problems(auth_server: Any) -> List[str]:
@@ -92,6 +81,7 @@ def server_problems(auth_server: Any) -> List[str]:
         _binding_problem(block),
         prompt_problem(block),
         _satisfied_by_problem(block.get("SATISFIED_BY")),
+        _requested_level_problem(server, block),
         *_seconds_problems(block),
         _bool_problem(block, "REQUIRE_AUTH_TIME"),
         _bool_problem(block, "REQUIRE_VERIFIED_EMAIL"),
@@ -121,7 +111,7 @@ def deployment_problems() -> List[str]:
         problems.append(
             f"STEP_UP_GRANT_TTL must be whole seconds from 1 to {MAX_GRANT_TTL}"
         )
-    problems.extend(_cache_problems())
+    problems.extend(cache_problems())
     problems.append(claim_map_problem())
     problems.append(_server_name_problem())
     return [problem for problem in problems if problem]
@@ -222,6 +212,22 @@ def _satisfied_by_problem(value) -> Optional[str]:
     return None
 
 
+def _requested_level_problem(server, block) -> Optional[str]:
+    """Compared only with a valid endpoint, ``CLAIM`` and ``SATISFIED_BY``,
+    so one bad setting is one problem."""
+    if (
+        _authorization_endpoint_problem(server)
+        or text_problem(block, "CLAIM")
+        or _satisfied_by_problem(block.get("SATISFIED_BY"))
+    ):
+        return None
+    return requested_level_problem(
+        server["AUTHORIZATION_ENDPOINT"],
+        block["CLAIM"],
+        parse_levels(block["SATISFIED_BY"]),
+    )
+
+
 def _bool_problem(block, key: str) -> Optional[str]:
     """The run time compares with ``is False``, so the text "False" from
     the environment would act as True."""
@@ -256,21 +262,4 @@ def _seconds_problems(block) -> List[str]:
     state_ttl = state_ttl_problem(block)
     if state_ttl:
         problems.append(state_ttl)
-    return problems
-
-
-def _cache_problems() -> List[str]:
-    """With ``default_noreply``, pymemcache reports success for an ``add`` or a
-    ``delete`` without waiting for the server. Two requests could then both
-    spend one grant or redeem one state. The dummy cache reports success and
-    stores nothing, so every step-up fails after the user proves a factor.
-    :func:`oidc.utils.add_to_cache` trusts a confirmed write, so this rule is
-    the guard for both."""
-    caches = getattr(settings, "CACHES", {}) or {}
-    options = caches.get("default", {}).get("OPTIONS") or {}
-    problems = []
-    if isinstance(options, Mapping) and options.get("default_noreply"):
-        problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
-    if default_cache_is(DummyCache):
-        problems.append("CACHES['default'] must store entries, not be a DummyCache")
     return problems

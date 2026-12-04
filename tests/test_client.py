@@ -711,6 +711,20 @@ class OpenIDClientTestCase(TestCase):
                 with self.assertRaisesMessage(ImproperlyConfigured, repr(mode)):
                     client_with(mode)
 
+    @patch.object(requests, "post")
+    def test_an_unknown_request_mode_argument_sends_nothing(self, mock_requests_post):
+        """A mode that is neither form_post nor query would send the code and
+        the secret in neither the body nor the URL. The positive half is the
+        form_post and query tests above."""
+        client = OpenIDClient("default")
+        for mode in ("post", "FORM_POST", "", 1):
+            with self.subTest(mode=mode):
+                with self.assertRaisesMessage(ValueError, "request_mode"):
+                    client.retrieve_tokens_using_auth_code(
+                        "auth_code", request_mode=mode
+                    )
+        mock_requests_post.assert_not_called()
+
     def test_requests_timeout_setting(self):
         """``REQUESTS_TIMEOUT`` defaults to ``(5, 30)``. It takes a positive
         number or a pair of them, and anything else fails at construction."""
