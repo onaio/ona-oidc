@@ -23,6 +23,7 @@ from oidc.stepup import (
     origin_of,
     parse_levels,
     seconds_setting,
+    state_ttl_problem,
     subject_binding,
 )
 from oidc.stepup_grants import MAX_GRANT_TTL
@@ -331,6 +332,9 @@ def _seconds_problems(block) -> list:
             "STEP_UP['AUTH_TIME_SKEW_SECONDS'] must be whole seconds from 0 to "
             "less than MAX_AUTH_AGE_SECONDS"
         )
+    state_ttl = state_ttl_problem(block)
+    if state_ttl:
+        problems.append(state_ttl)
     return problems
 
 

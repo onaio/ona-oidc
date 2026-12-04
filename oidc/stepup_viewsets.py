@@ -124,9 +124,11 @@ class StepUpCallbackMixin:
         config = step_up_config(auth_server)
         expected = self.expected_subject(request, claims, config)
 
-        # Check the subject before the assurance level. Only the token says who
-        # finished the flow, and without this check a sign-in as somebody else
-        # would count for the caller.
+        # redeem_step_up has already checked that auth_time is not before the
+        # flow started. The subject comes next, before the email and the
+        # assurance level. Only the token says who finished the flow, and
+        # without this check a sign-in as somebody else would count for the
+        # caller.
         satisfied, reason = verify_subject(claims, expected, config)
         if not satisfied:
             return None, reason

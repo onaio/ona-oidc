@@ -215,6 +215,42 @@ class TestBuildStepUpUrl(TestCase):
 
                 store.assert_not_called()
 
+    def test_the_state_lasts_for_the_configured_ttl(self):
+        """A user whose factor takes longer than five minutes, such as an
+        email code, needs a longer TTL. The default stays five minutes."""
+        for ttl, expected in ((None, 300), (900, 900), ("900", 900)):
+            step_up = {**KEYCLOAK["STEP_UP"], "STATE_TTL_SECONDS": ttl}
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                build_step_up_url("kc")
+
+                _key, stored, timeout, _what = store.call_args.args
+                self.assertEqual(timeout, expected)
+                self.assertEqual(stored["expires_at"] - stored["started_at"], expected)
+
+    def test_a_state_ttl_the_system_check_refuses_is_refused(self):
+        """System checks may not have run. A state that never expires is a
+        live authorisation that waits for ever."""
+        for ttl in (0, -1, True, "5 min", 1.5, 86401):
+            step_up = {**KEYCLOAK["STEP_UP"], "STATE_TTL_SECONDS": ttl}
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": step_up}}
+            with (
+                self.subTest(ttl=ttl),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                patch("oidc.stepup.add_to_cache") as store,
+            ):
+                with self.assertRaisesMessage(ValueError, "STATE_TTL_SECONDS"):
+                    build_step_up_url("kc")
+
+                store.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+
     def test_an_error_report_from_the_builder_hides_the_flow_secrets(self):
         """The report does not show the PKCE verifier, the state or the
         nonce."""
@@ -696,11 +732,28 @@ class TestRedeemStepUp(TestCase):
                 "kc", "code", state, check_context=lambda context: "state_unbound"
             )
 
-        self.assertEqual(
-            (claims, context, reason), (None, {"user": 1}, "state_unbound")
-        )
+        self.assertEqual((claims, reason), (None, "state_unbound"))
         exchange.assert_not_called()
         self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
+
+    def test_a_refused_context_is_not_handed_back(self):
+        """The context holds the session binding. A caller that the context
+        check refuses gets none of it, as for a callback to the wrong
+        server."""
+        stored = {"user": 1, "binding": "b"}
+        _, state = build_step_up_url("kc", context=stored)
+        seen = []
+
+        def refuse(context):
+            seen.append(context)
+            return "state_unbound"
+
+        claims, context, reason = redeem_step_up(
+            "kc", "code", state, check_context=refuse
+        )
+
+        self.assertEqual(seen, [stored])
+        self.assertEqual((claims, context, reason), (None, {}, "state_unbound"))
 
     def test_only_none_accepts_the_context(self):
         """A hook that returns a failed comparison, such as ``False``, must
@@ -725,13 +778,15 @@ class TestRedeemStepUp(TestCase):
         with patch("oidc.stepup.cache.get", side_effect=ConnectionError):
             self.assertIsNone(step_up_state_auth_server(state))
 
-    def test_an_unreachable_cache_is_an_unknown_state(self):
-        """A refusal the callback reports, not a 500."""
+    def test_an_unreachable_cache_is_a_storage_failure(self):
+        """A refusal the callback reports, not a 500. It is not reported as an
+        unknown or spent state, because the state can still be valid."""
         _, state = build_step_up_url("kc")
-        for method in ("get", "delete"):
+        for method, verb in (("get", "read"), ("delete", "delete")):
             with (
                 self.subTest(method=method),
                 patch(f"oidc.stepup.cache.{method}", side_effect=ConnectionError),
+                self.assertLogs("oidc.stepup") as logs,
             ):
                 # No nonce echo: the helper reads it through the cache.
                 claims, _, reason = _redeem_with(
@@ -739,7 +794,11 @@ class TestRedeemStepUp(TestCase):
                 )
 
                 self.assertIsNone(claims)
-                self.assertEqual(reason, "state_unknown")
+                self.assertEqual(reason, "storage_failed")
+                logged = "\n".join(logs.output)
+                self.assertIn(f"could not {verb} the state (ConnectionError)", logged)
+                self.assertNotIn("unknown or expired", logged)
+                self.assertNotIn("already consumed", logged)
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
 
@@ -785,6 +844,45 @@ class TestRedeemStepUp(TestCase):
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
 
         self.assertEqual((claims, reason), (None, "state_unknown"))
+
+    def test_a_state_of_the_wrong_shape_is_refused_before_it_is_spent(self):
+        """A state without a numeric start time would skip the start-of-flow
+        auth_time check, or raise after the state is spent. Every field the
+        flow reads is checked first, so each gives the same reason."""
+        missing = object()
+        cases = {
+            "no started_at": ("started_at", missing),
+            "a started_at that is not a number": ("started_at", "1700000000"),
+            "a null started_at": ("started_at", None),
+            "a bool started_at": ("started_at", True),
+            "an infinite started_at": ("started_at", math.inf),
+            "an expires_at that is not a number": ("expires_at", "soon"),
+            "no code_verifier": ("code_verifier", missing),
+            "a code_verifier that is not text": ("code_verifier", 5),
+            "a blank nonce": ("nonce", ""),
+        }
+        for case, (field, value) in cases.items():
+            _, state = build_step_up_url("kc")
+            key = _step_up_state_key(state)
+            entry = {k: v for k, v in cache.get(key).items() if k != field}
+            if value is not missing:
+                entry[field] = value
+            cache.set(key, entry, 300)
+            with (
+                self.subTest(case),
+                patch(
+                    "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+                ) as exchange,
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
+
+                self.assertEqual((claims, reason), (None, "state_unknown"))
+                exchange.assert_not_called()
+
+        _, state = build_step_up_url("kc")
+        self.assertIsNone(_redeem_with({"acr": "gold"}, "kc", state)[2])
 
     def test_the_state_is_single_use(self):
         """An outstanding state is a live authorisation; spending it twice
@@ -1010,7 +1108,7 @@ class TestRedeemStepUp(TestCase):
 
     def test_a_state_stored_without_a_nonce_is_refused(self):
         """States started before nonces were stored must be refused, not
-        raise."""
+        raise. The reason is the one for any state of the wrong shape."""
         _, state = build_step_up_url("kc")
         key = _step_up_state_key(state)
         entry = {k: v for k, v in cache.get(key).items() if k != "nonce"}
@@ -1021,7 +1119,7 @@ class TestRedeemStepUp(TestCase):
         )
 
         self.assertIsNone(claims)
-        self.assertEqual(reason, "nonce_mismatch")
+        self.assertEqual(reason, "state_unknown")
 
     def test_a_login_cannot_spend_an_open_step_up_nonce(self):
         """The login callback checks its nonce apart from its state, so a

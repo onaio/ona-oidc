@@ -57,7 +57,8 @@ from oidc.utils import (
 
 logger = logging.getLogger(__name__)
 
-#: How long a step-up may stay in flight. Short, because an outstanding state
+#: How long a step-up may stay in flight unless
+#: ``STEP_UP["STATE_TTL_SECONDS"]`` is set. Short, because an outstanding state
 #: is a live authorisation waiting to be redeemed.
 STEP_UP_STATE_TTL = 5 * 60
 
@@ -120,22 +121,29 @@ def step_up_state_auth_server(state: str) -> Optional[str]:
     return stashed.get(_STATE_SERVER) if isinstance(stashed, dict) else None
 
 
+#: What :func:`_read_state` gives when the cache cannot be reached.
+_UNREADABLE = object()
+
+
 def _read_state(key: str) -> Any:
-    """The stored state, or None when the cache cannot be reached. The log
-    gives only the error type, because the message can contain the key."""
+    """The stored state, or ``_UNREADABLE`` when the cache cannot be reached.
+    The log gives only the error type, because the message can contain the
+    key."""
     try:
         return cache.get(key)
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("step-up: could not read the state (%s)", type(error).__name__)
-        return None
+        return _UNREADABLE
 
 
-def _delete_state(key: str) -> bool:
+def _delete_state(key: str) -> Optional[bool]:
+    """Whether the delete removed the state, or None when the cache cannot
+    be reached."""
     try:
         return bool(cache.delete(key))
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("step-up: could not delete the state (%s)", type(error).__name__)
-        return False
+        return None
 
 
 def find_step_up_auth_server() -> Optional[str]:
@@ -161,11 +169,49 @@ def build_step_up_url(
     :raises ValueError: when the server is not configured or has no
         ``STEP_UP`` dict, has no absolute http or https authorization or
         token endpoint, a step-up ``REDIRECT_URI``, ``CLAIM``,
-        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD`` or ``PROMPT`` that the
-        ``oidc.E003`` check refuses, or no valid ``SATISFIED_BY``.
+        ``SUBJECT_CLAIM``, ``SUBJECT_FIELD``, ``PROMPT`` or
+        ``STATE_TTL_SECONDS`` that the ``oidc.E003`` check refuses, or no
+        valid ``SATISFIED_BY``.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
+    """
+    config, client, satisfied_by = _checked_settings(auth_server)
+    redirect_uri = step_up_redirect_uri(auth_server)
+    ttl = _state_ttl(config)
+
+    verifier = client.generate_pkce_code_verifier()
+    challenge = client.generate_pkce_code_challenge(verifier)
+    state = new_token()
+    nonce = new_token()
+    started_at = time.time()
+    url = _authorization_url(
+        client, config, satisfied_by, redirect_uri, state, nonce, challenge
+    )
+
+    add_to_cache(
+        _step_up_state_key(state),
+        {
+            "code_verifier": verifier,
+            "context": context or {},
+            _STATE_SERVER: auth_server,
+            "started_at": started_at,
+            "expires_at": started_at + ttl,
+            "nonce": nonce,
+            # The token request must send the URI that this request sent.
+            "redirect_uri": redirect_uri,
+        },
+        ttl,
+        "step-up state",
+    )
+
+    return url, state
+
+
+def _checked_settings(auth_server: str) -> Tuple[dict, OpenIDClient, Tuple[str, ...]]:
+    """``(config, client, satisfied_by)`` for a server that can start a step-up.
+
+    :raises ValueError: for the problems that :func:`build_step_up_url` lists.
     """
     config = step_up_config(auth_server)
     if not config:
@@ -188,43 +234,17 @@ def build_step_up_url(
         text_problem(config, "SUBJECT_CLAIM", optional=True),
         text_problem(config, "SUBJECT_FIELD", optional=True),
         prompt_problem(config),
+        state_ttl_problem(config),
     )
     problem = next((problem for problem in problems if problem), None)
     if problem:
         raise ValueError(f"auth server {auth_server!r}: {problem}")
-    redirect_uri = step_up_redirect_uri(auth_server)
     # Without valid levels the callback refuses every token, so the user would
     # prove a factor for nothing.
     satisfied_by = _satisfied_by(config)
     if not satisfied_by:
         raise ValueError(f"auth server {auth_server!r} has no valid SATISFIED_BY")
-
-    verifier = client.generate_pkce_code_verifier()
-    challenge = client.generate_pkce_code_challenge(verifier)
-    state = new_token()
-    nonce = new_token()
-    started_at = time.time()
-    url = _authorization_url(
-        client, config, satisfied_by, redirect_uri, state, nonce, challenge
-    )
-
-    add_to_cache(
-        _step_up_state_key(state),
-        {
-            "code_verifier": verifier,
-            "context": context or {},
-            _STATE_SERVER: auth_server,
-            "started_at": started_at,
-            "expires_at": started_at + STEP_UP_STATE_TTL,
-            "nonce": nonce,
-            # The token request must send the URI that this request sent.
-            "redirect_uri": redirect_uri,
-        },
-        STEP_UP_STATE_TTL,
-        "step-up state",
-    )
-
-    return url, state
+    return config, client, satisfied_by
 
 
 def _authorization_url(
@@ -311,6 +331,25 @@ def seconds_setting(
     return parse_seconds(value, TIME_SETTING_LIMIT_SECONDS, minimum)
 
 
+def state_ttl_problem(config: dict) -> Optional[str]:
+    """The ``oidc.E003`` problem with ``STATE_TTL_SECONDS``, or None.
+
+    :func:`build_step_up_url` refuses a bad value. It does not use the
+    default.
+    """
+    if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
+        limit = TIME_SETTING_LIMIT_SECONDS
+        return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
+    return None
+
+
+def _state_ttl(config: dict) -> int:
+    return (
+        seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL)
+        or STEP_UP_STATE_TTL
+    )
+
+
 def _max_age(config: dict) -> int:
     """0 for a bad value, so that it cannot lose the forced prompt."""
     return seconds_setting(config, "MAX_AGE", 0, minimum=0) or 0
@@ -344,16 +383,17 @@ def redeem_step_up(
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``code_absent``, ``exchange_failed``, ``nonce_mismatch``,
-    ``auth_time_stale`` or the
+    ``storage_failed`` when the cache cannot be reached, ``code_absent``,
+    ``exchange_failed``, ``nonce_mismatch``, ``auth_time_stale`` or the
     reason ``check_context`` returned. The state is burned before the
     exchange, so a failure cannot be retried against the same authorization.
 
     ``check_context`` gets the stored context before the state is burned, and
     returns None to accept or a refusal reason. Any other value, such as
     ``False`` or ``""``, refuses with ``state_unbound``. It binds the flow to
-    the session that started it, so it is required. A refused callback leaves the state, so a
-    callback from another session cannot cancel the flow.
+    the session that started it, so it is required. A refused callback leaves
+    the state and gets ``{}`` as the context. So a callback from another
+    session cannot cancel the flow or read its context.
 
     Returned claims are not yet proof of anything. Call :func:`verify_subject`,
     :func:`verify_email_verified` and :func:`verify_assurance` on them, as
@@ -364,8 +404,10 @@ def redeem_step_up(
         return None, {}, "state_unknown"
     key = _step_up_state_key(state)
     stashed = _read_state(key)
-    if not isinstance(stashed, dict):
-        logger.warning("step-up: unknown or expired state")
+    if stashed is _UNREADABLE:
+        return None, {}, "storage_failed"
+    if not _state_is_well_formed(stashed):
+        logger.warning("step-up: unknown, expired or malformed state")
         return None, {}, "state_unknown"
 
     context = stashed.get("context", {})
@@ -379,10 +421,13 @@ def redeem_step_up(
     refusal = check_context(context)
     if refusal is not None:
         reason = refusal if isinstance(refusal, str) and refusal else "state_unbound"
-        return None, context, reason
+        return None, {}, reason
     # Delete-as-check, as in spend_grant: of two callbacks racing on one
     # state, only one goes on to exchange.
-    if not _delete_state(key):
+    deleted = _delete_state(key)
+    if deleted is None:
+        return None, context, "storage_failed"
+    if not deleted:
         logger.warning("step-up: state already consumed")
         return None, context, "state_unknown"
     if has_passed(stashed.get("expires_at")):
@@ -410,20 +455,37 @@ def redeem_step_up(
     return claims, context, None
 
 
+#: The state fields that hold text, and those that hold a time.
+_STATE_TEXTS = ("code_verifier", "nonce", "redirect_uri", _STATE_SERVER)
+_STATE_TIMES = ("started_at", "expires_at")
+
+
+def _state_is_well_formed(stashed: Any) -> bool:
+    """Whether ``stashed`` holds each field that the flow reads, with the
+    correct type. The context belongs to the caller, so it is not checked.
+    """
+    if not isinstance(stashed, dict):
+        return False
+    texts = (stashed.get(name) for name in _STATE_TEXTS)
+    times = (stashed.get(name) for name in _STATE_TIMES)
+    return all(isinstance(text, str) and text for text in texts) and all(
+        _is_finite_number(time_) for time_ in times
+    )
+
+
+def _is_finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
+
+
 @sensitive_variables()
 def _exchange(
     auth_server: str, code: str, stashed: dict
 ) -> Tuple[Optional[dict], Optional[str]]:
     """``(claims, reason)`` from the code exchange, checked against the nonce
-    that ``stashed`` holds."""
-    nonce = stashed.get("nonce")
-    if not nonce:
-        logger.warning("step-up: the state carries no nonce")
-        return None, "nonce_mismatch"
-    redirect_uri = stashed.get("redirect_uri")
-    if not isinstance(redirect_uri, str) or not redirect_uri:
-        logger.warning("step-up: the state carries no callback URI")
-        return None, "state_unknown"
+    that ``stashed`` holds. :func:`_state_is_well_formed` has checked
+    ``stashed``."""
     try:
         # Inside the try because OpenIDClient raises for an unknown auth
         # server, and that is a refusal like any other exchange failure.
@@ -431,10 +493,12 @@ def _exchange(
         tokens = client.retrieve_tokens_using_auth_code(
             code,
             code_verifier=stashed["code_verifier"],
-            redirect_uri=redirect_uri,
+            redirect_uri=stashed["redirect_uri"],
         )
         id_token = tokens.get("id_token")
-        claims = client.verify_and_decode_id_token(id_token, expected_nonce=nonce)
+        claims = client.verify_and_decode_id_token(
+            id_token, expected_nonce=stashed["nonce"]
+        )
     except NonceVerificationFailed:
         logger.warning("step-up: the token's nonce is not the one this flow sent")
         return None, "nonce_mismatch"
