@@ -69,8 +69,10 @@ class TestGrants(TestCase):
             with self.subTest(subject=subject):
                 with self.assertRaises(ValueError):
                     issue_grant(subject, "reveal-key")
-        grant = issue_grant(1, "reveal-key")
+        # Without the type rule, str(User(1)) would find this grant.
+        grant = issue_grant(str(User(1)), "reveal-key")
         self.assertFalse(spend_grant(User(1), "reveal-key", grant))
+        self.assertTrue(spend_grant("Ana", "reveal-key", grant))
         for subject in ("ana", 7, uuid.uuid4()):
             with self.subTest(subject=subject):
                 grant = issue_grant(subject, "reveal-key")
