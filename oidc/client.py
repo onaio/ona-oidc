@@ -432,6 +432,13 @@ class OpenIDClient:
         self.pkce_code_challenge_method = config[auth_server].get(
             "PKCE_CODE_CHALLENGE_METHOD", default_config["PKCE_CODE_CHALLENGE_METHOD"]
         )
+        # The challenge is always the SHA-256 of the verifier, so a provider
+        # that reads another method refuses every code exchange.
+        if self.use_pkce and self.pkce_code_challenge_method != "S256":
+            raise ImproperlyConfigured(
+                "PKCE_CODE_CHALLENGE_METHOD must be 'S256', "
+                f"got {self.pkce_code_challenge_method!r}"
+            )
         self.pkce_code_verifier_length = int(
             config[auth_server].get(
                 "PKCE_CODE_VERIFIER_LENGTH", default_config["PKCE_CODE_VERIFIER_LENGTH"]
