@@ -790,8 +790,12 @@ class OpenIDClient:
                 params=data if self.request_mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
+                # A 307 or 308 would send the code and secret on again.
+                allow_redirects=False,
             )
             response.raise_for_status()
+            if not 200 <= response.status_code < 300:
+                raise requests.HTTPError(response=response)
             tokens = response.json()
         except requests.HTTPError:
             pass  # The status code already says what failed.
