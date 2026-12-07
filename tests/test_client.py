@@ -688,6 +688,35 @@ class OpenIDClientTestCase(TestCase):
             timeout=(5, 30),
         )
 
+    def test_a_pkce_method_other_than_s256_is_rejected(self):
+        """The client always sends the SHA-256 of the verifier as the
+        challenge. A provider that reads ``plain`` compares the verifier with
+        that hash, and refuses each code exchange. So, with PKCE on, any
+        method other than ``S256`` fails at construction."""
+
+        def client_with(method):
+            server = {
+                **OPENID_CONNECT_AUTH_SERVERS["pkce"],
+                "PKCE_CODE_CHALLENGE_METHOD": method,
+            }
+            with override_settings(OPENID_CONNECT_AUTH_SERVERS={"pkce": server}):
+                return OpenIDClient("pkce")
+
+        self.assertEqual(client_with("S256").pkce_code_challenge_method, "S256")
+        for method in ("plain", "s256", " S256", "", None):
+            with self.subTest(method=method):
+                with self.assertRaisesMessage(ImproperlyConfigured, repr(method)):
+                    client_with(method)
+
+        # Without PKCE, the method is never sent, so it is not checked.
+        server = {
+            **OPENID_CONNECT_AUTH_SERVERS["pkce"],
+            "USE_PKCE": False,
+            "PKCE_CODE_CHALLENGE_METHOD": "plain",
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS={"pkce": server}):
+            self.assertFalse(OpenIDClient("pkce").use_pkce)
+
     def test_unknown_request_mode_is_rejected(self):
         """A REQUEST_MODE other than form_post or query fails at construction"""
 
