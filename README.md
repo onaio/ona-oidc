@@ -396,11 +396,11 @@ key — no IdP-side nonce verification is performed.
 # urls.py file
 
 ...
-from django.conf.urls import include, url
+from django.urls import include, path
 
 urlpatterns = [
     ...,
-    url(r"^", include("oidc.urls")),
+    path("", include("oidc.urls")),
     ...,
 ]
 ...
