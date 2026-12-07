@@ -1,16 +1,27 @@
-from typing import Iterable, Optional
+import logging
+import math
+import re
+import secrets
+import time
+from collections.abc import Mapping
+from typing import Any, Iterable, List, Optional
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.cache.backends.dummy import DummyCache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.module_loading import import_string
 from django.views.decorators.debug import sensitive_variables
 
 import jwt
 from jwt.exceptions import InvalidTokenError
 
 import oidc.settings as default
+
+logger = logging.getLogger(__name__)
 
 
 @sensitive_variables()
@@ -109,6 +120,154 @@ def without_blank_emails(claims: dict) -> dict:
 def has_email_address(claims: dict) -> bool:
     cleaned = without_blank_emails(claims)
     return "email" in cleaned or "emails" in cleaned
+
+
+def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
+    """Whether ``claims`` fail to mark their address verified.
+
+    A missing ``email_verified`` claim counts as unverified only when
+    ``require_claim`` is set. Some providers send the claim as a string.
+    """
+    if "email_verified" not in claims:
+        return bool(require_claim)
+    verified = claims["email_verified"]
+    return not (
+        verified is True
+        or (isinstance(verified, str) and verified.strip().lower() == "true")
+    )
+
+
+def plain_text(value: Any) -> str:
+    """``value`` as the text that it holds. For a member of an enum that
+    mixes in ``str`` or ``int``, ``str()`` gives ``Class.MEMBER``, not the
+    value that it compares equal to.
+
+    :raises TypeError: for a bool, which Python treats as 1 or 0.
+    """
+    if isinstance(value, bool):
+        raise TypeError("a bool is not text")
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int.__repr__(value)
+    return str(value)
+
+
+class CacheWriteFailed(RuntimeError):
+    """The cache did not store a new entry, so a flow that needs it fails."""
+
+
+def parse_bounded_int(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
+    """``value`` as a whole number from ``minimum`` to ``maximum``, or None.
+    It reads the time settings and the PKCE verifier length.
+
+    Text of ASCII digits, such as ``"300"``, is accepted, because settings
+    often come from the environment. Text with more significant digits than
+    ``maximum`` is refused before ``int()``, which raises for more than 4300
+    digits. A bool or a fraction is not a whole number. The result is a
+    plain int, also for a member of an enum that mixes in ``int``.
+    """
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit()):
+            return None
+        significant = value.lstrip("0") or "0"
+        if len(significant) > len(str(maximum)):
+            return None
+        value = int(significant)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return int(value) if minimum <= value <= maximum else None
+
+
+def default_cache_is(backend_class) -> bool:
+    """Whether the backend of ``CACHES['default']`` is ``backend_class`` or
+    a subclass of it. ``backend_class`` can be a tuple of classes. A backend
+    path that cannot be imported gives False."""
+    caches = getattr(settings, "CACHES", {}) or {}
+    path = caches.get("default", {}).get("BACKEND", "")
+    try:
+        return issubclass(import_string(path), backend_class)
+    except (ImportError, TypeError):
+        return False
+
+
+def cache_problems() -> List[str]:
+    """The problems with a default cache that confirms a write or a delete
+    that it does not make.
+
+    With ``default_noreply``, pymemcache reports success for an ``add`` or a
+    ``delete`` without waiting for the server. Two requests could then both
+    spend one grant or redeem one state. The dummy cache reports success and
+    stores nothing, so every step-up fails after the user proves a factor.
+    """
+    caches = getattr(settings, "CACHES", {}) or {}
+    options = caches.get("default", {}).get("OPTIONS") or {}
+    problems = []
+    if isinstance(options, Mapping) and options.get("default_noreply"):
+        problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
+    if default_cache_is(DummyCache):
+        problems.append("CACHES['default'] must store entries, not be a DummyCache")
+    return problems
+
+
+def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
+    """Store a new cache entry, or raise :class:`CacheWriteFailed`.
+
+    The result of ``add`` is trusted, and the entry is not read back. A read
+    can go to a replica that does not have the entry yet. So a cache that
+    :func:`cache_problems` refuses, such as the dummy cache or one with
+    ``default_noreply``, raises :class:`CacheWriteFailed` before the write.
+
+    An error from the backend, such as a lost connection, raises
+    :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
+    as they handle a refused write. The log gives only the error type,
+    because the message can contain the key.
+    """
+    problems = cache_problems()
+    if problems:
+        logger.error("could not store the %s: %s", what, problems[0])
+        raise CacheWriteFailed(f"the cache did not store the {what}")
+    try:
+        stored = cache.add(key, value, timeout)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("could not store the %s (%s)", what, type(error).__name__)
+        raise CacheWriteFailed(f"the cache did not store the {what}") from None
+    if not stored:
+        raise CacheWriteFailed(f"the cache did not store the {what}")
+
+
+def has_passed(deadline: Any) -> bool:
+    """Whether ``deadline``, a time stored in a cache entry, has passed.
+
+    Django's database, file and local-memory caches acknowledge the delete of
+    an expired entry. A caller that spends an entry with a delete checks this
+    after the delete. A missing or unusable deadline counts as passed.
+    """
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        return True
+    try:
+        return not math.isfinite(deadline) or time.time() >= deadline
+    except OverflowError:
+        # An int too large for a float.
+        return True
+
+
+_TOKEN_BYTES = 32
+_TOKEN_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{math.ceil(_TOKEN_BYTES * 4 / 3)}}}")
+
+
+def new_token() -> str:
+    """A random token that :func:`is_token` accepts."""
+    return secrets.token_urlsafe(_TOKEN_BYTES)
+
+
+def is_token(value: object) -> bool:
+    """Whether ``value`` has the shape of a :func:`new_token` result.
+
+    Use it before a value from a request goes into a cache key. Memcached
+    refuses long keys and keys with spaces or control characters.
+    """
+    return isinstance(value, str) and _TOKEN_PATTERN.fullmatch(value) is not None
 
 
 def email_usename_to_url_safe(email_username):

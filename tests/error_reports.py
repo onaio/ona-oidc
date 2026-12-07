@@ -1,5 +1,6 @@
 """Helpers for checking what Django error reports show"""
 
+import sys
 import traceback
 from collections.abc import Callable
 from types import FrameType
@@ -34,3 +35,20 @@ def reported_locals(frame: FrameType) -> dict:
     return dict(
         SafeExceptionReporterFilter().get_traceback_frame_variables(None, frame)
     )
+
+
+def failing_hook(argument):
+    raise RuntimeError("the application hook failed")
+
+
+def rendered_report(request, reporter_class, hook_argument=None) -> str:
+    """The text and HTML reports for an error that escapes a callback.
+
+    Takes only the request, so that no local here holds the credentials.
+    """
+    try:
+        failing_hook(request if hook_argument is None else hook_argument)
+    except RuntimeError:
+        reporter = reporter_class(request, *sys.exc_info())
+        return reporter.get_traceback_text() + reporter.get_traceback_html()
+    raise AssertionError("the hook should raise")
