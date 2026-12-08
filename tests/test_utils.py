@@ -417,6 +417,21 @@ class TestCacheProblems(TestCase):
                 ["CACHES['default'] must not set OPTIONS['default_noreply']"],
             )
 
+    def test_pylibmc_behaviors_without_replies_are_a_problem(self):
+        """pylibmc's ``noreply`` and ``buffer_requests`` behaviors also report
+        success for a delete that the server did not confirm."""
+        for name in ("noreply", "buffer_requests"):
+            for value, expected in ((True, 1), (False, 0)):
+                options = {"behaviors": {name: value}}
+                caches = {"default": {"BACKEND": _LOCMEM, "OPTIONS": options}}
+                with self.subTest(name=name, value=value):
+                    with override_settings(CACHES=caches):
+                        problems = cache_problems()
+
+                    self.assertEqual(len(problems), expected, problems)
+                    if expected:
+                        self.assertIn(name, problems[0])
+
     def test_a_dummy_cache_is_a_problem(self):
         """The dummy cache reports success and stores nothing."""
         with override_settings(CACHES={"default": {"BACKEND": _DUMMY}}):

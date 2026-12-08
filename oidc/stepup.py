@@ -368,7 +368,8 @@ def redeem_step_up(
     level. An application completes a step-up with ``complete_step_up``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``storage_failed`` when the cache cannot be reached, ``code_absent``,
+    ``storage_failed`` when the cache cannot be reached or cannot make the
+    delete of the state final, ``code_absent``,
     ``client_unconfigured``, ``exchange_failed``, ``nonce_mismatch``,
     ``auth_time_invalid``, ``auth_time_stale`` or the reason that
     ``check_context`` returned. The state is spent before the exchange, so a
@@ -674,10 +675,11 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
         logger.warning("step-up: %r was %r, none of %r", name, value, accepted)
         return False, "claim_unmatched"
 
-    # Freshness is checked apart from strength. An old authentication can satisfy
-    # a level, and then step-up does not protect the action. A deployment whose provider will not return auth_time can
-    # opt out. Freshness then depends only on the provider's policy. The
-    # opt-out accepts no auth_time, not one that is not a finite number.
+    # Freshness is checked apart from strength. An old authentication can
+    # satisfy a level, and then step-up does not protect the action. A
+    # deployment whose provider will not return auth_time can opt out.
+    # Freshness then depends only on the provider's policy. The opt-out
+    # accepts no auth_time, not one that is not a finite number.
     if _auth_time_is_invalid(claims):
         return False, "auth_time_invalid"
     if config.get("REQUIRE_AUTH_TIME") is False:

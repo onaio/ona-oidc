@@ -94,6 +94,12 @@ class StepUpCallbackMixin:
         always matches the token, and the subject check then accepts any
         account. A field that is not text names no value, so the check
         refuses with ``subject_unverifiable``.
+
+        With a list of ``ISSUER`` entries, a ``sub`` or ``oid`` is unique only
+        within its issuer. An override can then compare the verified
+        ``claims["iss"]`` with the issuer stored for the user, and return
+        ``None`` when they differ. That compares a claim; it does not take the
+        expected value from one.
         """
         _claim, field = subject_binding(config)
         return getattr(request.user, field, None) if isinstance(field, str) else None

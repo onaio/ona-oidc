@@ -456,6 +456,9 @@ BROKEN = {
         _case(_with_step_up(PROMPT="login NONE")),
     ),
     "a PROMPT in capitals": ("STEP_UP['PROMPT']", _case(_with_step_up(PROMPT="LOGIN"))),
+    # create opens self-registration, where no one can prove a factor on
+    # the account that started the step-up.
+    "a PROMPT of create": ("STEP_UP['PROMPT']", _case(_with_step_up(PROMPT="create"))),
     "a PROMPT with a value that OpenID Connect does not define": (
         "STEP_UP['PROMPT']",
         _case(_with_step_up(PROMPT="login reauthenticate")),
@@ -714,14 +717,12 @@ class TestOneRuleList(TestCase):
             self.assertEqual(step_up_problems("kc"), [])
 
     def test_each_defined_prompt_value_is_accepted(self):
-        """OpenID Connect defines login, consent and select_account, and
-        the Initiating User Registration spec defines create. The positive
-        half of the PROMPT rows."""
+        """OpenID Connect defines login, consent and select_account. The
+        positive half of the PROMPT rows."""
         for prompt in (
             "login",
             "consent",
             "select_account",
-            "create",
             "login consent",
         ):
             with (

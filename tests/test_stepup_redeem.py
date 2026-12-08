@@ -232,8 +232,10 @@ class TestRedeemStepUp(ClearsCache, TestCase):
 
     def test_only_none_accepts_the_context(self):
         """A hook that returns a failed comparison, such as ``False``, must
-        not let the callback go on to the exchange."""
-        for refusal in (False, "", 0, [], {}):
+        not let the callback go on to the exchange. A refusal that is not
+        text, such as ``True``, is no reason, so the reason is
+        ``state_unbound``."""
+        for refusal in (False, "", 0, [], {}, True, 1, ["no"]):
             with self.subTest(refusal=refusal):
                 _, state = build_step_up_url("kc", context={"user": 1})
                 with patch.object(

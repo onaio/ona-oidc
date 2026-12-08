@@ -215,7 +215,7 @@ def _is_issuer(value: Any) -> bool:
 
 #: The ``prompt`` values that OpenID Connect Core and Initiating User
 #: Registration define, other than ``none``. Values are case sensitive.
-PROMPT_VALUES = frozenset({"login", "consent", "select_account", "create"})
+PROMPT_VALUES = frozenset({"login", "consent", "select_account"})
 
 
 def prompt_problem(block) -> Optional[str]:
@@ -235,8 +235,8 @@ def prompt_problem(block) -> Optional[str]:
         return "STEP_UP['PROMPT'] must not include none"
     if not all(value in PROMPT_VALUES for value in values):
         return (
-            "STEP_UP['PROMPT'] must hold only login, consent, select_account "
-            "or create, in lower case"
+            "STEP_UP['PROMPT'] must hold only login, consent or "
+            "select_account, in lower case"
         )
     return None
 
@@ -499,7 +499,11 @@ def as_level(value: Any) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = plain_text(value)
+    try:
+        text = plain_text(value)
+    except ValueError:
+        # An int past Python's limit on digits cannot be written as text.
+        return None
     if not text or has_space_or_hidden(text):
         return None
     return text

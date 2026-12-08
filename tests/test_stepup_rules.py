@@ -138,6 +138,12 @@ class TestAsLevel(SimpleTestCase):
             with self.subTest(char=char):
                 self.assertIsNone(as_level(f"go{char}ld"))
 
+    def test_a_number_too_long_to_write_as_text_is_no_level(self):
+        """Python refuses to write an int of more than 4300 digits as text. A
+        token or a setting with one is not a level; it does not raise."""
+        self.assertEqual(as_level(10**10), "10000000000")
+        self.assertIsNone(as_level(10**5000))
+
 
 class TestOriginOf(SimpleTestCase):
     """Tests for function origin_of"""

@@ -415,7 +415,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no space or hidden character. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
-| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. One or more of `login`, `consent`, `select_account` and `create`, in lower case, with one space between each. It must not include `none` in any case. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. One or more of `login`, `consent` and `select_account`, in lower case, with one space between each. It must not include `none` in any case, or `create`, which opens self-registration. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | Step-up subtracts this number of seconds from the second in which the flow started. `auth_time`, rounded down to a whole second, must be after the result. Whole seconds, less than `MAX_AUTH_AGE_SECONDS`. Default `0`: `auth_time` must be after the second in which the flow started. Providers measure `max_age` in whole seconds, so in that second they can reuse the last session with no prompt. A person cannot sign in with a factor in the same second. |
@@ -434,12 +434,14 @@ The `oidc.E003` system check refuses a bad value in any of these settings.
 The cache must be shared by every process, and it must confirm each write
 and delete. When the cache refuses a write, `build_step_up_url` and
 `issue_grant` raise `CacheWriteFailed`. Step-up trusts a write that the
-cache confirms, and does not read it back. Thus the dummy cache and the
-`default_noreply` option are refused, because they confirm a write or a
-delete that they do not make. The `oidc.E003` system check reports them,
+cache confirms, and does not read it back. Thus the dummy cache, the
+pymemcache `default_noreply` option and the pylibmc `noreply` and
+`buffer_requests` behaviors are refused, because they confirm a write or
+a delete that they do not make. The `oidc.E003` system check reports them,
 and `build_step_up_url` raises `ValueError` for them. `issue_grant` raises
 `CacheWriteFailed`, and `spend_grant` returns `False`, so a server that
-runs no system checks issues and spends no grant with them.
+runs no system checks issues and spends no grant with them. The step-up
+callback refuses with `storage_failed` before the code exchange.
 
 The system checks of the cache, `oidc.W002`, `oidc.W012` and
 `oidc.E003`, run only when a server has a `STEP_UP` block. An app that
@@ -494,13 +496,13 @@ user must do the step-up again. Size the cache as
    `claims`, because a value from the token always matches the token.
    With a list of `ISSUER` entries, also compare the verified
    `claims["iss"]` with the issuer stored for the user. Here,
-   `oidc_issuer` and `oidc_subject` stand for fields of your user model:
+   `oidc_issuer` stands for a field of your user model:
 
    ```python
    def expected_subject(self, request, claims, config):
        if claims.get("iss") != request.user.oidc_issuer:
            return None
-       return request.user.oidc_subject
+       return super().expected_subject(request, claims, config)
    ```
 3. In the view, read `code` and `state` from the callback, and return
    `step_up_popup_callback(request, code, state)`. It calls
@@ -639,8 +641,9 @@ These reasons tell the user to start a new flow:
   this session replaced it.
 - `code_absent`: the user cancelled at the provider, or the provider
   refused. The callback has no code, or a blank code.
-- `storage_failed`: the cache could not be reached, or did not store the
-  result.
+- `storage_failed`: the cache could not be reached, did not store the
+  result, or cannot make the delete of the state final. See the cache
+  rules above.
 - `exchange_failed`, `nonce_mismatch`: the provider refused the code, or
   its token is not for this flow.
 - `auth_time_stale`: the authentication is not after the second in which
