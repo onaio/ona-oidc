@@ -2,6 +2,7 @@
 
 import ast
 import re
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -121,6 +122,31 @@ class TestReadmeCallback(TestCase):
         self.assertTrue(module.startswith(docstring))
 
         self.assertEqual(shown, module[len(docstring) :])
+
+    def test_the_readme_issuer_example_binds_the_issuer(self):
+        """The README override for a list of issuers. It refuses another
+        issuer and a user without the field, and otherwise keeps the
+        default subject, whatever the binding."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        opening = "   ```python\n   def expected_subject("
+        self.assertEqual(readme.count(opening), 1)
+        start = readme.index(opening) + len("   ```python\n")
+        source = textwrap.dedent(readme[start : readme.index("\n   ```", start)])
+        # super() needs a class body, as in an application's view.
+        body = "class IssuerBound(StepUpCallback):\n" + textwrap.indent(source, "    ")
+        namespace = {"StepUpCallback": StepUpCallback}
+        exec(body, namespace)  # nosec B102 - the README example, from this repository
+        view = namespace["IssuerBound"]()
+        config = {"CLAIM": "acr", "SATISFIED_BY": ["gold"]}
+        user = SimpleNamespace(email="a@example.org", oidc_issuer="https://a")
+
+        def expected(iss, request_user=user):
+            request = SimpleNamespace(user=request_user)
+            return view.expected_subject(request, {"iss": iss}, config)
+
+        self.assertEqual(expected("https://a"), "a@example.org")
+        self.assertIsNone(expected("https://b"))
+        self.assertIsNone(expected("https://a", SimpleNamespace(email="a@x")))
 
     def test_each_link_to_a_section_finds_a_heading(self):
         """A renamed heading changes its anchor, and a link to the old

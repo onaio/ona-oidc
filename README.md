@@ -500,7 +500,7 @@ user must do the step-up again. Size the cache as
 
    ```python
    def expected_subject(self, request, claims, config):
-       if claims.get("iss") != request.user.oidc_issuer:
+       if claims.get("iss") != getattr(request.user, "oidc_issuer", None):
            return None
        return super().expected_subject(request, claims, config)
    ```
@@ -684,7 +684,11 @@ occurs again on each new flow. For `exchange_failed` or `auth_time_stale`,
 examine the provider client and its `max_age` support. For
 `email_unverified`, examine whether the provider sends `email_verified`
 (see [Verified email addresses](#verified-email-addresses)). For
-`subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`.
+`subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`. An
+email address is compared with only its ASCII letters folded to lower
+case. A database lookup at login can fold other letters too, so an
+address such as `JOSÉ@example.org` can sign in to `josé@example.org` and
+then fail step-up. Store the address as the provider sends it.
 `verify_step_up_context` can also return reasons of its own.
 
 `on_step_up_verified` cannot refuse. Step-up counts each value that it

@@ -113,6 +113,16 @@ class TestGrants(TestCase):
         self.assertFalse(spend_grant(True, "reveal-key", grant))
         self.assertTrue(spend_grant("True", "reveal-key", grant))
 
+    def test_an_int_subject_too_long_to_write_as_text_is_refused(self):
+        """Python refuses to write an int of more than 4300 digits as text.
+        Issue refuses it as it refuses any bad scope, and spend returns
+        False, as its contract says."""
+        with self.assertRaisesMessage(ValueError, "a grant needs"):
+            issue_grant(10**5000, "reveal-key")
+        self.assertFalse(spend_grant(10**5000, "reveal-key", "x" * 43))
+        grant = issue_grant(10**10, "reveal-key")
+        self.assertTrue(spend_grant(10**10, "reveal-key", grant))
+
     def test_an_audience_is_text(self):
         """An application names its action. An int or bytes audience is
         refused, so ``5`` and ``"5"`` cannot name one action by chance."""

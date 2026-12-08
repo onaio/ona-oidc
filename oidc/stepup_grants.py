@@ -72,7 +72,11 @@ def _scope_is_valid(subject: Any, audience: Any) -> bool:
         return False
     if not isinstance(audience, str):
         return False
-    return all(plain_text(value).strip() for value in (subject, audience))
+    try:
+        return all(plain_text(value).strip() for value in (subject, audience))
+    except ValueError:
+        # An int past Python's limit on digits cannot be written as text.
+        return False
 
 
 def _grant_key(subject: Any, audience: str, grant: str) -> str:

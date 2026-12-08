@@ -353,7 +353,15 @@ class TestBuildStepUpUrl(TestCase):
         """A value that is not a JSON object cannot be merged. Replaced, it
         would drop a claim that the subject check needs, and the step-up
         would fail after the user proves a factor."""
-        for value in ("not json", "[1]", '{"id_token": "x"}'):
+        for value in (
+            "not json",
+            "[1]",
+            '{"id_token": "x"}',
+            # Python reads these, but they are not JSON, so a provider can
+            # refuse the request or drop the claims with auth_time.
+            '{"id_token": {"x": NaN}}',
+            '{"id_token": {"x": -Infinity}}',
+        ):
             endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
             with (
                 self.subTest(value=value),

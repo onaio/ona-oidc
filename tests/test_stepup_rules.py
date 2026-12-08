@@ -140,7 +140,8 @@ class TestAsLevel(SimpleTestCase):
 
     def test_a_number_too_long_to_write_as_text_is_no_level(self):
         """Python refuses to write an int of more than 4300 digits as text. A
-        token or a setting with one is not a level; it does not raise."""
+        setting with one is not a level; it does not raise. A token cannot
+        hold one, because the JSON parser refuses it."""
         self.assertEqual(as_level(10**10), "10000000000")
         self.assertIsNone(as_level(10**5000))
 

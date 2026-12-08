@@ -213,8 +213,8 @@ def _is_issuer(value: Any) -> bool:
     return not parts.path.rstrip("/").lower().endswith(_DISCOVERY_PATH)
 
 
-#: The ``prompt`` values that OpenID Connect Core and Initiating User
-#: Registration define, other than ``none``. Values are case sensitive.
+#: The ``prompt`` values that OpenID Connect Core defines, other than
+#: ``none``. Values are case sensitive.
 PROMPT_VALUES = frozenset({"login", "consent", "select_account"})
 
 
@@ -258,6 +258,11 @@ def endpoint_query_problem(endpoint: str) -> Optional[str]:
     )
 
 
+def _refuse_json_constant(name: str) -> Any:
+    """Python reads ``NaN`` and ``Infinity``, but JSON does not have them."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def _claims_query_problem(pairs: list) -> Optional[str]:
     """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
     value that it cannot merge would be lost, with a claim that the subject
@@ -265,7 +270,7 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     if not pairs:
         return None
     try:
-        claims = json.loads(pairs[0][1])
+        claims = json.loads(pairs[0][1], parse_constant=_refuse_json_constant)
     except ValueError:
         claims = None
     usable = isinstance(claims, dict) and isinstance(claims.get("id_token", {}), dict)
