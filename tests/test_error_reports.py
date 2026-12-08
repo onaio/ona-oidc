@@ -193,6 +193,8 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
                 self.assertIn(lang, report)
+                if source == "list pairs":
+                    self.assertIn(f"[&#x27;lang&#x27;, &#x27;{lang}&#x27;]", report)
 
     def test_a_hidden_name_in_a_meta_dict_in_a_frame_is_redacted(self):
         """Django hides a META value whose name contains TOKEN, such as the

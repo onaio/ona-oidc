@@ -173,7 +173,8 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return self._cleanse_mapping(request, value, depth)
         if is_named_pair(value):
             key, item = value
-            return (redact_key(key), self._cleanse_entry(request, key, item, depth))
+            pair = (redact_key(key), self._cleanse_entry(request, key, item, depth))
+            return type(value)(pair)
         if is_namedtuple(value):
             return value._replace(
                 **{
