@@ -1,0 +1,233 @@
+"""Tests for module oidc.error_report_redaction"""
+
+from urllib.parse import quote
+
+from django.http import HttpResponseRedirect
+from django.test import SimpleTestCase, override_settings
+
+from oidc.error_report_redaction import (
+    SUBSTITUTE,
+    holds_secret,
+    is_hidden_cookie,
+    is_hidden_meta_name,
+    is_request_header_name,
+    meta_header_name,
+    redact_key,
+    redact_query,
+    redact_text,
+    redirect_summary,
+)
+
+
+def _encoded(text: str, times: int) -> str:
+    """``text`` percent-encoded ``times`` times."""
+    for _ in range(times):
+        text = quote(text, safe="")
+    return text
+
+
+class TestHoldsSecret(SimpleTestCase):
+    """Tests for function holds_secret"""
+
+    def test_a_hidden_name_with_a_value_holds_a_secret(self):
+        """A hidden name at the start, or after ``?``, ``&``, ``#`` or
+        ``;``, holds a secret."""
+        for text in ("code=x", "/cb?code=x", "a=1&state=x", "#nonce=x", ";sid=x"):
+            with self.subTest(text=text):
+                self.assertTrue(holds_secret(text))
+
+    def test_other_names_hold_no_secret(self):
+        """A hidden name inside another name, or with no value, is not a
+        secret."""
+        for text in ("barcode=x", "code", "lang=sw", "/orders/code", ""):
+            with self.subTest(text=text):
+                self.assertFalse(holds_secret(text))
+
+    def test_text_encoded_up_to_three_times_holds_a_secret(self):
+        """The function decodes the text up to three times."""
+        for times in (1, 2, 3):
+            with self.subTest(times=times):
+                self.assertTrue(holds_secret(_encoded("/cb?code=x", times)))
+
+    def test_text_encoded_four_times_is_not_found(self):
+        """The decode limit is three. The README names this limit."""
+        self.assertTrue(holds_secret(_encoded("/cb?code=x", 3)))
+
+        self.assertFalse(holds_secret(_encoded("/cb?code=x", 4)))
+
+
+class TestRedactQuery(SimpleTestCase):
+    """Tests for function redact_query"""
+
+    def test_the_value_of_a_hidden_name_is_hidden(self):
+        """Other values stay."""
+        self.assertEqual(redact_query("code=abc&lang=sw"), f"code={SUBSTITUTE}&lang=sw")
+
+    def test_a_value_that_holds_a_query_with_a_hidden_name_is_hidden(self):
+        """Such as a ``next`` URL that holds the callback query."""
+        self.assertEqual(
+            redact_query("next=%2Fcb%3Fcode%3Dabc&lang=sw"),
+            f"next={SUBSTITUTE}&lang=sw",
+        )
+
+    def test_a_name_that_holds_a_secret_hides_the_whole_query(self):
+        """The name itself can hold the credential."""
+        self.assertEqual(redact_query("%2Fcb%3Fcode%3Dabc=1&lang=sw"), SUBSTITUTE)
+
+    def test_a_query_with_no_secret_is_returned_unchanged(self):
+        """The function does not encode the query again."""
+        query = "lang=sw&q=a%20b&empty="
+
+        self.assertIs(redact_query(query), query)
+
+
+class TestRedactText(SimpleTestCase):
+    """Tests for function redact_text"""
+
+    def test_a_uri_keeps_its_path_and_hides_the_value(self):
+        """The path and the other parameters stay."""
+        self.assertEqual(
+            redact_text("/stepup/callback?code=abc&lang=sw"),
+            f"/stepup/callback?code={SUBSTITUTE}&lang=sw",
+        )
+
+    def test_a_bare_query_is_redacted(self):
+        """Text with no ``?``, such as ``QUERY_STRING``, is a query."""
+        self.assertEqual(
+            redact_text("state=abc&lang=sw"), f"state={SUBSTITUTE}&lang=sw"
+        )
+
+    def test_text_with_no_secret_is_returned_unchanged(self):
+        """Such as a path or a user agent."""
+        for text in ("/orders?state_filter=open", "Mozilla/5.0", ""):
+            with self.subTest(text=text):
+                self.assertEqual(redact_text(text), text)
+
+
+class TestRedactKey(SimpleTestCase):
+    """Tests for function redact_key"""
+
+    def test_text_and_bytes_keys_are_redacted_and_keep_their_type(self):
+        """A key can be a URL, as text or as bytes."""
+        url = "https://idp.example/auth?state=abc"
+        for key in (url, url.encode(), bytearray(url.encode())):
+            with self.subTest(key=type(key).__name__):
+                redacted = redact_key(key)
+
+                self.assertIs(type(redacted), type(key))
+                self.assertNotIn("abc", str(redacted))
+
+    def test_another_key_is_returned_unchanged(self):
+        """An int or a tuple key has no text to redact."""
+        for key in (7, ("code", "abc"), None):
+            with self.subTest(key=key):
+                self.assertIs(redact_key(key), key)
+
+
+class TestMetaHeaderName(SimpleTestCase):
+    """Tests for function meta_header_name"""
+
+    def test_a_header_name_in_any_case_gives_its_meta_name(self):
+        """``-`` becomes ``_`` and the name gets the ``HTTP_`` prefix."""
+        for key in ("X-Step-Up-Token", "x-step-up-token", "X-STEP-UP-TOKEN"):
+            with self.subTest(key=key):
+                self.assertEqual(meta_header_name(key), "HTTP_X_STEP_UP_TOKEN")
+
+    def test_a_meta_name_in_any_case_gives_itself_in_upper_case(self):
+        """A key that starts with ``HTTP_`` is already a META name."""
+        for key in ("HTTP_COOKIE", "http_cookie"):
+            with self.subTest(key=key):
+                self.assertEqual(meta_header_name(key), "HTTP_COOKIE")
+
+    def test_a_key_that_names_no_header_gives_none(self):
+        """An underscore, a space or a key that is not text names no
+        header."""
+        for key in ("auth_server", "a b", "", 7, b"Cookie"):
+            with self.subTest(key=key):
+                self.assertIsNone(meta_header_name(key))
+
+
+class TestIsRequestHeaderName(SimpleTestCase):
+    """Tests for function is_request_header_name"""
+
+    def test_a_request_headers_name_or_a_meta_name_matches(self):
+        """Each part of a ``request.headers`` name starts with a capital
+        letter or a digit."""
+        for key in ("X-Api-Key", "Cookie", "X-2Fa-Token", "HTTP_X_API_KEY"):
+            with self.subTest(key=key):
+                self.assertTrue(is_request_header_name(key))
+
+    def test_a_lower_case_key_does_not_match(self):
+        """Such as an auth server name, or a header name in lower case."""
+        for key in ("keycloak", "x-api-key", "auth_server", 7):
+            with self.subTest(key=key):
+                self.assertFalse(is_request_header_name(key))
+
+
+class TestIsHiddenCookie(SimpleTestCase):
+    """Tests for function is_hidden_cookie"""
+
+    def test_the_session_csrf_and_sso_cookies_are_hidden(self):
+        """The names come from the settings, and ``SSO`` is the library's
+        own cookie."""
+        for key in ("sessionid", "csrftoken", "SSO"):
+            with self.subTest(key=key):
+                self.assertTrue(is_hidden_cookie(key))
+
+    def test_other_cookies_and_keys_that_are_not_text_are_shown(self):
+        """Such as a language cookie, or the cookie name as bytes."""
+        for key in ("lang", "sso", b"sessionid", None):
+            with self.subTest(key=key):
+                self.assertFalse(is_hidden_cookie(key))
+
+    @override_settings(SESSION_COOKIE_NAME="ona_session", CSRF_COOKIE_NAME="ona_csrf")
+    def test_the_configured_cookie_names_are_hidden(self):
+        """A project can rename the session and CSRF cookies."""
+        self.assertTrue(is_hidden_cookie("ona_session"))
+        self.assertTrue(is_hidden_cookie("ona_csrf"))
+
+        self.assertFalse(is_hidden_cookie("sessionid"))
+
+
+class TestIsHiddenMetaName(SimpleTestCase):
+    """Tests for is_hidden_meta_name"""
+
+    def test_each_credential_header_is_hidden(self):
+        """Django's rule does not match these names, and a project that
+        changes ``hidden_settings`` must still hide them."""
+        for name in (
+            "HTTP_SSO",
+            "CSRF_COOKIE",
+            "HTTP_AUTHORIZATION",
+            "HTTP_PROXY_AUTHORIZATION",
+            "HTTP_COOKIE",
+            "HTTP_X_STEP_UP_TOKEN",
+            "HTTP_X_STEP_UP_GRANT",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(is_hidden_meta_name(name))
+
+    def test_other_names_are_shown(self):
+        """Only credential headers are hidden."""
+        for name in ("HTTP_ACCEPT", "REMOTE_ADDR", "GRANT", None, b"HTTP_SSO"):
+            with self.subTest(name=name):
+                self.assertFalse(is_hidden_meta_name(name))
+
+
+class TestRedirectSummary(SimpleTestCase):
+    """Tests for function redirect_summary"""
+
+    def test_a_credential_in_the_query_or_the_fragment_is_hidden(self):
+        """An implicit flow sends the token in the fragment, with no query."""
+        for url in ("/cb?code=secret&lang=en", "/cb#id_token=secret"):
+            with self.subTest(url=url):
+                summary = redirect_summary(HttpResponseRedirect(url))
+
+                self.assertNotIn("secret", summary)
+                self.assertIn("HttpResponseRedirect: 302", summary)
+
+    def test_a_url_with_no_credential_is_shown(self):
+        """The report keeps the URL for debugging."""
+        summary = redirect_summary(HttpResponseRedirect("/cb?lang=en#top"))
+
+        self.assertIn("/cb?lang=en#top", summary)

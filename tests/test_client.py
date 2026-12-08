@@ -3,23 +3,18 @@
 import base64
 import hashlib
 import json
-import os
 import secrets
-import sys
-import threading
 import time
 import traceback
-import unittest
+import warnings
 from itertools import product
 from unittest.mock import MagicMock, patch
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
-from django.core.management import call_command
-from django.db import connections
 from django.http import HttpResponseRedirect
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase
 from django.test.utils import override_settings
 
 import jwt
@@ -28,7 +23,6 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from oidc.client import (
-    LOGIN_BINDING_MAX_AGE,
     REDIRECT_AFTER_AUTH,
     REQUEST_MODES,
     NoJSONWebKeyFound,
@@ -36,17 +30,14 @@ from oidc.client import (
     OpenIDClient,
     TokenVerificationFailed,
     UserInfoRequestFailed,
-    check_login_binding_cache,
-    claim_login_binding,
-    has_login_binding,
-    login_browser_cookie_name,
-    login_browser_id,
-    mint_login_browser_id,
-    release_login_binding,
-    set_login_binding_timeout,
     state_cache_key,
 )
+from oidc.stepup import _step_up_state_key, build_step_up_url
 from tests.error_reports import escaped_frames, reported_locals
+from tests.stepup_fixtures import KEYCLOAK
+
+#: A nonce with the shape that ``login()`` generates.
+LOGIN_NONCE = "n" * 43
 
 OPENID_CONNECT_AUTH_SERVERS = {
     "default": {
@@ -169,6 +160,7 @@ class OpenIDClientTestCase(TestCase):
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")
     def test_login_forwards_extra_params(self, mock_token_urlsafe, mock_cache_set):
+        """The login URL carries each extra parameter before the state."""
         mock_token_urlsafe.return_value = "123"
         client = OpenIDClient("default")
 
@@ -204,6 +196,7 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(secrets, "token_urlsafe")
     def test_login_no_extra_params_keeps_url_clean(self, mock_token_urlsafe):
+        """None and an empty dict add no parameter to the login URL."""
         mock_token_urlsafe.return_value = "123"
         client = OpenIDClient("default")
 
@@ -218,6 +211,8 @@ class OpenIDClientTestCase(TestCase):
     def test_login_drops_reserved_authorize_params(
         self, mock_token_urlsafe, _mock_cache_set
     ):
+        """An extra parameter that the client sets itself is dropped. Other
+        extra parameters stay."""
         mock_token_urlsafe.return_value = "123"
         client = OpenIDClient("default")
 
@@ -257,6 +252,8 @@ class OpenIDClientTestCase(TestCase):
     def test_login_extras_pkce_and_nonce_param_ordering(
         self, mock_token_urlsafe, _mock_cache_set
     ):
+        """The extra parameters come before the PKCE challenge, the state and
+        the nonce."""
         mock_token_urlsafe.return_value = "123"
         code_verifier_hash = hashlib.sha256("123".encode("ascii")).digest()
         code_challenge = (
@@ -290,6 +287,7 @@ class OpenIDClientTestCase(TestCase):
     def test_login_non_ascii_extra_params(
         self, mock_token_urlsafe, _mock_cache_set
     ):
+        """A non-ASCII extra parameter is sent as percent-encoded UTF-8."""
         mock_token_urlsafe.return_value = "123"
         client = OpenIDClient("default")
 
@@ -431,6 +429,137 @@ class OpenIDClientTestCase(TestCase):
         )
         self.assertIsInstance(result, HttpResponseRedirect)
         self.assertEqual(result.url, expected_url)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": "https://example.com/authorize?p=B2C_1_signin",
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    @patch.object(secrets, "token_urlsafe")
+    def test_login_keeps_the_query_of_the_authorization_endpoint(
+        self, mock_token_urlsafe
+    ):
+        """Such as the Azure AD B2C user flow ``p``. The login parameters
+        follow it, after one ``?``."""
+        mock_token_urlsafe.return_value = "123"
+
+        result = OpenIDClient("default").login()
+
+        self.assertEqual(
+            result.url,
+            "https://example.com/authorize?p=B2C_1_signin&"
+            "client_id=client&"
+            "redirect_uri=http://localhost:8000/oidc/msft/callback&"
+            "scope=openid&"
+            "response_type=code&"
+            "response_mode=form_post&"
+            "state=123&"
+            "nonce=123",
+        )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": "https://example.com/authorize#signin",
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    @patch.object(secrets, "token_urlsafe")
+    def test_login_puts_its_parameters_before_a_fragment(self, mock_token_urlsafe):
+        """A browser does not send the fragment. Parameters after ``#``
+        would not reach the provider."""
+        mock_token_urlsafe.return_value = "123"
+
+        result = OpenIDClient("default").login()
+
+        self.assertEqual(
+            result.url,
+            "https://example.com/authorize?"
+            "client_id=client&"
+            "redirect_uri=http://localhost:8000/oidc/msft/callback&"
+            "scope=openid&"
+            "response_type=code&"
+            "response_mode=form_post&"
+            "state=123&"
+            "nonce=123#signin",
+        )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://example.com/authorize?p=B2C_1+signin&bare&x=%FF&"
+                    "client_id=other&client%5Fid=encoded&Client_ID=kept&"
+                ),
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    @patch.object(secrets, "token_urlsafe")
+    def test_login_sends_each_parameter_once(self, mock_token_urlsafe):
+        """OpenID Connect Core forbids a parameter more than once. A login
+        parameter replaces the same name in the endpoint query, and a
+        trailing ``&`` adds no empty pair. A name is compared after it is
+        decoded, and in its own case. The other parameters of the endpoint
+        stay as written."""
+        mock_token_urlsafe.return_value = "123"
+
+        result = OpenIDClient("default").login()
+
+        self.assertEqual(
+            result.url,
+            "https://example.com/authorize?p=B2C_1+signin&bare&x=%FF&"
+            "Client_ID=kept&"
+            "client_id=client&"
+            "redirect_uri=http://localhost:8000/oidc/msft/callback&"
+            "scope=openid&"
+            "response_type=code&"
+            "response_mode=form_post&"
+            "state=123&"
+            "nonce=123",
+        )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    def test_login_without_an_authorization_endpoint_is_improperly_configured(
+        self,
+    ):
+        """The error names the setting, rather than an AttributeError."""
+        with self.assertRaisesMessage(ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"):
+            OpenIDClient("default").login()
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
@@ -705,6 +834,20 @@ class OpenIDClientTestCase(TestCase):
                 with self.assertRaisesMessage(ImproperlyConfigured, repr(mode)):
                     client_with(mode)
 
+    @patch.object(requests, "post")
+    def test_an_unknown_request_mode_argument_sends_nothing(self, mock_requests_post):
+        """A mode that is neither form_post nor query would send the code and
+        the secret in neither the body nor the URL. The positive half is the
+        form_post and query tests above."""
+        client = OpenIDClient("default")
+        for mode in ("post", "FORM_POST", "", 1):
+            with self.subTest(mode=mode):
+                with self.assertRaisesMessage(ValueError, "request_mode"):
+                    client.retrieve_tokens_using_auth_code(
+                        "auth_code", request_mode=mode
+                    )
+        mock_requests_post.assert_not_called()
+
     def test_requests_timeout_setting(self):
         """``REQUESTS_TIMEOUT`` defaults to ``(5, 30)``. It takes a positive
         number or a pair of them, and anything else fails at construction."""
@@ -749,6 +892,23 @@ class OpenIDClientTestCase(TestCase):
                     ImproperlyConfigured, "NONCE_CACHE_TIMEOUT"
                 ):
                     client_with(timeout)
+
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_sends_the_redirect_uri_it_is_given(
+        self, mock_requests_post
+    ):
+        """The exchange must repeat the authorize request's redirect_uri, which
+        for a step-up is not the login callback."""
+        mock_requests_post.return_value = MagicMock(
+            status_code=200, **{"json.return_value": {"id_token": "id_token"}}
+        )
+
+        OpenIDClient("default").retrieve_tokens_using_auth_code(
+            "auth_code", redirect_uri="https://app.example/stepup/callback"
+        )
+
+        sent = mock_requests_post.call_args.kwargs["data"]
+        self.assertEqual(sent["redirect_uri"], "https://app.example/stepup/callback")
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -1381,20 +1541,20 @@ class OpenIDClientTestCase(TestCase):
         ``cache_nonces=True`` branch, so the value was silently
         dropped when nonces were disabled.
         """
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         client.login(redirect_after="/dashboard")
 
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         decoded = client.verify_and_decode_id_token("h.p.s")
 
         self.assertEqual(decoded[REDIRECT_AFTER_AUTH], "/dashboard")
-        self.assertIsNone(cache.get("n1"))
+        self.assertIsNone(cache.get(LOGIN_NONCE))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -1454,18 +1614,18 @@ class OpenIDClientTestCase(TestCase):
         _mock_from_jwk,
     ):
         """Replaying an ID token after its nonce was verified fails (#143)."""
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         self.assertTrue(client.cache_nonces)
         client.login()
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         self.assertEqual(client.verify_and_decode_id_token("h.p.s")["sub"], "1")
-        self.assertIsNone(cache.get("n1"))
+        self.assertIsNone(cache.get(LOGIN_NONCE))
 
         with self.assertRaises(NonceVerificationFailed):
             client.verify_and_decode_id_token("h.p.s")
@@ -1486,19 +1646,19 @@ class OpenIDClientTestCase(TestCase):
     ):
         """Two requests can read the nonce before either deletes it; the
         one whose delete finds nothing left must fail."""
-        mock_token_urlsafe.return_value = "n1"
+        mock_token_urlsafe.return_value = LOGIN_NONCE
         mock_jwks.return_value = {"kty": "RSA"}
         mock_get_header.return_value = {"kid": "k1", "alg": "RS256"}
-        mock_jwt_decode.return_value = {"sub": "1", "nonce": "n1"}
+        mock_jwt_decode.return_value = {"sub": "1", "nonce": LOGIN_NONCE}
 
         client = OpenIDClient("default")
         client.login()
-        self.assertIsNotNone(cache.get("n1"))
+        self.assertIsNotNone(cache.get(LOGIN_NONCE))
 
         with patch.object(cache, "delete", return_value=False) as mock_delete:
             with self.assertRaises(NonceVerificationFailed):
                 client.verify_and_decode_id_token("h.p.s")
-        mock_delete.assert_called_once_with("n1")
+        mock_delete.assert_called_once_with(LOGIN_NONCE)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch("oidc.client.RSAAlgorithm.from_jwk")
@@ -1521,6 +1681,7 @@ class OpenIDClientTestCase(TestCase):
             "throttle_login_1.2.3.4": [1, 2, 3],
             "lockout": {"attempts": 5},
             "pkce-nonce": {"auth_server": "pkce", "redirect_after": None},
+            "p" * 43: {"auth_server": "pkce", "redirect_after": None},
         }
         cache.set_many(unrelated)
         client = OpenIDClient("default")
@@ -1530,6 +1691,99 @@ class OpenIDClientTestCase(TestCase):
             with self.assertRaises(NonceVerificationFailed):
                 client.verify_and_decode_id_token("h.p.s")
             self.assertEqual(cache.get(key), value)
+
+
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+@patch("oidc.client.RSAAlgorithm.from_jwk")
+@patch("oidc.client.jwt.get_unverified_header", return_value={"kid": "k1"})
+@patch.object(OpenIDClient, "_retrieve_jwks_related_to_kid", return_value={"k": 1})
+class NonceLookupTestCase(TestCase):
+    """Which cached nonces an ID token can spend."""
+
+    def setUp(self):
+        cache.clear()
+
+    def decode(self, nonce, expected_nonce=None):
+        """Decode a token that carries ``nonce`` for the default server."""
+        claims = {"sub": "1"} if nonce is None else {"sub": "1", "nonce": nonce}
+        with patch("oidc.client.jwt.decode", return_value=claims):
+            return OpenIDClient("default").verify_and_decode_id_token(
+                "h.p.s", expected_nonce=expected_nonce
+            )
+
+    def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
+        """The entry is this server's, so only the shape check refuses it."""
+        entry = {"auth_server": "default", "redirect_after": "/x"}
+        cache.set("123", entry)
+
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode("123")
+
+        self.assertEqual(cache.get("123"), entry)
+
+    def test_a_login_nonce_of_the_right_shape_is_spent(self, *_mocks):
+        """The positive half of the shape check."""
+        cache.set(LOGIN_NONCE, {"auth_server": "default", "redirect_after": "/x"})
+
+        self.assertEqual(self.decode(LOGIN_NONCE)["sub"], "1")
+        self.assertIsNone(cache.get(LOGIN_NONCE))
+
+    def test_the_nonce_login_sends_is_spent_once(self, *_mocks):
+        """The other tests mock ``secrets.token_urlsafe``. Here login makes
+        its own nonce, so the shape check must accept what login sends."""
+        url = OpenIDClient("default").login().url
+        nonce = parse_qs(urlparse(url).query)["nonce"][0]
+        self.assertEqual(cache.get(nonce)["auth_server"], "default")
+
+        self.assertEqual(self.decode(nonce)["sub"], "1")
+        self.assertIsNone(cache.get(nonce))
+        with self.assertRaises(NonceVerificationFailed):
+            self.decode(nonce)
+
+    def test_an_expected_nonce_skips_the_login_cache(self, *_mocks):
+        """A match passes, a mismatch or a missing nonce fails, and the
+        login entry stays in each case."""
+        entry = {"auth_server": "default", "redirect_after": "/x"}
+        cache.set(LOGIN_NONCE, entry)
+
+        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        for nonce in ("m" * 43, None):
+            with (
+                self.subTest(nonce=nonce),
+                self.assertRaises(NonceVerificationFailed),
+            ):
+                self.decode(nonce, LOGIN_NONCE)
+        self.assertEqual(cache.get(LOGIN_NONCE), entry)
+
+    def test_a_nonce_that_is_not_ascii_is_a_mismatch(self, *_mocks):
+        """A lone surrogate cannot be encoded. It must fail as a nonce
+        mismatch, not raise ``UnicodeEncodeError``."""
+        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        for nonce in ("\ud800" * 43, "\u00e9" * 43, "n" * 42 + "\u212a"):
+            with (
+                self.subTest(nonce=ascii(nonce[-1])),
+                self.assertRaises(NonceVerificationFailed),
+            ):
+                self.decode(nonce, LOGIN_NONCE)
+
+    def test_the_expected_nonce_is_hidden_in_error_reports(self, *_mocks):
+        """A caller can pass the nonce of its flow. A bare decorator hides
+        each local, as the decorators of the callers do."""
+        error = jwt.InvalidTokenError("the token is not valid")
+        with patch("oidc.client.jwt.decode", side_effect=error):
+            frames = escaped_frames(
+                lambda: OpenIDClient("default").verify_and_decode_id_token(
+                    "h.p.s", expected_nonce=LOGIN_NONCE
+                ),
+                jwt.InvalidTokenError,
+                "verify_and_decode_id_token",
+            )
+        self.assertEqual(frames[0].f_locals["expected_nonce"], LOGIN_NONCE)
+
+        shown = reported_locals(frames[0])
+
+        self.assertNotIn(LOGIN_NONCE, repr(shown))
+        self.assertNotIn("h.p.s", repr(shown))
 
 
 ID_TOKEN_VALIDATION_AUTH_SERVERS = {
@@ -1828,503 +2082,69 @@ class IDTokenValidationTestCase(TestCase):
                 self.assertEqual(decoded["aud"], "client")
 
 
-class StateCacheKeyTestCase(TestCase):
-    """Tests for method state_cache_key"""
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+class GeneratePkceCodeChallengeTestCase(TestCase):
+    """Tests for method OpenIDClient.generate_pkce_code_challenge"""
 
-    def test_keys_carry_the_oidc_state_namespace_prefix(self):
-        """A state's cache key is the state under the oidc:state: namespace.
-
-        The literal prefix is the security boundary that keeps
-        attacker-chosen state values from addressing unrelated cache
-        entries, so renaming it must fail a test.
-        """
-        self.assertEqual(state_cache_key("state-1"), "oidc:state:state-1")
-
-    def test_distinct_states_get_distinct_keys(self):
-        """Two different states never share a cache key."""
-        self.assertNotEqual(state_cache_key("state-1"), state_cache_key("state-2"))
-
-
-class LoginBrowserCookieNameTestCase(TestCase):
-    """Tests for method login_browser_cookie_name"""
-
-    def test_each_response_mode_gets_its_own_cookie(self):
-        """form_post and query identifiers live under different names."""
-        self.assertEqual(
-            login_browser_cookie_name("form_post"), "oidc_login_browser_form_post"
+    def test_the_challenge_is_the_rfc_7636_example(self):
+        """RFC 7636 Appendix B gives this verifier and its S256 challenge."""
+        challenge = OpenIDClient("pkce").generate_pkce_code_challenge(
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         )
-        self.assertEqual(login_browser_cookie_name("query"), "oidc_login_browser_query")
+
+        self.assertEqual(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
 
 
-class LoginBrowserIdTestCase(TestCase):
-    """Tests for method login_browser_id"""
+class FixedPkceClient(OpenIDClient):
+    """A client that makes its PKCE values under the public names."""
 
-    VALID_ID = "A" * 21 + "b-_" + "9" * 19
+    def generate_pkce_code_verifier(self):
+        return "v" * 43
 
-    def test_returns_the_identifier_the_mode_cookie_carries(self):
-        """A well-formed identifier is returned for reuse."""
-        cookies = {"oidc_login_browser_form_post": self.VALID_ID}
-
-        self.assertEqual(login_browser_id(cookies, "form_post"), self.VALID_ID)
-
-    def test_missing_cookie_returns_none(self):
-        """A browser without the cookie has no identifier yet."""
-        self.assertIsNone(login_browser_id({}, "form_post"))
-
-    def test_other_modes_cookie_is_not_used(self):
-        """The query identifier never stands in for the form_post one."""
-        cookies = {"oidc_login_browser_query": self.VALID_ID}
-
-        self.assertIsNone(login_browser_id(cookies, "form_post"))
-
-    def test_malformed_identifier_returns_none(self):
-        """Values of the wrong length or alphabet are not reused."""
-        for value in ("", "short", self.VALID_ID + "x", "!" * 43, "a b" * 14 + "c"):
-            with self.subTest(value=value):
-                cookies = {"oidc_login_browser_query": value}
-
-                self.assertIsNone(login_browser_id(cookies, "query"))
+    def generate_pkce_code_challenge(self, code_verifier):
+        return f"challenge-of-{code_verifier}"
 
 
-class MintLoginBrowserIdTestCase(TestCase):
-    """Tests for method mint_login_browser_id"""
-
-    def test_minted_identifier_is_accepted_on_return(self):
-        """A minted identifier reads back from its cookie unchanged."""
-        browser_id = mint_login_browser_id()
-        cookies = {login_browser_cookie_name("query"): browser_id}
-
-        self.assertEqual(login_browser_id(cookies, "query"), browser_id)
-
-    def test_every_call_mints_a_new_identifier(self):
-        """Two browsers never share an identifier."""
-        self.assertEqual(len({mint_login_browser_id() for _ in range(100)}), 100)
-
-
-class ClaimLoginBindingTestCase(TestCase):
-    """Tests for method claim_login_binding"""
+@override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+class DeprecatedPkceNamesTestCase(TestCase):
+    """The PKCE helpers were renamed. The old names stay for one release."""
 
     def setUp(self):
         cache.clear()
-        self.browser = mint_login_browser_id()
 
-    def test_claimed_state_is_bound_to_the_browser(self):
-        """After a claim, the browser holds a binding for that state."""
-        self.assertTrue(claim_login_binding(self.browser, "state-a"))
+    def test_the_old_names_warn_and_give_the_new_results(self):
+        """A caller of the old names keeps working and is told to move."""
+        client = OpenIDClient("pkce")
 
-        self.assertTrue(has_login_binding(self.browser, "state-a"))
+        with self.assertWarns(DeprecationWarning):
+            verifier = client._generate_pkce_code_verifier()
+        with self.assertWarns(DeprecationWarning):
+            challenge = client._generate_pkce_code_challenge(verifier)
 
-    def test_claim_beyond_six_pending_is_rejected(self):
-        """A seventh pending login is refused and not bound."""
-        for i in range(6):
-            self.assertTrue(claim_login_binding(self.browser, f"state-{i}"))
-
-        self.assertFalse(claim_login_binding(self.browser, "state-6"))
-        self.assertFalse(has_login_binding(self.browser, "state-6"))
-
-    def test_rejected_claim_preserves_existing_bindings(self):
-        """Refusing a start keeps all six pending logins completable."""
-        for i in range(6):
-            claim_login_binding(self.browser, f"state-{i}")
-
-        claim_login_binding(self.browser, "state-6")
-
-        for i in range(6):
-            with self.subTest(i=i):
-                self.assertTrue(has_login_binding(self.browser, f"state-{i}"))
-
-    def test_finished_login_frees_its_slot(self):
-        """After a release, a full browser can start one more login."""
-        for i in range(6):
-            claim_login_binding(self.browser, f"state-{i}")
-        release_login_binding(self.browser, "state-2")
-
-        self.assertTrue(claim_login_binding(self.browser, "state-6"))
-        self.assertFalse(claim_login_binding(self.browser, "state-7"))
-        for i in (0, 1, 3, 4, 5, 6):
-            with self.subTest(i=i):
-                self.assertTrue(has_login_binding(self.browser, f"state-{i}"))
-
-    def test_expired_login_frees_its_slot(self):
-        """Abandoned logins stop counting once their binding expires."""
-        now = time.time()
-        with patch("time.time", return_value=now):
-            for i in range(6):
-                claim_login_binding(self.browser, f"state-{i}")
-
-        with patch("time.time", return_value=now + LOGIN_BINDING_MAX_AGE + 1):
-            self.assertTrue(claim_login_binding(self.browser, "state-6"))
-            self.assertTrue(has_login_binding(self.browser, "state-6"))
-
-    def test_delayed_release_cannot_remove_the_binding_that_reused_its_slot(self):
-        """A late callback for an expired login leaves its slot's new owner."""
-        now = time.time()
-        with patch("time.time", return_value=now):
-            claim_login_binding(self.browser, "expired")
-        with patch("time.time", return_value=now + 100):
-            for i in range(5):
-                claim_login_binding(self.browser, f"state-{i}")
-
-        with patch("time.time", return_value=now + LOGIN_BINDING_MAX_AGE + 1):
-            # The only free slot is the expired login's.
-            self.assertTrue(claim_login_binding(self.browser, "newer"))
-            release_login_binding(self.browser, "expired")
-
-            self.assertTrue(has_login_binding(self.browser, "newer"))
-            # The slot stays taken by the newer login.
-            self.assertFalse(claim_login_binding(self.browser, "one-too-many"))
+        self.assertEqual(len(verifier), client.pkce_code_verifier_length)
+        self.assertEqual(challenge, client.generate_pkce_code_challenge(verifier))
 
     @override_settings(
-        CACHES={"default": {"BACKEND": "tests.caches.SilentSetFailureCache"}}
+        OPENID_CONNECT_AUTH_SERVERS={**OPENID_CONNECT_AUTH_SERVERS, "kc": KEYCLOAK}
     )
-    def test_claim_never_reports_success_without_a_stored_binding(self):
-        """When the cache drops writes, a claim fails rather than lie."""
-        claimed = claim_login_binding(self.browser, "state-a")
+    def test_login_and_step_up_call_the_public_names(self):
+        """An override of a public name sets the challenge in both URLs and
+        the verifier in both cache entries. A call to an old name raises
+        here, because its warning is an error."""
+        verifier = "v" * 43
+        challenge = f"challenge-of-{verifier}"
 
-        self.assertEqual(claimed, has_login_binding(self.browser, "state-a"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            login_url = FixedPkceClient("pkce").login().url
+            with patch("oidc.stepup.OpenIDClient", FixedPkceClient):
+                step_up_url, state = build_step_up_url("kc")
 
-    def test_cap_is_per_browser(self):
-        """Another browser's six pending logins leave this one's room."""
-        other = mint_login_browser_id()
-        for i in range(6):
-            claim_login_binding(other, f"other-{i}")
-
-        self.assertTrue(claim_login_binding(self.browser, "state-a"))
-
-
-class HasLoginBindingTestCase(TestCase):
-    """Tests for method has_login_binding"""
-
-    def setUp(self):
-        cache.clear()
-        self.browser = mint_login_browser_id()
-        claim_login_binding(self.browser, "state-a")
-
-    def test_missing_or_malformed_input_matches_nothing(self):
-        """No identifier, or a non-string state, is never bound."""
-        for browser, state in (
-            (None, "state-a"),
-            ("", "state-a"),
-            (self.browser, None),
-            (self.browser, ""),
-            (self.browser, ["state-a"]),
-            (self.browser, {"state": "state-a"}),
-        ):
-            with self.subTest(browser=browser, state=state):
-                self.assertFalse(has_login_binding(browser, state))
-
-    def test_other_browsers_do_not_hold_the_binding(self):
-        """A state bound to one browser does not pass in another."""
-        self.assertFalse(has_login_binding(mint_login_browser_id(), "state-a"))
-
-    def test_unknown_state_is_not_bound(self):
-        """A state this browser never claimed does not pass."""
-        self.assertFalse(has_login_binding(self.browser, "state-b"))
-
-
-class ReleaseLoginBindingTestCase(TestCase):
-    """Tests for method release_login_binding"""
-
-    def setUp(self):
-        cache.clear()
-        self.browser = mint_login_browser_id()
-        claim_login_binding(self.browser, "state-a")
-        claim_login_binding(self.browser, "state-b")
-
-    def test_released_binding_no_longer_matches(self):
-        """A finished login's state cannot be replayed."""
-        release_login_binding(self.browser, "state-a")
-
-        self.assertFalse(has_login_binding(self.browser, "state-a"))
-
-    def test_other_pending_logins_survive(self):
-        """Releasing one binding leaves the browser's others intact."""
-        release_login_binding(self.browser, "state-a")
-
-        self.assertTrue(has_login_binding(self.browser, "state-b"))
-
-    def test_missing_or_malformed_input_is_ignored(self):
-        """Nothing is released, and nothing raises, for bad input."""
-        for browser, state in ((None, "state-a"), (self.browser, None), (self.browser, 7)):
-            with self.subTest(browser=browser, state=state):
-                release_login_binding(browser, state)
-
-        self.assertTrue(has_login_binding(self.browser, "state-a"))
-
-
-
-class SetLoginBindingTimeoutTestCase(TestCase):
-    """Tests for method set_login_binding_timeout"""
-
-    def setUp(self):
-        cache.clear()
-        self.browser = mint_login_browser_id()
-        claim_login_binding(self.browser, "state-a")
-        claim_login_binding(self.browser, "state-b")
-
-    def test_binding_expires_after_the_new_timeout(self):
-        """The binding expires the new timeout from now."""
-        now = time.time()
-        with patch("time.time", return_value=now):
-            set_login_binding_timeout(self.browser, "state-a", 60)
-
-        with patch("time.time", return_value=now + 59):
-            self.assertTrue(has_login_binding(self.browser, "state-a"))
-        with patch("time.time", return_value=now + 61):
-            self.assertFalse(has_login_binding(self.browser, "state-a"))
-            self.assertTrue(has_login_binding(self.browser, "state-b"))
-
-    def test_binding_can_outlive_its_original_expiry(self):
-        """A longer timeout keeps a binding started long ago."""
-        now = time.time()
-        with patch("time.time", return_value=now + LOGIN_BINDING_MAX_AGE - 10):
-            set_login_binding_timeout(self.browser, "state-a", 600)
-
-        with patch("time.time", return_value=now + LOGIN_BINDING_MAX_AGE + 100):
-            self.assertTrue(has_login_binding(self.browser, "state-a"))
-
-    def test_extended_binding_keeps_its_place_past_the_original_expiry(self):
-        """While an extended binding is pending, its slot stays taken."""
-        now = time.time()
-        with patch("time.time", return_value=now):
-            for i in range(4):
-                claim_login_binding(self.browser, f"state-{i}")
-        with patch("time.time", return_value=now + LOGIN_BINDING_MAX_AGE - 10):
-            set_login_binding_timeout(self.browser, "state-a", 600)
-
-        with patch("time.time", return_value=now + LOGIN_BINDING_MAX_AGE + 100):
-            # Every other binding has expired, so five places are free.
-            won = [claim_login_binding(self.browser, f"new-{i}") for i in range(6)]
-
-        self.assertEqual(won, [True] * 5 + [False])
-
-    def test_expired_binding_frees_its_place(self):
-        """Once the shortened binding expires, its slot is free again."""
-        for i in range(4):
-            claim_login_binding(self.browser, f"state-{i}")
-        now = time.time()
-        with patch("time.time", return_value=now):
-            set_login_binding_timeout(self.browser, "state-a", 60)
-
-        with patch("time.time", return_value=now + 61):
-            self.assertTrue(claim_login_binding(self.browser, "state-new"))
-
-    def test_missing_or_malformed_input_is_ignored(self):
-        """Nothing changes, and nothing raises, for bad input."""
-        for browser, state in ((None, "state-a"), (self.browser, None), (self.browser, 7)):
-            with self.subTest(browser=browser, state=state):
-                set_login_binding_timeout(browser, state, 0)
-
-        self.assertTrue(has_login_binding(self.browser, "state-a"))
-
-class _ConcurrentClaimsMixin:
-    """Races real threads through claim_login_binding on one browser."""
-
-    ROUNDS = 20
-
-    def _race(self, browser, states):
-        """Claim every state at once; return {state: won}.
-
-        Every start must end in exactly one outcome, a win or a
-        refusal. A worker that raises fails the test with its error.
-        """
-        barrier = threading.Barrier(len(states))
-        results = {}
-        errors = {}
-
-        def run(state):
-            try:
-                barrier.wait()
-                results[state] = claim_login_binding(browser, state)
-            except Exception as error:
-                errors[state] = error
-            finally:
-                # Each thread opens its own database connection.
-                connections.close_all()
-
-        threads = [threading.Thread(target=run, args=(s,)) for s in states]
-        interval = sys.getswitchinterval()
-        sys.setswitchinterval(1e-6)
-        try:
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
-        finally:
-            sys.setswitchinterval(interval)
-        if errors:
-            raise next(iter(errors.values()))
-        self.assertEqual(set(results), set(states))
-        self.assertTrue(all(isinstance(won, bool) for won in results.values()))
-        return results
-
-    def _assert_race_safe(self, browser, results, room):
-        self.assertLessEqual(sum(results.values()), room)
-        for state, won in results.items():
-            self.assertEqual(has_login_binding(browser, state), won)
-
-    def _fill_then_free(self, browser, freed):
-        for i in range(6):
-            claim_login_binding(browser, f"p{i}")
-        for i in freed:
-            release_login_binding(browser, f"p{i}")
-
-    def test_racing_starts_never_exceed_six_or_half_bind(self):
-        """Simultaneous starts win at most six slots, and each winner is bound."""
-        for round_ in range(self.ROUNDS):
-            with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
-                browser = mint_login_browser_id()
-                results = self._race(browser, [f"s{i}" for i in range(12)])
-
-                self._assert_race_safe(browser, results, 6)
-
-    def test_racing_starts_on_freed_slots_keep_survivors(self):
-        """Starts racing for freed slots leave pending logins bound."""
-        for round_ in range(self.ROUNDS):
-            with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
-                browser = mint_login_browser_id()
-                self._fill_then_free(browser, (0, 2, 4))
-
-                results = self._race(browser, [f"s{i}" for i in range(6)])
-
-                self._assert_race_safe(browser, results, 3)
-                for i in (1, 3, 5):
-                    self.assertTrue(has_login_binding(browser, f"p{i}"))
-
-    def test_racing_starts_fill_exactly_six_slots(self):
-        """Of twelve simultaneous starts, exactly six win."""
-        for round_ in range(self.ROUNDS):
-            with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
-                browser = mint_login_browser_id()
-                results = self._race(browser, [f"s{i}" for i in range(12)])
-
-                self.assertEqual(sum(results.values()), 6)
-
-    def test_racing_starts_take_every_freed_slot_once(self):
-        """Three freed slots go to exactly three of six racing starts."""
-        for round_ in range(self.ROUNDS):
-            with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
-                browser = mint_login_browser_id()
-                self._fill_then_free(browser, (0, 2, 4))
-
-                results = self._race(browser, [f"s{i}" for i in range(6)])
-
-                self.assertEqual(sum(results.values()), 3)
-                self.assertFalse(claim_login_binding(browser, "late"))
-
-
-class LocMemConcurrentClaimLoginBindingTestCase(_ConcurrentClaimsMixin, TestCase):
-    """Tests for method claim_login_binding"""
-
-    def setUp(self):
-        cache.clear()
-
-
-@override_settings(
-    CACHES={
-        "default": {
-            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
-            "LOCATION": "oidc_test_cache",
-        }
-    }
-)
-class DatabaseConcurrentClaimLoginBindingTestCase(
-    _ConcurrentClaimsMixin, TransactionTestCase
-):
-    """Tests for method claim_login_binding"""
-
-    def setUp(self):
-        call_command("createcachetable", verbosity=0)
-        cache.clear()
-
-
-@unittest.skipUnless(
-    os.environ.get("OIDC_TEST_REDIS_URL"), "OIDC_TEST_REDIS_URL is not set"
-)
-class RedisConcurrentClaimLoginBindingTestCase(_ConcurrentClaimsMixin, TestCase):
-    """Tests for method claim_login_binding"""
-
-    def setUp(self):
-        settings_override = override_settings(
-            CACHES={
-                "default": {
-                    "BACKEND": "django.core.cache.backends.redis.RedisCache",
-                    "LOCATION": os.environ["OIDC_TEST_REDIS_URL"],
-                }
-            }
+        login_query = parse_qs(urlparse(login_url).query)
+        self.assertEqual(login_query["code_challenge"], [challenge])
+        self.assertEqual(cache.get(state_cache_key(login_query["state"][0])), verifier)
+        step_up_query = parse_qs(urlparse(step_up_url).query)
+        self.assertEqual(step_up_query["code_challenge"], [challenge])
+        self.assertEqual(
+            cache.get(_step_up_state_key(state))["code_verifier"], verifier
         )
-        settings_override.enable()
-        self.addCleanup(settings_override.disable)
-        cache.clear()
-
-
-ENFORCING_SERVERS = {"default": {"CLIENT_ID": "client"}}
-NON_ENFORCING_SERVERS = {
-    "default": {"CLIENT_ID": "client", "ENFORCE_BROWSER_BINDING": False}
-}
-
-
-class CheckLoginBindingCacheTestCase(TestCase):
-    """Tests for method check_login_binding_cache"""
-
-    UNSUPPORTED = {
-        "dummy": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},
-        "file": {
-            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-            "LOCATION": "/tmp/oidc-binding-check",
-        },
-    }
-    SUPPORTED = {
-        "locmem": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
-        "database": {
-            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
-            "LOCATION": "oidc_test_cache",
-        },
-        "redis": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": "redis://127.0.0.1:6379",
-        },
-        "memcached": {
-            "BACKEND": "django.core.cache.backends.memcached.PyMemcacheCache",
-            "LOCATION": "127.0.0.1:11211",
-        },
-    }
-
-    def test_unsupported_backend_is_a_configuration_error(self):
-        """Enforcing binding on a cache without shared, atomic state fails."""
-        for name, config in self.UNSUPPORTED.items():
-            with self.subTest(backend=name), override_settings(
-                CACHES={"default": config},
-                OPENID_CONNECT_AUTH_SERVERS=ENFORCING_SERVERS,
-            ):
-                with self.assertRaisesMessage(ImproperlyConfigured, config["BACKEND"]):
-                    check_login_binding_cache()
-
-    def test_supported_backends_pass(self):
-        """Backends with an atomic add() are accepted."""
-        for name, config in self.SUPPORTED.items():
-            with self.subTest(backend=name), override_settings(
-                CACHES={"default": config},
-                OPENID_CONNECT_AUTH_SERVERS=ENFORCING_SERVERS,
-            ):
-                check_login_binding_cache()
-
-    def test_unsupported_backend_is_allowed_without_enforcement(self):
-        """Deployments that turned binding off keep any cache."""
-        with override_settings(
-            CACHES={"default": self.UNSUPPORTED["dummy"]},
-            OPENID_CONNECT_AUTH_SERVERS=NON_ENFORCING_SERVERS,
-        ):
-            check_login_binding_cache()
