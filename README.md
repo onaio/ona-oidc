@@ -645,7 +645,11 @@ way until you change the settings or the provider:
   the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.
   The `oidc.E003` system check reports them.
 - `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
-  `auth_time` in the ID token.
+  `auth_time` in the ID token. The `oidc.stepup` warning lists the names
+  of the claims that the token has, but not their values. Use them to set
+  `CLAIM`, or `REQUIRE_AUTH_TIME: False`. Sentry gets a warning as an event
+  only if the deployment sets `event_level=logging.WARNING` in its
+  `LoggingIntegration`.
 - `auth_time_invalid`: the provider sends an `auth_time` that is not a
   finite number. Examples are text and a JSON number too large for a
   float.

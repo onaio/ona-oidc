@@ -625,6 +625,12 @@ def _satisfied_by(config: dict) -> Tuple[str, ...]:
         return ()
 
 
+def _claim_names(claims: dict) -> str:
+    """The names in ``claims``, never their values, so that a log shows the
+    settings that suit the provider."""
+    return ", ".join(sorted(claims))
+
+
 def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether ``claims`` prove a fresh factor.
 
@@ -643,7 +649,11 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     if not accepted:
         return False, "claim_unconfigured"
     if name not in claims:
-        logger.warning("step-up: %r absent from the provider's token", name)
+        logger.warning(
+            "step-up: %r absent from the provider's token; claims: %s",
+            name,
+            _claim_names(claims),
+        )
         return False, "claim_absent"
 
     value = claims[name]
@@ -662,7 +672,9 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
 
     auth_time = _auth_time(claims)
     if auth_time is None:
-        logger.warning("step-up: the token has no auth_time")
+        logger.warning(
+            "step-up: the token has no auth_time; claims: %s", _claim_names(claims)
+        )
         return False, "auth_time_absent"
     age = time.time() - auth_time
     max_age = _max_auth_age(config)

@@ -250,6 +250,29 @@ class TestVerifyAssurance(TestCase):
                 self.assertIn(f"STEP_UP['{named}']", logs.output[0])
                 self.assertNotIn(other, logs.output[0])
 
+    def test_a_missing_claim_logs_the_names_the_token_carried(self):
+        """The log lists the claim names, so the settings can follow the
+        provider. It never logs a claim value."""
+        cases = (
+            ({"amr": ["totp"], "email": "a@example.com"}, "claim_absent"),
+            (
+                {"acr": "gold", "amr": ["totp"], "email": "a@example.com"},
+                "auth_time_absent",
+            ),
+        )
+        for claims, expected in cases:
+            with (
+                self.subTest(expected=expected),
+                self.assertLogs("oidc.stepup", "WARNING") as logs,
+            ):
+                result = verify_assurance(claims, KEYCLOAK["STEP_UP"])
+
+                self.assertEqual(result, (False, expected))
+                names = ", ".join(sorted(claims))
+                self.assertIn(f"claims: {names}", logs.output[-1])
+                self.assertNotIn("a@example.com", "".join(logs.output))
+                self.assertNotIn("totp", "".join(logs.output))
+
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestProviderMisbehaviour(TestCase):
