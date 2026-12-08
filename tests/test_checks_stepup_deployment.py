@@ -115,6 +115,7 @@ class TestGrantCacheCheck(TestCase):
 
         self.assertEqual(without, [])
         self.assertEqual([w.id for w in warnings], ["oidc.W012"])
+        self.assertIn("complete a step-up callback", warnings[0].msg)
 
     def test_atomic_requests_on_a_database_without_the_cache_is_not_reported(
         self,

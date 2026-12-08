@@ -154,7 +154,11 @@ system check and `build_step_up_url` refuse a server without it. Without the `is
 check, a user of another tenant who holds the user's address could pass
 step-up with their own factor. A list of issuers does not bind a user to
 one tenant. Each listed tenant can issue a token for any address that its
-admins set. So bind `sub` or `oid`, or list only tenants that you trust.
+admins set. A `sub` or `oid` value is unique only within its issuer, so
+binding it alone does not bind the tenant. With a list, store the issuer
+of each account, and override `expected_subject` to return `None` when
+`claims["iss"]` is not that issuer. Step-up then refuses with
+`subject_unverifiable`. Otherwise list only tenants that you trust.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
 setting.
@@ -488,6 +492,16 @@ user must do the step-up again. Size the cache as
    `request.user`. `config` is the `STEP_UP` block of the server. Read the
    value from the server side, such as the user record. Never read it from
    `claims`, because a value from the token always matches the token.
+   With a list of `ISSUER` entries, also compare the verified
+   `claims["iss"]` with the issuer stored for the user. Here,
+   `oidc_issuer` and `oidc_subject` stand for fields of your user model:
+
+   ```python
+   def expected_subject(self, request, claims, config):
+       if claims.get("iss") != request.user.oidc_issuer:
+           return None
+       return request.user.oidc_subject
+   ```
 3. In the view, read `code` and `state` from the callback, and return
    `step_up_popup_callback(request, code, state)`. It calls
    `complete_step_up` and answers with the popup page. An application
@@ -544,7 +558,10 @@ user must do the step-up again. Size the cache as
    `sensitive_variables()`. With the database cache, `spend_grant`
    returns `False` when the cache database is not in autocommit mode.
    Examples are a view under `ATOMIC_REQUESTS`, an `atomic()` block and a
-   Django `TestCase`. A rollback would bring back the spent grant. For a
+   Django `TestCase`. A rollback would bring back the spent grant. The
+   step-up callback also refuses with `storage_failed` in that case,
+   before the code exchange, because a rollback would bring back the
+   spent state. For a
    view that runs in a transaction, use a cache outside the database,
    such as Redis. The `oidc.W012` system check warns when the default
    cache is the database cache and its database sets `ATOMIC_REQUESTS`.
@@ -646,8 +663,11 @@ way until you change the settings or the provider:
   The `oidc.E003` system check reports them.
 - `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
   `auth_time` in the ID token. The `oidc.stepup` warning lists the names
-  of the claims that the token has, but not their values. Use them to set
-  `CLAIM`, or `REQUIRE_AUTH_TIME: False`. Sentry gets a warning as an event
+  of the claims that the token has, but not their values. For
+  `claim_absent`, use them to set `CLAIM`. For `auth_time_absent`,
+  configure the provider to send `auth_time`. Set `REQUIRE_AUTH_TIME` to
+  `False` only for a provider that never sends it and that asks for the
+  factor at each step-up. Sentry gets a warning as an event
   only if the deployment sets `event_level=logging.WARNING` in its
   `LoggingIntegration`.
 - `auth_time_invalid`: the provider sends an `auth_time` that is not a

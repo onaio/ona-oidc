@@ -294,6 +294,32 @@ class TestRedeemStepUp(ClearsCache, TestCase):
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
 
+    def test_a_delete_that_the_cache_cannot_make_durable_is_refused(self):
+        """A cache that confirms a delete that it does not make, or a database
+        cache in a transaction that can roll the delete back, cannot prove
+        that the state is spent. The callback refuses before the code
+        exchange and keeps the state."""
+        for target, value, logged in (
+            ("cache_problems", ["no acks"], "no acks"),
+            ("cache_is_in_a_transaction", True, "not in autocommit mode"),
+        ):
+            with self.subTest(target=target):
+                _, state = build_step_up_url("kc")
+                with (
+                    patch(f"oidc.stepup.{target}", return_value=value),
+                    patch("oidc.stepup._exchange") as exchange,
+                    self.assertLogs("oidc.stepup", "ERROR") as logs,
+                ):
+                    claims, _, reason = _redeem_with(
+                        {"acr": "gold"}, "kc", state, echo_nonce=False
+                    )
+
+                self.assertIsNone(claims)
+                self.assertEqual(reason, "storage_failed")
+                exchange.assert_not_called()
+                self.assertIn(logged, "\n".join(logs.output))
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
     def test_a_state_that_expires_during_the_context_check_is_refused(self):
         """Database, file and local-memory caches acknowledge the delete of an
         expired entry, so the delete alone would let the code be exchanged

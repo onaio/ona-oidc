@@ -61,6 +61,8 @@ from oidc.utils import (
     CacheWriteFailed,
     add_query,
     add_to_cache,
+    cache_is_in_a_transaction,
+    cache_problems,
     has_passed,
     is_token,
     new_token,
@@ -144,8 +146,19 @@ def _read_state(key: str) -> Any:
 
 def _delete_state(key: str) -> Optional[bool]:
     """Whether the delete removed the state, or None when the cache cannot
-    be reached."""
+    be reached or cannot make the delete durable, as for a grant in
+    :func:`oidc.stepup_grants.spend_grant`."""
+    problems = cache_problems()
+    if problems:
+        logger.error("step-up: could not delete the state: %s", problems[0])
+        return None
     try:
+        if cache_is_in_a_transaction():
+            logger.error(
+                "step-up: could not delete the state: the database cache is not "
+                "in autocommit mode"
+            )
+            return None
         return bool(cache.delete(key))
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("step-up: could not delete the state (%s)", type(error).__name__)
@@ -628,7 +641,7 @@ def _satisfied_by(config: dict) -> Tuple[str, ...]:
 def _claim_names(claims: dict) -> str:
     """The names in ``claims``, never their values, so that a log shows the
     settings that suit the provider."""
-    return ", ".join(sorted(claims))
+    return ", ".join(repr(name)[1:-1] for name in sorted(claims))
 
 
 def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:

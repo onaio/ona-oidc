@@ -145,7 +145,8 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     """A local-memory cache is per-process, and a file-based cache is per
     host, so a step-up grant or state created on one worker can be unknown
     to the next. With the database cache, ``spend_grant`` refuses a grant
-    in a transaction, and ``ATOMIC_REQUESTS`` runs each view in one."""
+    and the callback refuses its state in a transaction, and
+    ``ATOMIC_REQUESTS`` runs each view in one."""
     if not _step_up_blocks():
         return []
     if default_cache_is(DatabaseCache):
@@ -156,7 +157,8 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
             Warning(
                 "Step-up is configured, CACHES['default'] is the database "
                 f"cache, and its database {alias!r} sets ATOMIC_REQUESTS. A "
-                "view in a transaction cannot spend a step-up grant.",
+                "view in a transaction cannot spend a step-up grant or "
+                "complete a step-up callback.",
                 hint=(
                     "Use a cache outside the database, such as Redis or "
                     "Memcached, for CACHES['default']."
@@ -515,7 +517,8 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "claim, so step-up then refuses a match in the emails list "
                 "unless it is the email claim. A list of ISSUER entries does "
                 "not bind the address to one tenant, so list only tenants "
-                "that you trust, or bind sub or oid. Silence oidc.W006 only "
+                "that you trust, or bind sub or oid together with the issuer "
+                "of the account in expected_subject. Silence oidc.W006 only "
                 "when the provider proves address ownership in a different "
                 "way."
             ),

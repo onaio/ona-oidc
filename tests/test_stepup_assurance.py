@@ -273,6 +273,15 @@ class TestVerifyAssurance(TestCase):
                 self.assertNotIn("a@example.com", "".join(logs.output))
                 self.assertNotIn("totp", "".join(logs.output))
 
+    def test_a_claim_name_with_a_line_break_stays_on_one_log_line(self):
+        """The provider chooses the names, so a name cannot add a log line."""
+        claims = {"acr": "gold", "x\nWARNING forged": 1}
+        with self.assertLogs("oidc.stepup", "WARNING") as logs:
+            verify_assurance(claims, KEYCLOAK["STEP_UP"])
+
+        self.assertNotIn("\n", logs.output[-1])
+        self.assertIn("claims: acr, x\\nWARNING forged", logs.output[-1])
+
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestProviderMisbehaviour(TestCase):
