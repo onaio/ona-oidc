@@ -3,6 +3,7 @@ builder."""
 
 import ipaddress
 import json
+import math
 import re
 from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
@@ -263,6 +264,15 @@ def _refuse_json_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
+def _finite_float(text: str) -> float:
+    """A JSON number too large for a float, such as ``1e999``, would be
+    written back as ``Infinity``, which is not JSON."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is too large for a float")
+    return value
+
+
 def _claims_query_problem(pairs: list) -> Optional[str]:
     """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
     value that it cannot merge would be lost, with a claim that the subject
@@ -270,7 +280,11 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     if not pairs:
         return None
     try:
-        claims = json.loads(pairs[0][1], parse_constant=_refuse_json_constant)
+        claims = json.loads(
+            pairs[0][1],
+            parse_constant=_refuse_json_constant,
+            parse_float=_finite_float,
+        )
     except ValueError:
         claims = None
     usable = isinstance(claims, dict) and isinstance(claims.get("id_token", {}), dict)

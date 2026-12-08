@@ -361,6 +361,8 @@ class TestBuildStepUpUrl(TestCase):
             # refuse the request or drop the claims with auth_time.
             '{"id_token": {"x": NaN}}',
             '{"id_token": {"x": -Infinity}}',
+            # Valid JSON, but too large for a float, so Python reads inf.
+            '{"id_token": {"x": 1e999}}',
         ):
             endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
             with (

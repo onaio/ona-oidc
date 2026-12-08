@@ -103,7 +103,8 @@ def redact_uri(uri: str) -> str:
 def redact_text(text: str) -> str:
     """``text`` as a URI or as a query. Servers and proxies copy the request
     line into many headers and variables, such as ``REQUEST_URI``,
-    ``X-Original-URI`` or ``Referer``."""
+    ``X-Original-URI`` or ``Referer``. It finds a hidden name only as a query
+    parameter, so text in another format, such as JSON, is not redacted."""
     if not holds_secret(text):
         return text
     head, separator, _ = text.partition("?")
@@ -223,9 +224,10 @@ def meta_header_name(key) -> Optional[str]:
 
 def is_named_pair(value) -> bool:
     """A ``(name, value)`` tuple, such as an item of a ``parse_qsl`` result
-    or of ``request.GET.items()``. It holds what a dict entry holds."""
+    or of ``request.GET.items()``, or the same pair as a list, as after a
+    JSON round trip. It holds what a dict entry holds."""
     return (
-        type(value) is tuple
+        type(value) in (tuple, list)
         and len(value) == 2
         and isinstance(value[0], (str, bytes, bytearray))
     )

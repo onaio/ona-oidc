@@ -182,9 +182,11 @@ class TestCallbackErrorReports(SimpleTestCase):
         for source, pairs in (
             ("parse_qsl", parse_qsl(query)),
             ("GET.items", list(RequestFactory().get(f"/cb?{query}").GET.items())),
+            # A JSON round trip turns each pair into a list.
+            ("list pairs", [list(pair) for pair in parse_qsl(query)]),
         ):
             with self.subTest(source=source):
-                self.assertIn(("code", self.code), pairs)
+                self.assertIn(self.code, [value for _, value in pairs])
 
                 report = rendered_report(request, CallbackExceptionReporter, pairs)
 

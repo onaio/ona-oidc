@@ -408,15 +408,15 @@ BROKEN = {
         _case(_with_server(PKCE_CODE_VERIFIER_LENGTH=" 64")),
     ),
     "a step-up server whose name is not text": (
-        "a name that is text, not 7",
+        "a name that is text and not blank, not 7",
         _case({"kc": KEYCLOAK, 7: KEYCLOAK}),
     ),
     "a step-up server whose name is empty": (
-        "a name that is text, not ''",
+        "a name that is text and not blank, not ''",
         _case({"kc": KEYCLOAK, "": KEYCLOAK}),
     ),
     "a step-up server whose name is a space": (
-        "a name that is text, not ' '",
+        "a name that is text and not blank, not ' '",
         _case({"kc": KEYCLOAK, " ": KEYCLOAK}),
     ),
     "an endpoint claims query that is not JSON": (
