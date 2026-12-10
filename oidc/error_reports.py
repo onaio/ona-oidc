@@ -58,7 +58,8 @@ def _is_container(value) -> bool:
 
 
 class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
-    """Hides callback credentials in ``META`` and in traceback variables.
+    """Hides callback credentials in ``META``, POST parameters, cookies and
+    traceback variables.
 
     Set it as ``DEFAULT_EXCEPTION_REPORTER_FILTER``, together with
     :class:`CallbackExceptionReporter`.

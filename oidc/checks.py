@@ -261,7 +261,7 @@ def _binds_a_username(block, user_model) -> Optional[str]:
         return None
     claim, field = binding
     username_field = getattr(user_model, "USERNAME_FIELD", "username")
-    # The provider assigns an opaque claim. oidc.W006 covers an email claim.
+    # The provider assigns an opaque claim. oidc.W006 covers an address one.
     assigned_or_email = claim in (*OPAQUE_CLAIMS, "email", "emails")
     by_username_field = field == username_field and not assigned_or_email
     if claim == "preferred_username" or by_username_field:
