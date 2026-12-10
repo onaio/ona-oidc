@@ -240,43 +240,40 @@ attacker holds at the provider then passes every step-up with the
 attacker's own factor. So a change to a user's email must itself require a
 step-up.
 
-When step-up compares an address, it makes two checks, whatever the
-login settings are. That is so for `email` and `emails`, and for another
-claim read into the `email` field, such as `upn`. The address that matched
-must be the `email` claim. And `email_verified` must be `true`, or the string `"true"` in any
-case, with or without spaces around it. Otherwise step-up refuses with
-`email_unverified`. `email_verified` covers only the `email` claim, so a
-match in the `emails` list or in `upn` is refused unless it is the `email`
-claim. Without this check, an attacker
-with the user's session could pass step-up as a provider account that
-holds the user's address, with their own factor. Providers that omit the
-claim, such as Microsoft Entra ID, and providers that send only `emails`,
-such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
-`False` in the server's `STEP_UP` block only for a provider that proves
-address ownership in a different way. Step-up then applies the server's
-`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`. Both are off by
-default. With the defaults, the opt-out turns off all checks of the
-address, and an unverified address at the provider passes step-up. When
-the server checks, step-up refuses a token with an `email_verified` claim
-if the address that matched is not the `email` claim. The flag then covers
-a different address. Login does not make this check. A token with no
-`email_verified` claim passes with `CHECK_EMAIL_VERIFIED` alone, and fails
-with `REQUIRE_VERIFIED_EMAIL`. Thus only `REQUIRE_VERIFIED_EMAIL` makes
-sure that the address that matched is verified, for an `email` or an
-`emails` binding. With it, a provider that sends only `emails`, such as
-Azure AD B2C, fails step-up. The `oidc.W006` system check warns when the
-opt-out is set and the server does not set `REQUIRE_VERIFIED_EMAIL`.
-Build each step-up callback on `StepUpCallbackMixin`. Its
-`complete_step_up` makes this check, and it also checks the subject and
-the assurance level. A callback that calls only `verify_email_verified`
-does not make the other checks.
+When step-up compares an address, it makes two checks, whatever the login
+settings are. That is so for `email` and `emails`, and for another claim
+read into the `email` field, such as `upn`. The address that matched must be
+the `email` claim. And `email_verified` must be `true`, or the string
+`"true"` in any case, with or without spaces around it. Otherwise step-up
+refuses with `email_unverified`. `email_verified` covers only the `email`
+claim, so a match in the `emails` list or in `upn` is refused unless it is
+the `email` claim. Without this check, an attacker with the user's session
+could pass step-up as a provider account that holds the user's address, with
+their own factor. Providers that omit the claim, such as Microsoft Entra ID
+with a `upn` binding, and providers that send only `emails`, such as Azure
+AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to `False` in the
+server's `STEP_UP` block only for a provider that assigns the address and
+proves that the user owns it in a different way, so that users cannot choose
+or change it. Step-up then applies the server's `CHECK_EMAIL_VERIFIED` and
+`REQUIRE_VERIFIED_EMAIL`. Both are off by default. With the defaults, the
+opt-out turns off all checks of the address, and an unverified address at
+the provider passes step-up. When the server checks, step-up refuses a token
+with an `email_verified` claim if the address that matched is not the
+`email` claim. The flag then covers a different address. Login does not make
+this check. A token with no `email_verified` claim passes with
+`CHECK_EMAIL_VERIFIED` alone, and fails with `REQUIRE_VERIFIED_EMAIL`. Thus
+only `REQUIRE_VERIFIED_EMAIL` makes sure that the address that matched is
+verified, for a binding that compares an address. With it, a provider that
+sends only `emails`, such as Azure AD B2C, fails step-up. The `oidc.W006`
+system check warns when the opt-out is set and the server does not set
+`REQUIRE_VERIFIED_EMAIL`. Build each step-up callback on
+`StepUpCallbackMixin`. Its `complete_step_up` makes this check, and it also
+checks the subject and the assurance level. A callback that calls only
+`verify_email_verified` does not make the other checks.
 
-A provider that sends `upn` but no verified `email` claim, such as
-Microsoft Entra ID, fails this check. Set `REQUIRE_VERIFIED_EMAIL` to
-`False` only when the provider assigns the address and users cannot
-change it. Step-up then applies the server's settings, as login does.
 When `sub` or `oid` is read into the `email` field, step-up always applies
-the server's settings, because these claims are not addresses.
+the server's settings, as login does, because these claims are not
+addresses.
 
 ### Step-up authentication
 
@@ -417,7 +414,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment and no space or hidden character. It must not go to the login callback. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment, no backslash and no space or hidden character. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
 | `SATISFIED_BY` | Required. A list, tuple, set or frozenset of the claim values that are enough, with at least one value. Each is an int or text with no space or hidden character. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. That token has the old `auth_time`, so step-up refuses it with `auth_time_stale`. The `oidc.W001` system check warns about a value above `0`. |
@@ -629,7 +626,9 @@ it runs only after the user proves a factor.
 
 The callback accepts only GET. Django sends a HEAD request to `get` and
 drops the response body. A HEAD request would thus spend the state, and
-the user would never get the grant.
+the user would never get the grant. A Django REST framework viewset also
+sends HEAD to a `get` action, so leave `head` out of its
+`http_method_names`.
 
 A new flow replaces the binding, so only the latest flow in a session can
 complete. `start_step_up` stores the binding only after

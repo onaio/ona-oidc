@@ -458,7 +458,7 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
         ascii_name = hostname.encode("idna").decode("ascii")
     except (ValueError, UnicodeError):
         return False
-    return bool(_HOST_NAME.fullmatch(ascii_name))
+    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
 
 
 def is_http_url(value: Any) -> bool:

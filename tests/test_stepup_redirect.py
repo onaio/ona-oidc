@@ -44,6 +44,8 @@ class TestRedirectUriProblem(SimpleTestCase):
             ("/oidc/kc/%2E/callback", True),
             ("/oidc/kc/%2e%2E/kc/callback", True),
             ("/step-up/..", True),
+            ("/x\\..\\oidc\\kc\\callback", True),
+            ("/step-up\\callback", True),
             ("/step.up/callback", False),
             ("/step-up/.well/x", False),
             ("/step-up/.../x", False),

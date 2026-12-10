@@ -84,10 +84,14 @@ def redirect_uri_problem(block, server) -> Optional[str]:
             "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL "
             "with a valid host and no credentials"
         )
-    # A browser removes these segments, so the provider's redirect would
-    # reach another path.
-    if any(segment in (".", "..") for segment in unquote(path).split("/")):
-        return "STEP_UP['REDIRECT_URI'] must have no dot segment in its path"
+    # A browser reads a backslash as a slash and removes dot segments, so
+    # the provider's redirect would reach another path.
+    decoded = unquote(path)
+    if "\\" in decoded or any(seg in (".", "..") for seg in decoded.split("/")):
+        return (
+            "STEP_UP['REDIRECT_URI'] must have no dot segment or backslash "
+            "in its path"
+        )
     if _is_uri(server.get("REDIRECT_URI"), target) or _routes_to_login_callback(path):
         return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
     return None
