@@ -73,8 +73,8 @@ class StepUpCallbackMixin:
     def on_step_up_verified(self, request, claims: dict, context: dict) -> Any:
         """What a proven factor entitles the caller to. Application-defined.
 
-        :meth:`step_up_popup_response` sends a string result to the opener as
-        ``grant``. It sends any other result as ``verified`` alone.
+        :meth:`step_up_popup_response` sends a non-empty string result to the
+        opener as ``grant``. It sends any other result as ``verified`` alone.
 
         Raise :class:`oidc.utils.CacheWriteFailed` when the result cannot be
         stored, as :func:`oidc.stepup_grants.issue_grant` does. The callback

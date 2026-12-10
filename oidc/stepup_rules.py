@@ -541,7 +541,7 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
         of levels or one of its entries is not a level.
     """
     if not isinstance(value, LEVEL_COLLECTIONS):
-        raise ValueError("must be a list, tuple or set")
+        raise ValueError("must be a list, tuple, set or frozenset")
     parsed = [as_level(item) for item in value]
     levels = [level for level in parsed if level is not None]
     if not parsed:

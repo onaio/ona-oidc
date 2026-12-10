@@ -220,7 +220,8 @@ exactly too. A list value names the user only in `emails`. In any other
 claim, a list names nobody. Do not map `emails` onto `email` (see below). If
 both `email` and `emails` map onto the field, step-up reads `email`, which
 falls back to `emails`. When another claim maps onto the field too, step-up
-reads the claim of the last such entry in `MAP_CLAIM_TO_MODEL`. Login
+reads the claim of the last such entry in `MAP_CLAIM_TO_MODEL`, and leaves
+out `emails` when `email` is mapped. Login
 instead keeps the value of the mapped claim that comes last in the token, so
 the two can differ. When more than one claim maps onto the field, set
 `SUBJECT_CLAIM` to choose the claim yourself. A mapping of `emails` onto
@@ -690,8 +691,8 @@ way until you change the settings or the provider:
   configure the provider to send `auth_time`. Set `REQUIRE_AUTH_TIME` to
   `False` only for a provider that never sends it and that asks for the
   factor at each step-up. Sentry gets a warning as an event
-  only if the deployment sets `event_level=logging.WARNING` in its
-  `LoggingIntegration`.
+  only if the deployment sets the `event_level` of its
+  `LoggingIntegration` to `logging.WARNING` or lower.
 - `auth_time_invalid`: the provider sends an `auth_time` that is not a
   finite number. Examples are text and a JSON number too large for a
   float.
