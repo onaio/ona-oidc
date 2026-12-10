@@ -963,6 +963,14 @@ report show the sign-in data the form carries. Sentry reads frame locals
 itself and ignores these markers, so hosts that use Sentry need their own
 scrubbing.
 
+Sentry also sends the request URL, the query string and most request
+headers, also with `send_default_pii=False`. Thus a Sentry event from a
+step-up callback holds the `code` and the `state`, and a request with a
+step-up grant header, such as `X-Step-Up-Grant`, holds the grant. Remove
+them in a `before_send` hook: `request.url`, `request.query_string`, and
+the grant header in `request.headers`. `oidc.error_report_redaction`
+has `redact_uri` and `redact_text`, which you can use in that hook.
+
 A provider that returns to a callback with GET puts the authorization code
 and the state in the query. When an error escapes the callback, for example
 from a step-up hook, Django's report shows them in the request URL, the GET
@@ -1037,11 +1045,12 @@ Django shows it.
 
 The filter also does not find a credential in these shapes:
 
+- a name in another case, such as `CODE` or `Code`. Names are compared
+  exactly.
+
 - the text of a cookie header in a variable, such as
   `"sessionid=...; csrftoken=..."`
 - JSON text, such as `{"code": "..."}` or the text of a token response
-- a pair in a list of two items, such as `["code", "..."]`. A pair in a
-  tuple is found.
 - a key that is a tuple, such as `("code",)`
 - text that is percent-encoded more than three times
 - a dataclass or another object, as the paragraph above says
