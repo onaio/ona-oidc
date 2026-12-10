@@ -549,7 +549,7 @@ BROKEN = {
 _TENANT = "5b3c6a3e-1f2d-4c5b-9a8e-0d1c2b3a4f5e"
 _B2C = "https://t.b2clogin.com/t.onmicrosoft.com"
 _ENTRA = f"https://login.microsoftonline.com/{_TENANT}"
-#: Entra ID asks for an authentication context in the claims query.
+#: An Entra ID authentication context asked for in the ID token.
 _ENTRA_CONTEXT = {"id_token": {"acrs": {"essential": True, "value": "c1"}}}
 
 

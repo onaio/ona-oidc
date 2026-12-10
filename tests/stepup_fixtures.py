@@ -77,7 +77,8 @@ def flow_nonce(state):
 def provider_returns(claims):
     """A provider whose ID token decodes to ``claims``.
 
-    Only the signature check is skipped, so the client's nonce check runs.
+    ``jwt.decode`` is patched, so its checks (signature, ``iss``, ``aud``,
+    ``exp``, ``iat``) are skipped. The client's nonce check still runs.
     """
     with (
         patch(

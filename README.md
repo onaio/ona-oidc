@@ -252,8 +252,7 @@ the `email` claim. Without this check, an attacker with the user's session
 could pass step-up as a provider account that holds the user's address, with
 their own factor. Providers that omit the claim, such as Microsoft Entra ID
 with a `upn` binding, and providers that send the address only in
-`emails`, such as an Azure AD B2C user flow that returns Email Addresses,
-fail this check. Set `REQUIRE_VERIFIED_EMAIL` to `False` in the
+`emails` fail this check. Set `REQUIRE_VERIFIED_EMAIL` to `False` in the
 server's `STEP_UP` block only for a provider that assigns the address and
 proves that the user owns it in a different way, so that users cannot choose
 or change it. Step-up then applies the server's `CHECK_EMAIL_VERIFIED` and
@@ -266,8 +265,7 @@ this check. A token with no `email_verified` claim passes with
 `CHECK_EMAIL_VERIFIED` alone, and fails with `REQUIRE_VERIFIED_EMAIL`. Thus
 only `REQUIRE_VERIFIED_EMAIL` makes sure that the address that matched is
 verified, for a binding that compares an address. With it, a provider that
-sends the address only in `emails`, such as an Azure AD B2C user flow
-that returns Email Addresses, fails step-up. The `oidc.W006`
+sends the address only in `emails` fails step-up. The `oidc.W006`
 system check warns when the binding compares an address, the opt-out is
 set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Build each step-up callback on
 `StepUpCallbackMixin`. Its `complete_step_up` makes this check, and it also
@@ -345,8 +343,8 @@ example, a request for a Microsoft Entra ID authentication context in the
 ID token would be
 `{"id_token":{"acrs":{"essential":true,"value":"c1"}}}`, and
 `SATISFIED_BY` must then hold `"c1"`. Microsoft lists `acrs` as an
-optional claim and documents it for the access token only. Opt in to it
-for the ID token. Opt in to the `auth_time` optional claim too, or
+optional claim and documents it for the access token only. If your app
+registration can add it to the ID token, do so. Opt in to the `auth_time` optional claim too, or
 each step-up fails with `auth_time_absent`. Microsoft documents this
 `claims` request for the access token, and step-up reads only the ID
 token. Before a rollout, do one step-up against your tenant and decode
