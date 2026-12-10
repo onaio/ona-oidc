@@ -217,6 +217,7 @@ class TestIsHiddenMetaName(SimpleTestCase):
             "HTTP_COOKIE",
             "HTTP_X_STEP_UP_TOKEN",
             "HTTP_X_STEP_UP_GRANT",
+            "HTTP_X_APP_GRANT_ID",
         ):
             with self.subTest(name=name):
                 self.assertTrue(is_hidden_meta_name(name))

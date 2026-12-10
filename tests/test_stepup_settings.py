@@ -390,6 +390,10 @@ BROKEN = {
         _case(_with_server(CLIENT_SECRET=1234)),
     ),
     "a SCOPE without openid": ("SCOPE", _case(_with_server(SCOPE="profile email"))),
+    "a SCOPE with openid only inside a value": (
+        "SCOPE",
+        _case(_with_server(SCOPE="openid_connect email")),
+    ),
     "a SCOPE that is a list": ("SCOPE", _case(_with_server(SCOPE=["openid", "email"]))),
     "a SCOPE with two spaces between values": (
         "SCOPE",
