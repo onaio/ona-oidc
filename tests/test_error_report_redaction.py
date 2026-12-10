@@ -1,5 +1,6 @@
 """Tests for module oidc.error_report_redaction"""
 
+from collections import deque, namedtuple
 from urllib.parse import quote
 
 from django.http import HttpResponseRedirect
@@ -10,6 +11,8 @@ from oidc.error_report_redaction import (
     holds_secret,
     is_hidden_cookie,
     is_hidden_meta_name,
+    is_named_pair,
+    is_other_sequence,
     is_request_header_name,
     meta_header_name,
     redact_key,
@@ -17,6 +20,12 @@ from oidc.error_report_redaction import (
     redact_text,
     redirect_summary,
 )
+
+_Pair = namedtuple("_Pair", "name value")
+
+
+class _TupleSubclass(tuple):
+    """A tuple subclass that is not a namedtuple."""
 
 
 def _encoded(text: str, times: int) -> str:
@@ -97,6 +106,10 @@ class TestRedactText(SimpleTestCase):
             redact_text("state=abc&lang=sw"), f"state={SUBSTITUTE}&lang=sw"
         )
 
+    def test_an_encoded_secret_before_the_question_mark_hides_all(self):
+        """The path itself holds the query, so it cannot stay."""
+        self.assertEqual(redact_text("%2Fcb%3Fcode%3Dabc?lang=sw"), SUBSTITUTE)
+
     def test_text_with_no_secret_is_returned_unchanged(self):
         """Such as a path or a user agent."""
         for text in ("/orders?state_filter=open", "Mozilla/5.0", ""):
@@ -116,6 +129,7 @@ class TestRedactKey(SimpleTestCase):
 
                 self.assertIs(type(redacted), type(key))
                 self.assertNotIn("abc", str(redacted))
+                self.assertIn("https://idp.example/auth?state=", str(redacted))
 
     def test_another_key_is_returned_unchanged(self):
         """An int or a tuple key has no text to redact."""
@@ -231,3 +245,37 @@ class TestRedirectSummary(SimpleTestCase):
         summary = redirect_summary(HttpResponseRedirect("/cb?lang=en#top"))
 
         self.assertIn("/cb?lang=en#top", summary)
+
+
+class TestIsNamedPair(SimpleTestCase):
+    """Tests for function is_named_pair"""
+
+    def test_a_tuple_or_a_list_of_a_name_and_a_value_is_a_pair(self):
+        """Such as a ``parse_qsl`` item, or the same after a JSON round
+        trip."""
+        for pair in (("code", "abc"), ["code", "abc"], (b"code", "abc")):
+            with self.subTest(pair=pair):
+                self.assertTrue(is_named_pair(pair))
+
+    def test_a_subclass_of_two_items_is_not_a_pair(self):
+        """A namedtuple has its own field names, and a pair would hide the
+        wrong value. Another subclass shows its type in the report."""
+        for value in (_Pair("lang", "sw"), _TupleSubclass(("lang", "sw"))):
+            with self.subTest(shape=type(value).__name__):
+                self.assertFalse(is_named_pair(value))
+
+
+class TestIsOtherSequence(SimpleTestCase):
+    """Tests for function is_other_sequence"""
+
+    def test_a_list_a_tuple_and_a_namedtuple_are_not_other_sequences(self):
+        """Their repr does not need a type name."""
+        for value in ([1, 2], (1, 2), _Pair("lang", "sw")):
+            with self.subTest(shape=type(value).__name__):
+                self.assertFalse(is_other_sequence(value))
+
+    def test_a_subclass_or_a_deque_is_another_sequence(self):
+        """Its repr shows each item, under its own type name."""
+        for value in (deque([1, 2]), _TupleSubclass((1, 2))):
+            with self.subTest(shape=type(value).__name__):
+                self.assertTrue(is_other_sequence(value))

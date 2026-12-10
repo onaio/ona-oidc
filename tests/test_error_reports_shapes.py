@@ -206,6 +206,19 @@ class TestErrorReportRedaction(SimpleTestCase):
                 for value in shown.values():
                     self.assertIn(value, report)
 
+    def test_a_query_dict_with_a_repeated_name_keeps_each_value(self):
+        """A dict of the items keeps only the last value of a name, so a
+        hidden value could take the place of a shown one."""
+        first = f"first-{uuid.uuid4().hex}"
+        local = QueryDict(f"code={self.code}&code=x&lang={first}&lang={self.lang}")
+        self.assertEqual(local.getlist("lang"), [first, self.lang])
+
+        report = self._report(self._request(), local)
+
+        self.assertNotIn(self.code, report)
+        self.assertIn(first, report)
+        self.assertIn(self.lang, report)
+
     def test_a_query_dict_below_the_depth_limit_is_not_shown(self):
         """A ``QueryDict`` follows the depth rule of other containers."""
         parameters = QueryDict(f"code={self.code}&lang={self.lang}")
@@ -215,6 +228,8 @@ class TestErrorReportRedaction(SimpleTestCase):
 
         self.assertIn("'c': '<QueryDict: not shown>'", report)
         self.assertNotIn(self.lang, report)
+        self.assertNotIn(self.code, report)
+        self.assertIn("'a': {'b': {'c'", report)
 
     def test_an_encoded_copy_of_the_query_is_hidden(self):
         """Such as ``next=%2Fcb%3Fcode%3D...`` in a login URL. The value that
@@ -235,12 +250,19 @@ class TestErrorReportRedaction(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 if shown:
                     self.assertIn(shown, report)
+                else:
+                    # With no path to keep, the whole value is hidden.
+                    self.assertNotIn(self.lang, report)
 
     def test_a_hidden_name_after_a_hash_or_a_semicolon_is_hidden(self):
         """Such as a fragment that holds the code, a value with ``;`` in it,
         or a URL in HTML, where ``&`` is ``&amp;``. Other values stay."""
         for shape, text, shown in (
-            ("fragment", f"https://app.example/cb#code={self.code}", None),
+            (
+                "fragment",
+                f"https://app.example/cb#code={self.code}",
+                f"code={SUBSTITUTE}",
+            ),
             ("semicolon", f"/cb?lang={self.lang}&x=1;code={self.code}", self.lang),
             ("HTML", f"/cb?lang={self.lang}&amp;code={self.code}", self.lang),
         ):
@@ -384,7 +406,8 @@ class TestErrorReportRedaction(SimpleTestCase):
         report = self._report(self._request(), response)
 
         self.assertNotIn(self.code, report)
-        self.assertIn("HttpResponseRedirect", report)
+        self.assertIn("<HttpResponseRedirect: 302 '", report)
+        self.assertIn(f"id_token={SUBSTITUTE}'>", report)
 
     def test_other_sequence_types_show_their_redacted_items(self):
         """Such as a ``deque``, a ``UserList``, Django's ``ImmutableList`` or

@@ -1053,6 +1053,7 @@ The filter also does not find a credential in these shapes:
 - the text of a cookie header in a variable, such as
   `"sessionid=...; csrftoken=..."`
 - JSON text, such as `{"code": "..."}` or the text of a token response
+- a pair in a subclass of `tuple` that is not a namedtuple
 - a key that is a tuple, such as `("code",)`
 - text that is percent-encoded more than three times
 - a dataclass or another object, as the paragraph above says

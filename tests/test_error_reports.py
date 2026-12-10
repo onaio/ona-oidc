@@ -4,6 +4,7 @@ import html
 import re
 import sys
 import uuid
+from collections import namedtuple
 from collections.abc import Mapping
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
@@ -184,6 +185,7 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("GET.items", list(RequestFactory().get(f"/cb?{query}").GET.items())),
             # A JSON round trip turns each pair into a list.
             ("list pairs", [list(pair) for pair in parse_qsl(query)]),
+            ("tuple of pairs", tuple(parse_qsl(query))),
         ):
             with self.subTest(source=source):
                 self.assertIn(self.code, [value for _, value in pairs])
@@ -193,6 +195,9 @@ class TestCallbackErrorReports(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
                 self.assertIn(lang, report)
+                # Only a list or tuple subclass shows its type name.
+                self.assertNotIn("&lt;list:", report)
+                self.assertNotIn("&lt;tuple:", report)
                 if source == "list pairs":
                     self.assertIn(f"[&#x27;lang&#x27;, &#x27;{lang}&#x27;]", report)
 
@@ -430,16 +435,39 @@ class TestCallbackErrorReports(SimpleTestCase):
 
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
         """A provider that returns with form_post puts both in the POST
-        parameters."""
+        parameters. Other fields stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
         request = RequestFactory().post(
-            "/stepup/callback", {"code": self.code, "state": self.state}
+            "/stepup/callback", {"code": self.code, "state": self.state, "lang": lang}
         )
+        request.exception_reporter_filter = SafeExceptionReporterFilter()
+        self.assertIn(self.code, rendered_report(request, ExceptionReporter))
         request.exception_reporter_filter = CallbackExceptionReporterFilter()
 
         report = rendered_report(request, CallbackExceptionReporter)
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
+        self.assertIn(lang, report)
+
+    @override_settings(
+        DEFAULT_EXCEPTION_REPORTER_FILTER=(
+            "oidc.error_reports.CallbackExceptionReporterFilter"
+        )
+    )
+    def test_a_report_with_no_request_hides_the_code_in_the_error_text(self):
+        """Django makes a report with no request for a logged error that
+        has none. The report still renders."""
+        try:
+            raise RuntimeError(f"/stepup/callback?code={self.code}&lang=sw")
+        except RuntimeError:
+            reporter = CallbackExceptionReporter(None, *sys.exc_info())
+
+        report = reporter.get_traceback_text()
+
+        self.assertIn("RuntimeError", report)
+        self.assertIn("lang=sw", report)
+        self.assertNotIn(self.code, report)
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
@@ -621,6 +649,8 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("frozenset", frozenset(parse_qsl(query))),
             ("dict view", request.META.items()),
             ("urlsplit", urlsplit(f"https://app.example/cb?{query}")),
+            # Hidden by its field name: no text in it holds "code=".
+            ("namedtuple", namedtuple("Token", "code lang")(self.code, lang)),
             ("URL text", f"https://app.example/cb?{query}"),
             ("query text", query),
         ):
