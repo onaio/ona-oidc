@@ -200,10 +200,10 @@ def cache_problems() -> List[str]:
 
     With ``default_noreply``, pymemcache reports success for an ``add`` or a
     ``delete`` without waiting for the server, and so does pylibmc with the
-    ``_noreply`` behavior. Two requests could then both spend one grant or
-    redeem one state. pylibmc's ``buffer_requests`` makes each write or
-    delete fail. The dummy cache reports success and stores nothing. With
-    either, every step-up fails after the user proves a factor.
+    ``_noreply`` behavior. pylibmc's ``buffer_requests`` confirms a
+    ``delete`` before it sends it. Two requests could then both spend one
+    grant or redeem one state. The dummy cache reports success and stores
+    nothing, so every step-up fails after the user proves a factor.
     """
     caches = getattr(settings, "CACHES", {}) or {}
     options = caches.get("default", {}).get("OPTIONS") or {}

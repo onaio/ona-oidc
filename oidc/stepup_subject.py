@@ -55,8 +55,8 @@ def subject_binding(
     the user pick another on a clash, and an identity provider may let anyone
     choose theirs.
 
-    An email binding is only as safe as the application's control over email
-    changes. A session that can set the account's email to an address the
+    An address binding is only as safe as the application's control over
+    address changes. A session that can set the account's email to an address the
     attacker holds at the provider then passes step-up with the attacker's own
     factor, so changing the email must itself require a step-up.
 

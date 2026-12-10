@@ -419,8 +419,8 @@ class TestCacheProblems(TestCase):
 
     def test_pylibmc_behaviors_without_replies_are_a_problem(self):
         """pylibmc's ``_noreply`` reports success for a delete that the server
-        did not confirm, and ``buffer_requests`` makes the delete fail. Both
-        are refused."""
+        did not confirm, and ``buffer_requests`` reports one that it has not
+        sent. Both are refused."""
         for name in ("_noreply", "buffer_requests"):
             for value, expected in ((True, 1), (False, 0)):
                 options = {"behaviors": {name: value}}
