@@ -193,8 +193,8 @@ class TestGrantCacheCheck(TestCase):
 
 
 class TestPopupOriginCheck(TestCase):
-    """Without an origin, every step-up callback answers with a server
-    error. A view can set its own origin, so this is a warning."""
+    """Without an origin, every step-up popup callback answers with a
+    server error. A view can set its own origin, so this is a warning."""
 
     def test_an_unset_origin_is_reported(self):
         """The default views read the setting."""

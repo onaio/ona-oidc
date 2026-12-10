@@ -441,9 +441,10 @@ The cache must be shared by every process, and it must confirm each write
 and delete. When the cache refuses a write, `build_step_up_url` and
 `issue_grant` raise `CacheWriteFailed`. Step-up trusts a write that the
 cache confirms, and does not read it back. Thus the dummy cache, the
-pymemcache `default_noreply` option and the pylibmc `_noreply` and
-`buffer_requests` behaviors are refused, because they confirm a write or
-a delete that they do not make. The `oidc.E003` system check reports them,
+pymemcache `default_noreply` option and the pylibmc `_noreply` behavior
+are refused, because they confirm a write or a delete that they do not
+make. The pylibmc `buffer_requests` behavior is refused too, because it
+makes each write or delete fail. The `oidc.E003` system check reports them,
 and `build_step_up_url` raises `ValueError` for them. `issue_grant` raises
 `CacheWriteFailed`, and `spend_grant` returns `False`, so a server that
 runs no system checks issues and spends no grant with them. The step-up
@@ -458,7 +459,8 @@ cache that every process shares and that confirms each write.
 Django's `RedisCache` with more than one `LOCATION` reads from a replica.
 A grant that the app spends at once after it issues it can then be absent
 from the replica, and the spend fails. Use one `LOCATION`, or a cache
-client that reads from the primary.
+client that reads from the primary. For the same reason, do not send the
+reads of a database cache to a read replica.
 
 `build_step_up_url` refuses each setting that `oidc.E003` refuses, with
 `ValueError`, before it stores a state. A server such as gunicorn does not

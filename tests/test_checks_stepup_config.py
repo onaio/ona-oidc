@@ -3,6 +3,7 @@
 from django.test import TestCase, override_settings
 from django.urls import resolve
 
+import oidc.checks as oidc_checks
 from oidc.checks import (
     check_step_up_accepts_no_auth_time,
     check_step_up_configuration,
@@ -800,3 +801,18 @@ class TestStepUpConfigurationCheck(TestCase):
         takes all of them down."""
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_accepts_no_auth_time(), [])
+
+    def test_no_check_raises_for_a_step_up_that_is_not_a_dict(self):
+        """Each check, not only the two above. oidc.E003 reports the block."""
+        checks = [
+            value
+            for name, value in vars(oidc_checks).items()
+            if name.startswith("check_") and callable(value)
+        ]
+        self.assertGreater(len(checks), 10)
+        for block in (True, 7, ["gold"], "gold"):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+            with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+                for check in checks:
+                    with self.subTest(block=block, check=check.__name__):
+                        self.assertIsInstance(check(None), list)

@@ -425,7 +425,6 @@ def _requests_timeout_problem(timeout: Any) -> Optional[str]:
         value
         for value in times
         if isinstance(value, (int, float))
-        and not isinstance(value, bool)
         and value > 0
         and not value <= REQUESTS_TIMEOUT_LIMIT_SECONDS
     ]
@@ -459,7 +458,7 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
         ascii_name = hostname.encode("idna").decode("ascii")
     except (ValueError, UnicodeError):
         return False
-    return bool(_HOST_NAME.fullmatch(ascii_name.lower()))
+    return bool(_HOST_NAME.fullmatch(ascii_name))
 
 
 def is_http_url(value: Any) -> bool:

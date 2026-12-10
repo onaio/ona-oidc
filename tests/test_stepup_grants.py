@@ -73,13 +73,14 @@ class TestGrants(TestCase):
             with self.subTest(subject=subject, audience=audience):
                 with self.assertRaises(ValueError):
                     issue_grant(subject, audience)
-        # The key is built from str(subject), so None would be "None".
+        # The key is built from the text of the subject, so None would be
+        # "None".
         grant = issue_grant("None", "reveal-key")
         self.assertFalse(spend_grant(None, "reveal-key", grant))
         self.assertTrue(spend_grant("None", "reveal-key", grant))
 
     def test_a_subject_is_text_an_int_or_a_uuid(self):
-        """The key is built from str(subject). A user object prints as its
+        """The key is built from the text of the subject. A user object prints as its
         display name, so two users with one name would share their grants."""
 
         class User:

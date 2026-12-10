@@ -276,6 +276,7 @@ class TestUsernameBindingCheck(TestCase):
             ({"SUBJECT_CLAIM": "oid", "SUBJECT_FIELD": "email"}, []),
             ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, []),
             ({"SUBJECT_CLAIM": "email"}, []),
+            ({"SUBJECT_CLAIM": "emails"}, []),
         ):
             servers = _with_step_up(**overrides)
             with (

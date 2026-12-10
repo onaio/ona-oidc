@@ -442,6 +442,12 @@ class TestStepUpCallbackMixin(TestCase):
                 {"upn": None},
                 (None, "subject_unverifiable"),
             ),
+            (
+                "the mapped field is not text",
+                {**block, "SUBJECT_CLAIM": "upn"},
+                {"upn": 7},
+                (None, "subject_unverifiable"),
+            ),
         ):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
             servers = {**SERVERS, "kc": {**KEYCLOAK, "STEP_UP": step_up}}

@@ -507,6 +507,16 @@ BROKEN = {
             )
         ),
     ),
+    "an endpoint claims query whose values text is a level SATISFIED_BY lacks": (
+        "AUTHORIZATION_ENDPOINT",
+        _case(
+            _with_server(
+                AUTHORIZATION_ENDPOINT=_asking_for(
+                    {"id_token": {"acr": {"values": "silver"}}}
+                )
+            )
+        ),
+    ),
     "an endpoint claims query that asks for a level that is not text": (
         "AUTHORIZATION_ENDPOINT",
         _case(
@@ -776,6 +786,7 @@ class TestOneRuleList(TestCase):
         for claims in (
             {"id_token": {"acr": {"essential": True, "value": "gold"}}},
             {"id_token": {"acr": {"values": ["gold"]}}},
+            {"id_token": {"acr": {"values": "gold"}}},
             {"id_token": {"acr": None, "email": {"value": "a@example.com"}}},
         ):
             endpoint = _asking_for(claims)
@@ -789,6 +800,17 @@ class TestOneRuleList(TestCase):
                 _, state = build_step_up_url("kc")
 
                 self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_a_blank_name_for_a_server_that_is_not_a_dict_is_not_a_name_problem(
+        self,
+    ):
+        """Only a server with step-up needs a usable name."""
+        with override_settings(**_case({"kc": KEYCLOAK, "": "not a dict"})):
+            messages = [error.msg for error in check_step_up_configuration()]
+
+        self.assertFalse(
+            [msg for msg in messages if "a name that is text" in msg], messages
+        )
 
     def test_a_list_of_issuers_is_accepted(self):
         """A multi-tenant Microsoft Entra ID app accepts the issuer of each
