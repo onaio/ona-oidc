@@ -31,7 +31,7 @@ from oidc.stepup_rules import (
     text_problem,
 )
 from oidc.stepup_settings import deployment_problems, server_problems
-from oidc.stepup_subject import OPAQUE_CLAIMS, subject_binding
+from oidc.stepup_subject import OPAQUE_CLAIMS, compares_an_address, subject_binding
 from oidc.utils import default_cache_is, str_to_bool
 
 
@@ -384,13 +384,16 @@ def check_step_up_uses_https(app_configs=None, **kwargs):
     the ID token. A host on this machine is accepted, for development. A
     deployment on a network that no attacker can reach can silence this."""
     servers = _auth_servers()
+    blocks = _step_up_blocks()
     plain = {
         name: _plain_http_settings(servers[name], block)
-        for name, block in _step_up_blocks().items()
+        for name, block in blocks.items()
     }
     offenders = [
         f"{name} ({', '.join(names)})" for name, names in plain.items() if names
     ]
+    if blocks and _is_plain_http(getattr(settings, "STEP_UP_POPUP_ORIGIN", None)):
+        offenders.append("STEP_UP_POPUP_ORIGIN")
     if not offenders:
         return []
     return [
@@ -399,9 +402,11 @@ def check_step_up_uses_https(app_configs=None, **kwargs):
             f"for: {_names(offenders)}. Plain http sends the code, the PKCE "
             "verifier and the client secret in clear text. A network "
             "attacker can also change the keys from JWKS_ENDPOINT and then "
-            "sign an ID token.",
+            "sign an ID token, or read the grant that the callback posts to "
+            "an http popup origin.",
             hint=(
-                "Use https for each of these URLs. Step-up accepts http "
+                "Use https for each of these URLs, and for a "
+                "step_up_popup_origin that a view sets. Step-up accepts http "
                 "without this warning only for localhost, 127.0.0.0/8 and "
                 "::1. Silence oidc.W011 only on a network that no attacker "
                 "can reach."
@@ -485,7 +490,7 @@ def _verifies_no_email(block, server) -> bool:
     ):
         return False
     binding = _subject_binding(block)
-    if not binding or binding[0] not in ("email", "emails"):
+    if not binding or not compares_an_address(*binding):
         return False
     return not _server_requires_email_verified(server)
 
@@ -514,8 +519,8 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "a server whose provider sends email_verified. "
                 "CHECK_EMAIL_VERIFIED alone passes a token with no "
                 "email_verified claim. email_verified covers only the email "
-                "claim, so step-up then refuses a match in the emails list "
-                "unless it is the email claim. A list of ISSUER entries does "
+                "claim, so step-up then refuses a match in the emails list or "
+                "in another claim, such as upn, unless it is the email claim. A list of ISSUER entries does "
                 "not bind the address to one tenant, so list only tenants "
                 "that you trust, or bind sub or oid together with the issuer "
                 "of the account in expected_subject. Silence oidc.W006 only "

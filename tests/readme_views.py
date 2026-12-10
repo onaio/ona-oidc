@@ -22,6 +22,8 @@ def start_step_up(request, action):
 
 
 class StepUpCallback(StepUpCallbackMixin, View):
+    http_method_names = ["get"]
+
     @sensitive_variables()
     def get(self, request):
         code = request.GET.get("code", "")

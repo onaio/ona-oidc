@@ -390,6 +390,38 @@ class TestPlainHttpCheck(TestCase):
                 self.assertEqual([w.id for w in warnings], ["oidc.W011"])
                 self.assertIn(f"kc ({setting})", warnings[0].msg)
 
+    def test_a_plain_http_popup_origin_warns(self):
+        """The callback posts the grant to the opener, so an http opener on
+        another host lets a network attacker read the grant."""
+        for origin, expected in (
+            ("http://app.example", ["oidc.W011"]),
+            ("HTTP://10.0.0.5:3000", ["oidc.W011"]),
+            ("https://app.example", []),
+            ("http://localhost:3000", []),
+            ("http://127.0.0.1", []),
+        ):
+            with (
+                self.subTest(origin=origin),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN=origin
+                ),
+            ):
+                warnings = check_step_up_uses_https()
+
+                self.assertEqual([w.id for w in warnings], expected)
+                if expected:
+                    self.assertIn("STEP_UP_POPUP_ORIGIN", warnings[0].msg)
+                    self.assertIn("grant", warnings[0].msg)
+
+    def test_a_plain_http_popup_origin_without_step_up_is_silent(self):
+        """No step-up block, so no grant goes to the opener."""
+        login_only = {k: v for k, v in KEYCLOAK.items() if k != "STEP_UP"}
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={"login": login_only},
+            STEP_UP_POPUP_ORIGIN="http://app.example",
+        ):
+            self.assertEqual(check_step_up_uses_https(), [])
+
     def test_a_server_without_step_up_is_not_checked(self):
         """Only step-up sends its code exchange to these URLs. A URL that
         is not valid is the error oidc.E003, not this warning."""

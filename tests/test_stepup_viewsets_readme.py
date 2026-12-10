@@ -47,10 +47,10 @@ class TestReadmeCallback(TestCase):
         return state
 
     @staticmethod
-    def _callback(state, session, pk=1, without=()):
+    def _callback(state, session, pk=1, without=(), method="get"):
         """The callback response, and the mock of the token request. The
         token has no claim that ``without`` names."""
-        request = RequestFactory().get(
+        request = getattr(RequestFactory(), method)(
             "/stepup/callback", {"code": "code", "state": state}
         )
         request.user = SimpleNamespace(pk=pk, email="ana@example.org")
@@ -180,6 +180,20 @@ class TestReadmeCallback(TestCase):
         self.assertFalse(spend_grant(1, "disable-2fa", grant))
         self.assertFalse(spend_grant(2, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
+
+    def test_a_head_request_leaves_the_flow_open(self):
+        """Django sends HEAD to ``get`` and drops the body. A HEAD request
+        must not spend the state, or the grant is lost."""
+        session = {}
+        state = self._start(session)
+
+        response, exchange = self._callback(state, session, method="head")
+
+        self.assertEqual(response.status_code, 405)
+        exchange.assert_not_called()
+        response, _exchange = self._callback(state, session)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(self._grant(response), response.content)
 
     def test_a_callback_from_another_session_or_user_is_refused(self):
         """The binding ties the flow to the session that started it. A

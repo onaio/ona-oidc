@@ -104,6 +104,23 @@ class TestEmailVerificationCheck(TestCase):
 
                 self.assertEqual(ids, ["oidc.W006"])
 
+    def test_an_opt_out_for_another_claim_read_into_the_email_field_is_reported(
+        self,
+    ):
+        """``upn`` read into the email field compares an address too. ``sub``
+        and ``oid`` are opaque, so the check stays silent for them."""
+        for claim, expected in (("upn", ["oidc.W006"]), ("oid", []), ("sub", [])):
+            servers = _with_step_up(
+                SUBJECT_CLAIM=claim, SUBJECT_FIELD="email", REQUIRE_VERIFIED_EMAIL=False
+            )
+            with (
+                self.subTest(claim=claim),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_email_is_verified()]
+
+                self.assertEqual(ids, expected)
+
     def test_an_opt_out_with_the_default_binding_is_reported(self):
         """With no SUBJECT_CLAIM, MAP_CLAIM_TO_MODEL sets the claim. The check
         reads the binding, not only the SUBJECT_CLAIM key."""

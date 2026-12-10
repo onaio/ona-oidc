@@ -240,12 +240,14 @@ attacker holds at the provider then passes every step-up with the
 attacker's own factor. So a change to a user's email must itself require a
 step-up.
 
-When the claim is `email` or `emails`, step-up makes two checks, whatever
-the login settings are. The address that matched must be the `email`
-claim. And `email_verified` must be `true`, or the string `"true"` in any
+When step-up compares an address, it makes two checks, whatever the
+login settings are. That is so for `email` and `emails`, and for another
+claim read into the `email` field, such as `upn`. The address that matched
+must be the `email` claim. And `email_verified` must be `true`, or the string `"true"` in any
 case, with or without spaces around it. Otherwise step-up refuses with
 `email_unverified`. `email_verified` covers only the `email` claim, so a
-match in the `emails` list is refused. Without this check, an attacker
+match in the `emails` list or in `upn` is refused unless it is the `email`
+claim. Without this check, an attacker
 with the user's session could pass step-up as a provider account that
 holds the user's address, with their own factor. Providers that omit the
 claim, such as Microsoft Entra ID, and providers that send only `emails`,
@@ -269,13 +271,12 @@ Build each step-up callback on `StepUpCallbackMixin`. Its
 the assurance level. A callback that calls only `verify_email_verified`
 does not make the other checks.
 
-When another claim maps onto the `email` field, such as `upn`, step-up
-applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
-as login does. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
-block has no effect on it. `email_verified` covers only the `email` claim,
-so it does not prove that the user holds the address in the other claim.
-Bind such a claim only when the provider assigns it and users cannot
-change it.
+A provider that sends `upn` but no verified `email` claim, such as
+Microsoft Entra ID, fails this check. Set `REQUIRE_VERIFIED_EMAIL` to
+`False` only when the provider assigns the address and users cannot
+change it. Step-up then applies the server's settings, as login does.
+When `sub` or `oid` is read into the `email` field, step-up always applies
+the server's settings, because these claims are not addresses.
 
 ### Step-up authentication
 
@@ -305,12 +306,15 @@ The rules for a host apply also to `ISSUER`, to the step-up
 `REDIRECT_URI` and to the popup origin.
 
 Step-up accepts `http`. But the `oidc.W011` system check warns when an
-endpoint, an `ISSUER` entry or the step-up `REDIRECT_URI` uses `http` with
-a host other than `localhost`, an address in `127.0.0.0/8` or `::1`. Plain
-http sends the code, the PKCE verifier and the client secret in clear
-text. A network attacker can also change the keys from `JWKS_ENDPOINT`,
-and then sign an ID token. Silence `oidc.W011` only on a network that no
-attacker can reach.
+endpoint, an `ISSUER` entry, the step-up `REDIRECT_URI` or
+`STEP_UP_POPUP_ORIGIN` uses `http` with a host other than `localhost`, an
+address in `127.0.0.0/8` or `::1`. Plain http sends the code, the PKCE
+verifier and the client secret in clear text. A network attacker can also
+change the keys from `JWKS_ENDPOINT`, and then sign an ID token. The
+callback posts the grant to the popup origin, so an attacker can read the
+grant from an http opener. The check does not read the
+`step_up_popup_origin` of a view, so use https there too. Silence
+`oidc.W011` only on a network that no attacker can reach.
 
 The code exchange sends the login settings of the server, so step-up
 checks them too. `CLIENT_ID` must be text that is not empty. When
@@ -590,6 +594,8 @@ def start_step_up(request, action):
 
 
 class StepUpCallback(StepUpCallbackMixin, View):
+    http_method_names = ["get"]
+
     @sensitive_variables()
     def get(self, request):
         code = request.GET.get("code", "")
@@ -613,6 +619,10 @@ class StepUpCallback(StepUpCallbackMixin, View):
 
 `start_step_up` hides the binding, the context, the URL and the state
 from error reports. The URL holds the state.
+
+The callback accepts only GET. Django sends a HEAD request to `get` and
+drops the response body. A HEAD request would thus spend the state, and
+the user would never get the grant.
 
 A new flow replaces the binding, so only the latest flow in a session can
 complete. `start_step_up` stores the binding only after
@@ -707,7 +717,8 @@ that posts the result to the opener. The opener is the page that opens
 the popup. Set `STEP_UP_POPUP_ORIGIN` to the origin of the opener, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
 Each is an http or https URL with a valid host, no user name or password
-and no space or hidden character, such as `https://app.example`. Only the
+and no space or hidden character, such as `https://app.example`. Use
+https for a host that is not on this machine, as `oidc.W011` says. Only the
 origin of the URL is used. When the view sets `step_up_popup_origin`,
 the setting is not read. When the origin that applies is not such a URL,
 `step_up_popup_callback` answers with a 500 error before it reads the

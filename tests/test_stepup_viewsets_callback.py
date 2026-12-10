@@ -359,16 +359,19 @@ class TestStepUpCallbackMixin(TestCase):
             }
         }
     )
-    def test_a_claim_mapped_onto_the_email_field_follows_the_login_settings(self):
-        """Login refuses this token, so step-up refuses it too. A verified
-        flag passes, as it does for login."""
+    def test_a_claim_mapped_onto_the_email_field_needs_a_verified_email(self):
+        """An unverified flag is refused. A verified flag passes when the
+        ``email`` claim is the address that matched."""
         for verified, expected in (
             (False, (None, "email_unverified")),
             (True, ("granted:reveal", None)),
         ):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
             claims = self._fresh(
-                acr="gold", upn="ana@example.org", email_verified=verified
+                acr="gold",
+                upn="ana@example.org",
+                email="ana@example.org",
+                email_verified=verified,
             )
             with self.subTest(verified=verified):
                 self.assertEqual(self._complete(self._view(), claims, state), expected)

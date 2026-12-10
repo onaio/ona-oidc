@@ -672,7 +672,7 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
 
     value = claims[name]
     if not _claim_matches(value, accepted):
-        logger.warning("step-up: %r was %r, none of %r", name, value, accepted)
+        logger.warning("step-up: %r did not match any accepted assurance level", name)
         return False, "claim_unmatched"
 
     # Freshness is checked apart from strength. An old authentication can

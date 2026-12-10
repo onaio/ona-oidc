@@ -273,6 +273,17 @@ class TestVerifyAssurance(TestCase):
                 self.assertNotIn("a@example.com", "".join(logs.output))
                 self.assertNotIn("totp", "".join(logs.output))
 
+    def test_a_claim_that_does_not_match_is_logged_without_its_value(self):
+        """CLAIM can name any claim, so its value can be personal data."""
+        config = {**KEYCLOAK["STEP_UP"], "CLAIM": "email"}
+        claims = {"email": "a@example.com", "auth_time": time.time()}
+        with self.assertLogs("oidc.stepup", "WARNING") as logs:
+            result = verify_assurance(claims, config)
+
+        self.assertEqual(result, (False, "claim_unmatched"))
+        self.assertIn("'email'", logs.output[-1])
+        self.assertNotIn("a@example.com", "".join(logs.output))
+
     def test_a_claim_name_with_a_line_break_stays_on_one_log_line(self):
         """The provider chooses the names, so a name cannot add a log line."""
         claims = {"acr": "gold", "x\nWARNING forged": 1}
