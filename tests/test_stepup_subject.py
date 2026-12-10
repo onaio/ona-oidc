@@ -25,6 +25,19 @@ class TestVerifySubject(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "subject_mismatch")
 
+    def test_a_blank_subject_names_nobody(self):
+        """A token value or a stored value of only spaces matches nothing,
+        not even the same spaces."""
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
+        self.assertEqual(
+            verify_subject({"sub": "ana"}, "ana", config), (True, "")
+        )
+        for token, stored in (("  ", "  "), ("  ", "ana"), ("ana", "  ")):
+            with self.subTest(token=token, stored=stored):
+                satisfied, _reason = verify_subject({"sub": token}, stored, config)
+
+                self.assertFalse(satisfied)
+
     def test_somebody_else_is_logged_with_the_claim_name(self):
         """The log names the claim, so an operator can see which binding
         refused. It does not show the value of the claim."""

@@ -285,12 +285,16 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")
-    def test_login_non_ascii_extra_params(self, mock_token_urlsafe, _mock_cache_set):
+    def test_login_non_ascii_extra_params(
+        self, mock_token_urlsafe, _mock_cache_set
+    ):
         """A non-ASCII extra parameter is sent as percent-encoded UTF-8."""
         mock_token_urlsafe.return_value = "123"
         client = OpenIDClient("default")
 
-        result_url = client.login(extra_params={"login_hint": "ümlaut@example.com"}).url
+        result_url = client.login(
+            extra_params={"login_hint": "ümlaut@example.com"}
+        ).url
 
         # UTF-8 bytes for ``ü`` percent-encoded as ``%C3%BC``
         self.assertIn("login_hint=%C3%BCmlaut%40example.com", result_url)
@@ -336,7 +340,9 @@ class OpenIDClientTestCase(TestCase):
         separator switches from ``?`` to ``&`` so the URL stays valid."""
         client = OpenIDClient("default")
 
-        result_url = client.logout(extra_params={"id_token_hint": "ey.signed.jwt"}).url
+        result_url = client.logout(
+            extra_params={"id_token_hint": "ey.signed.jwt"}
+        ).url
 
         self.assertEqual(
             result_url,
@@ -854,7 +860,10 @@ class OpenIDClientTestCase(TestCase):
         directions."""
         mock_post.return_value.json.return_value = {}
         for setting, argument in (("form_post", "query"), ("query", "form_post")):
-            server = {**OPENID_CONNECT_AUTH_SERVERS["default"], "REQUEST_MODE": setting}
+            server = {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "REQUEST_MODE": setting,
+            }
             with (
                 self.subTest(setting=setting),
                 override_settings(OPENID_CONNECT_AUTH_SERVERS={"default": server}),
@@ -1528,7 +1537,9 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
-                "AUTHORIZATION_ENDPOINT": ("https://example.com/oauth2/v2.0/authorize"),
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://example.com/oauth2/v2.0/authorize"
+                ),
                 "CLIENT_ID": "client",
                 "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
                 "SCOPE": "openid profile",
@@ -1582,7 +1593,9 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
-                "AUTHORIZATION_ENDPOINT": ("https://example.com/oauth2/v2.0/authorize"),
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://example.com/oauth2/v2.0/authorize"
+                ),
                 "CLIENT_ID": "client",
                 "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
                 "SCOPE": "openid profile",
@@ -1826,7 +1839,9 @@ class IDTokenValidationTestCase(TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.private_key = rsa.generate_private_key(
+            public_exponent=65537, key_size=2048
+        )
         jwk = json.loads(RSAAlgorithm.to_jwk(cls.private_key.public_key()))
         jwk["kid"] = "test-kid"
         cls.jwks = {"keys": [jwk]}
@@ -1843,7 +1858,9 @@ class IDTokenValidationTestCase(TestCase):
         )
 
     def _verify(self, token):
-        jwks_response = MagicMock(status_code=200, **{"json.return_value": self.jwks})
+        jwks_response = MagicMock(
+            status_code=200, **{"json.return_value": self.jwks}
+        )
         with patch.object(requests, "get", return_value=jwks_response):
             return OpenIDClient("default").verify_and_decode_id_token(token)
 
@@ -1936,7 +1953,9 @@ class IDTokenValidationTestCase(TestCase):
             with self.subTest(name):
                 with self.assertRaises(jwt.InvalidTokenError):
                     self._verify(self._sign(self._claims(iss=iss)))
-        decoded = self._verify(self._sign(self._claims(iss="https://idp.example.com")))
+        decoded = self._verify(
+            self._sign(self._claims(iss="https://idp.example.com"))
+        )
         self.assertEqual(decoded["sub"], "user-1")
 
     @override_settings(

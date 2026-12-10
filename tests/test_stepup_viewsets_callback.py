@@ -581,12 +581,14 @@ class TestStepUpCallbackMixin(TestCase):
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}})
     def test_no_step_up_server_is_reported_as_unavailable(self):
         """No server to redeem against is its own reason."""
-        result, reason = self._complete(
-            self._view(), self._fresh(), "unknown-state", auth_server=None
-        )
+        with self.assertLogs("oidc", "WARNING") as logs:
+            result, reason = self._complete(
+                self._view(), self._fresh(), "unknown-state", auth_server=None
+            )
 
         self.assertIsNone(result)
         self.assertEqual(reason, "step_up_unavailable")
+        self.assertIn("no auth server", logs.output[-1])
 
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_request_can_be_passed_in(self):

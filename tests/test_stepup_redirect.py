@@ -70,6 +70,7 @@ class TestRedirectUriProblem(SimpleTestCase):
             ("/oidc//kc//callback/step-up", None),
             ("/sub//oidc/kc/callback/step-up", "/sub"),
             ("/sub/oidc/kc/callback/step-up", "sub"),
+            ("/oidc/kc/%63allback/step-up", None),
         ):
             block = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://app.example{path}"}
             with self.subTest(path=path, prefix=prefix), override_settings(

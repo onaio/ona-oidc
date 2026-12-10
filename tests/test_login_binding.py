@@ -121,8 +121,9 @@ class ClaimLoginBindingTestCase(TestCase):
         self.assertTrue(claim_login_binding(self.browser, "state-a"))
 
         self.assertFalse(claim_login_binding(self.browser, "state-a"))
-        for i in range(5):
+        for i in range(LOGIN_BINDING_SLOTS - 1):
             self.assertTrue(claim_login_binding(self.browser, f"state-{i}"))
+        self.assertFalse(claim_login_binding(self.browser, "state-full"))
 
     def test_claim_beyond_six_pending_is_rejected(self):
         """A seventh pending login is refused and not bound."""
