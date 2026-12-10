@@ -871,12 +871,9 @@ class OpenIDClientTestCase(TestCase):
                 mock_post.reset_mock()
                 client = OpenIDClient("default")
                 self.assertEqual(client.request_mode, setting)
-                try:
-                    client.retrieve_tokens_using_auth_code(
-                        "auth_code", request_mode=argument
-                    )
-                except Exception:  # noqa: BLE001 - only the request matters
-                    pass
+                client.retrieve_tokens_using_auth_code(
+                    "auth_code", request_mode=argument
+                )
 
                 sent = mock_post.call_args.kwargs
                 self.assertEqual(sent["data"] is None, argument == "query")

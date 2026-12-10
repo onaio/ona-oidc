@@ -55,7 +55,9 @@ class TestAuthenticateSSO(TestCase):
             request.COOKIES["SSO"] = sso
         return request
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"})
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"}
+    )
     def test_invalid_tokens_return_none_instead_of_raising(self):
         """Malformed or expired tokens are an authentication miss, not a 500."""
         tokens = {
@@ -68,7 +70,9 @@ class TestAuthenticateSSO(TestCase):
             with self.subTest(name):
                 self.assertIsNone(authenticate_sso(self._request(token)))
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"})
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"}
+    )
     def test_token_without_exp_is_rejected(self):
         """A token with no expiry is a forever-credential; refuse it."""
         token = jwt.encode({"email": "jdoe@example.com"}, "abc", algorithm="HS256")
@@ -84,9 +88,7 @@ class TestAuthenticateSSO(TestCase):
         exp = int(time.time()) + 60
         for value in ["", "  "]:
             with self.subTest(value=value):
-                token = jwt.encode(
-                    {"email": value, "exp": exp}, "abc", algorithm="HS256"
-                )
+                token = jwt.encode({"email": value, "exp": exp}, "abc", algorithm="HS256")
                 self.assertIsNone(authenticate_sso(self._request(token)))
         token = jwt.encode(
             {"email": "jdoe@example.com", "exp": exp}, "abc", algorithm="HS256"
@@ -146,7 +148,9 @@ class TestGetLoginQueryParamAllowlist(TestCase):
             frozenset({"prompt", "ui_locales"}),
         )
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"default": {"CLIENT_ID": "client"}})
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"default": {"CLIENT_ID": "client"}}
+    )
     def test_returns_empty_when_key_missing(self):
         """A server with no allowlist forwards no parameter."""
         self.assertEqual(get_login_query_param_allowlist("default"), frozenset())
@@ -230,7 +234,9 @@ class TestIsSafeLoginRedirect(TestCase):
     def test_javascript_scheme_is_unsafe(self):
         """A javascript URL is not safe."""
         self.assertFalse(
-            is_safe_login_redirect("javascript:alert(1)", "default", self._request())
+            is_safe_login_redirect(
+                "javascript:alert(1)", "default", self._request()
+            )
         )
 
     def test_protocol_relative_url_is_unsafe(self):

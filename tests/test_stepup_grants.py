@@ -155,6 +155,16 @@ class TestGrants(TestCase):
         self.assertFalse(spend_grant(1, "disable", grant))
         self.assertTrue(spend_grant(1, "reveal", grant))
 
+    def test_an_enum_subject_is_its_value(self):
+        """A grant issued to a member of an enum that mixes in str spends as
+        its value, as the session gives it."""
+
+        class Subject(str, enum.Enum):
+            ANA = "ana"
+
+        grant = issue_grant(Subject.ANA, "reveal-key")
+        self.assertTrue(spend_grant("ana", "reveal-key", grant))
+
     def test_an_unreachable_cache_database_spends_nothing(self):
         """The check of the database cache opens a connection. A database
         that is down refuses the grant, rather than failing with a 500."""

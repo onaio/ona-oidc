@@ -1037,7 +1037,10 @@ state in a variable after `url, state = build_step_up_url(...)`. Decorate
 each function that keeps the state in a variable with
 `sensitive_variables`, as `start_step_up` in
 [Add a step-up callback](#add-a-step-up-callback) does. A variable
-with the name `state` is hidden, but a variable such as `flow` is not.
+with the name `state` is hidden, but a variable such as `flow` is not. In
+the same way, the filter hides a grant in a header whose name contains
+`GRANT`, but elsewhere only under the name `grant`, so a variable such as
+`step_up_grant` is not hidden.
 
 In the settings section, the filter looks into each mapping as Django
 looks into a dict. Thus a key such as `CLIENT_SECRET` is hidden also in a
