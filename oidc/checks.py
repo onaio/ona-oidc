@@ -471,6 +471,8 @@ def _server_requires_email_verified(server) -> bool:
     ``email_verified`` claim."""
     defaults = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
     try:
+        # Both are parsed, so that a bad CHECK_EMAIL_VERIFIED is left to
+        # oidc.E003 and does not add this warning.
         _check, require = (
             str_to_bool(server.get(key, defaults[key]))
             for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL")

@@ -415,10 +415,10 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space or hidden character. It must not go to the login callback. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment and no space or hidden character. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
 | `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no space or hidden character. |
-| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
+| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. That token has the old `auth_time`, so step-up refuses it with `auth_time_stale`. The `oidc.W001` system check warns about a value above `0`. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. One or more of `login`, `consent` and `select_account`, in lower case, with one space between each. It must not include `none` in any case, or `create`, which opens self-registration. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
@@ -620,6 +620,10 @@ class StepUpCallback(StepUpCallbackMixin, View):
 `start_step_up` hides the binding, the context, the URL and the state
 from error reports. The URL holds the state.
 
+Give `start_step_up` an action that is text and not blank, such as
+`"reveal-key"`. `issue_grant` raises `ValueError` for any other action, and
+it runs only after the user proves a factor.
+
 The callback accepts only GET. Django sends a HEAD request to `get` and
 drops the response body. A HEAD request would thus spend the state, and
 the user would never get the grant.
@@ -720,7 +724,9 @@ Each is an http or https URL with a valid host, no user name or password
 and no space or hidden character, such as `https://app.example`. Use
 https for a host that is not on this machine, as `oidc.W011` says. Only the
 origin of the URL is used. When the view sets `step_up_popup_origin`,
-the setting is not read. When the origin that applies is not such a URL,
+the view does not read the setting. But `build_step_up_url` and the
+`oidc.E003` system check still refuse a `STEP_UP_POPUP_ORIGIN` that is
+set and is not such a URL. When the origin that applies is not such a URL,
 `step_up_popup_callback` answers with a 500 error before it reads the
 state. The state stays
 unused and no hook runs. The `oidc.W004` system check warns when step-up

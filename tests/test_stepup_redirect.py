@@ -25,6 +25,29 @@ class TestRedirectUriProblem(SimpleTestCase):
 
         self.assertIn("login callback", problem)
 
+    def test_a_dot_segment_in_the_path_is_refused(self):
+        """A browser removes ``.`` and ``..`` segments, also when encoded, so
+        the provider's redirect would reach another path, such as the login
+        callback. A dot inside a segment is a normal name."""
+        for path, refused in (
+            ("/oidc/kc/./callback", True),
+            ("/oidc/kc/x/../callback", True),
+            ("/oidc/kc/%2E/callback", True),
+            ("/oidc/kc/%2e%2E/kc/callback", True),
+            ("/step-up/..", True),
+            ("/step.up/callback", False),
+            ("/step-up/.well/x", False),
+            ("/step-up/.../x", False),
+        ):
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://app.example{path}"}
+            with self.subTest(path=path):
+                problem = redirect_uri_problem(block, KEYCLOAK)
+
+                if refused:
+                    self.assertIn("dot segment", problem or "")
+                else:
+                    self.assertIsNone(problem)
+
     def test_a_project_without_a_urlconf_does_not_crash_the_check(self):
         """resolve() raises AttributeError when ROOT_URLCONF is not set.
         Such a project serves no login callback, so the route accepts the

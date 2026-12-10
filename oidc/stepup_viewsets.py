@@ -41,13 +41,11 @@ class StepUpCallbackMixin:
     the caller is not on ``request.user``.
     """
 
-    #: The origin the popup posts its result to. When it is unset, the setting
-    #: that ``step_up_popup_origin_setting`` names is read. Neither has a
-    #: default. Only an http or https URL that :func:`oidc.stepup_rules.is_http_url`
+    #: The origin the popup posts its result to. When it is unset,
+    #: ``STEP_UP_POPUP_ORIGIN`` is read. Neither has a default. Only an http or https URL that :func:`oidc.stepup_rules.is_http_url`
     #: accepts is used, and only its origin, so a deployment cannot leave it
     #: open with "*".
     step_up_popup_origin = None
-    step_up_popup_origin_setting = "STEP_UP_POPUP_ORIGIN"
 
     def verify_step_up_context(self, request, context: dict) -> Optional[str]:
         """Check what the application put in the state.
@@ -121,8 +119,7 @@ class StepUpCallbackMixin:
         """``(origin, source)``, where ``source`` names where it was read."""
         if self.step_up_popup_origin:
             return self.step_up_popup_origin, "step_up_popup_origin"
-        name = self.step_up_popup_origin_setting
-        return getattr(settings, name, ""), name
+        return getattr(settings, "STEP_UP_POPUP_ORIGIN", ""), "STEP_UP_POPUP_ORIGIN"
 
     @sensitive_variables()
     def complete_step_up(
