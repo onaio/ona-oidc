@@ -435,7 +435,7 @@ The cache must be shared by every process, and it must confirm each write
 and delete. When the cache refuses a write, `build_step_up_url` and
 `issue_grant` raise `CacheWriteFailed`. Step-up trusts a write that the
 cache confirms, and does not read it back. Thus the dummy cache, the
-pymemcache `default_noreply` option and the pylibmc `noreply` and
+pymemcache `default_noreply` option and the pylibmc `_noreply` and
 `buffer_requests` behaviors are refused, because they confirm a write or
 a delete that they do not make. The `oidc.E003` system check reports them,
 and `build_step_up_url` raises `ValueError` for them. `issue_grant` raises
