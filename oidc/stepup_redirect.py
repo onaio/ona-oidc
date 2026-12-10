@@ -1,6 +1,7 @@
 """Validation of the step-up callback URI, shared by the system check and the
 URL builder."""
 
+import re
 from collections.abc import Mapping
 from typing import Optional
 from urllib.parse import unquote, urlsplit
@@ -57,13 +58,20 @@ def _routes_to_login_callback(path: str) -> bool:
     return False
 
 
+def _same_path(uri: tuple) -> tuple:
+    """``uri`` with its path decoded and each run of slashes made one, as a
+    browser or a provider can send it."""
+    scheme, host, port, path = uri
+    return scheme, host, port, re.sub("/+", "/", unquote(path))
+
+
 def _is_uri(candidate, target: tuple) -> bool:
     """Whether ``candidate`` is the URI ``target`` came from. A login URI that
     cannot be parsed is not the step-up one."""
     if not isinstance(candidate, str):
         return False
     try:
-        return _comparable_uri(candidate.strip()) == target
+        return _same_path(_comparable_uri(candidate.strip())) == _same_path(target)
     except ValueError:
         return False
 

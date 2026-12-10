@@ -45,6 +45,23 @@ class TestRedirectUriProblem(SimpleTestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": KEYCLOAK}):
             self.assertIsNone(redirect_uri_problem(step_up, KEYCLOAK))
 
+    def test_an_encoded_form_of_another_login_redirect_uri_is_refused(self):
+        """A browser decodes ``%63`` and a provider can join ``//``. The
+        compare with a login REDIRECT_URI must see the same path."""
+        other = {**KEYCLOAK, "REDIRECT_URI": "https://login.example/oidc/cb"}
+        servers = {"kc": KEYCLOAK, "other": other}
+        for path in ("/oidc/cb", "/oidc/%63b", "/oidc//cb", "//oidc/cb"):
+            step_up = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://login.example{path}"}
+            with self.subTest(path=path), override_settings(
+                OPENID_CONNECT_AUTH_SERVERS=servers
+            ):
+                self.assertIn(
+                    "login callback", redirect_uri_problem(step_up, KEYCLOAK) or ""
+                )
+        unrelated = {**LOGIN_ROUTE, "REDIRECT_URI": "https://login.example/oidc/cc"}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertIsNone(redirect_uri_problem(unrelated, KEYCLOAK))
+
     @override_settings(ROOT_URLCONF="tests.urls_slash")
     def test_a_path_that_append_slash_sends_to_the_login_route_is_refused(self):
         """CommonMiddleware redirects ``/sso/callback`` to the login route,

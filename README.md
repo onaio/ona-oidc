@@ -265,8 +265,8 @@ this check. A token with no `email_verified` claim passes with
 only `REQUIRE_VERIFIED_EMAIL` makes sure that the address that matched is
 verified, for a binding that compares an address. With it, a provider that
 sends only `emails`, such as Azure AD B2C, fails step-up. The `oidc.W006`
-system check warns when the opt-out is set and the server does not set
-`REQUIRE_VERIFIED_EMAIL`. Build each step-up callback on
+system check warns when the binding compares an address, the opt-out is
+set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Build each step-up callback on
 `StepUpCallbackMixin`. Its `complete_step_up` makes this check, and it also
 checks the subject and the assurance level. A callback that calls only
 `verify_email_verified` does not make the other checks.
@@ -676,7 +676,8 @@ These reasons tell the user to start a new flow:
 These reasons show a configuration problem. A new flow fails in the same
 way until you change the settings or the provider:
 
-- `step_up_unavailable`: no auth server has a `STEP_UP` block.
+- `step_up_unavailable`: no auth server has a `STEP_UP` block, or an
+  override of `step_up_auth_server` returned a blank value.
 - `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
 - `client_unconfigured`: `OpenIDClient` cannot read the login settings of
   the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.

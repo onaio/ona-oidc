@@ -325,7 +325,7 @@ def requested_level_problem(
     if all(as_level(value) in levels for value in asked):
         return None
     return (
-        f"the claims query of AUTHORIZATION_ENDPOINT asks for a {claim} value "
+        f"the claims query of AUTHORIZATION_ENDPOINT asks for a value of {claim} "
         "that STEP_UP['SATISFIED_BY'] does not hold"
     )
 
@@ -424,9 +424,7 @@ def _requests_timeout_problem(timeout: Any) -> Optional[str]:
     too_long = [
         value
         for value in times
-        if isinstance(value, (int, float))
-        and value > 0
-        and not value <= REQUESTS_TIMEOUT_LIMIT_SECONDS
+        if isinstance(value, (int, float)) and value > REQUESTS_TIMEOUT_LIMIT_SECONDS
     ]
     if not too_long:
         return None

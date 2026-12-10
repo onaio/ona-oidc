@@ -97,6 +97,16 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
 
+    def test_an_auth_time_at_the_age_limit_satisfies(self):
+        """A sign-in exactly MAX_AUTH_AGE_SECONDS ago is still fresh."""
+        config = {**KEYCLOAK["STEP_UP"], "MAX_AUTH_AGE_SECONDS": 300}
+        with patch("oidc.stepup.time.time", return_value=10_300.0):
+            at_limit = verify_assurance({"acr": "gold", "auth_time": 10_000}, config)
+            past_limit = verify_assurance({"acr": "gold", "auth_time": 9_999}, config)
+
+        self.assertEqual(at_limit, (True, ""))
+        self.assertEqual(past_limit, (False, "auth_time_stale"))
+
     def test_an_auth_time_in_the_future_does_not_satisfy(self):
         """A time past the clock leeway cannot be a real sign-in."""
         satisfied, reason = verify_assurance(

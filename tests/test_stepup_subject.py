@@ -608,6 +608,41 @@ class TestVerifyEmailVerified(TestCase):
             verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
         )
 
+    def test_the_opt_out_refuses_a_flag_for_another_address(self):
+        """With the opt-out and ``CHECK_EMAIL_VERIFIED``, an ``email_verified``
+        flag that covers another address does not verify ``upn``."""
+        servers = {"kc": {**KEYCLOAK, "CHECK_EMAIL_VERIFIED": True}}
+        config = {
+            "SUBJECT_CLAIM": "upn",
+            "SUBJECT_FIELD": "email",
+            "REQUIRE_VERIFIED_EMAIL": False,
+        }
+        claims = {
+            "upn": self.ADDRESS,
+            "email": "bo@example.org",
+            "email_verified": True,
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            with self.assertLogs("oidc", "WARNING"):
+                result = verify_email_verified("kc", claims, self.ADDRESS, config)
+
+        self.assertEqual(result, (False, "email_unverified"))
+
+    def test_the_opt_out_accepts_a_flag_for_the_same_address(self):
+        """With the opt-out and ``CHECK_EMAIL_VERIFIED``, a verified ``email``
+        that is the ``upn`` address passes."""
+        servers = {"kc": {**KEYCLOAK, "CHECK_EMAIL_VERIFIED": True}}
+        config = {
+            "SUBJECT_CLAIM": "upn",
+            "SUBJECT_FIELD": "email",
+            "REQUIRE_VERIFIED_EMAIL": False,
+        }
+        claims = {"upn": self.ADDRESS, "email": self.ADDRESS, "email_verified": True}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            result = verify_email_verified("kc", claims, self.ADDRESS, config)
+
+        self.assertEqual(result, (True, ""))
+
     def test_a_binding_to_another_claim_is_not_checked(self):
         """``email_verified`` says nothing about ``preferred_username``."""
         config = {"SUBJECT_CLAIM": "preferred_username"}

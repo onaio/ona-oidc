@@ -134,7 +134,7 @@ class StepUpCallbackMixin:
                 return None, "storage_failed"
             auth_server = stashed or self.step_up_auth_server(request)
         if not auth_server:
-            logger.warning("step-up: no auth server carries a STEP_UP block")
+            logger.warning("step-up: no auth server to complete against")
             return None, "step_up_unavailable"
 
         claims, context, reason = redeem_step_up(

@@ -7,7 +7,8 @@ identity-provider knowledge, not application policy:
 
 * No two providers answer the same way. Keycloak emits ``acr``, WSO2 answers
   with ``amr`` (an array of authenticator names, not RFC 8176 values), and
-  Azure AD B2C with ``tfp`` (a user-flow name). Measured on WSO2 Identity
+  Azure AD B2C with ``tfp`` or ``acr`` (a user-flow name, by a tenant
+  setting). Measured on WSO2 Identity
   Server 7.3.0, a TOTP sign-in gives ``["BasicAuthenticator", "totp"]``.
   Other versions and authenticators can differ, so read the names from a
   decoded token. The claim is configuration for that reason.

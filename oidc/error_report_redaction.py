@@ -37,8 +37,7 @@ SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # The SSO header carries the library's bearer JWT, and the CSRF middleware
 # puts the CSRF cookie in META. Django's rule does not match these names. The
 # other headers are here too, so that a project that changes
-# ``hidden_settings`` still hides them, and so that a header name in lower
-# case, which Django's rule does not get, is hidden.
+# ``hidden_settings`` still hides them.
 _HIDDEN_META_KEYS = frozenset(
     {
         "HTTP_SSO",
