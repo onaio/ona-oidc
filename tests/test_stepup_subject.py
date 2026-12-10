@@ -38,6 +38,14 @@ class TestVerifySubject(TestCase):
 
                 self.assertFalse(satisfied)
 
+    def test_an_int_too_long_for_text_names_nobody(self):
+        """Python refuses to turn an int of more than 4300 digits into text.
+        Such an expected subject is a refusal, not a 500."""
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
+        satisfied, _reason = verify_subject({"sub": "1"}, 10**5000, config)
+
+        self.assertFalse(satisfied)
+
     def test_somebody_else_is_logged_with_the_claim_name(self):
         """The log names the claim, so an operator can see which binding
         refused. It does not show the value of the claim."""

@@ -199,7 +199,11 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = plain_text(value)
+    try:
+        text = plain_text(value)
+    except ValueError:
+        # An int of more than 4300 digits has no text form.
+        return None
     if not text.strip():
         return None
     return text.translate(_ASCII_LOWER) if is_email else text
