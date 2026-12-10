@@ -344,7 +344,10 @@ example, Microsoft Entra ID asks for an authentication context with
 `SATISFIED_BY` must then hold `"c1"`. Entra ID adds `acrs` to the ID
 token only when the app registration opts in to the `acrs` optional
 claim for the ID token. Opt in to the `auth_time` optional claim too, or
-each step-up fails with `auth_time_absent`. The query must not set a
+each step-up fails with `auth_time_absent`. Microsoft documents this
+`claims` request for the access token, and step-up reads only the ID
+token. Before a rollout, do one step-up against your tenant and decode
+its ID token. It must hold `acrs` with `c1` and a new `auth_time`. The query must not set a
 parameter that step-up sends. It also must not set a parameter that makes
 the provider ignore the step-up parameters. Names are compared in any
 case. These parameters are `client_id`, `redirect_uri`, `scope`,
@@ -863,7 +866,7 @@ against the browser that started it. The callback only honours an
 authorization response whose echoed `state` was recorded for the
 browser it arrives in, so an attacker cannot replay a response
 captured in one browser into another to log a victim into the
-attacker's account (RFC 9700 §4.4).
+attacker's account (RFC 9700 §4.7).
 
 The browser is identified by a random, `HttpOnly` session cookie
 (`oidc_login_browser_form_post` or `oidc_login_browser_query`, one per
@@ -1000,7 +1003,7 @@ value holds a query with one of these names, such as
 a fragment or in an HTML URL, where `&` is `&amp;`. They also replace them
 in each `META` value and request header that holds the URL or the query,
 such as `REQUEST_URI`, `X-Original-URI` or `Referer`. They do this only
-when `DEBUG` is off, as Django's filter does. They also hide each cookie
+when `DEBUG` is off. They also hide each cookie
 value, the `SSO` header, which holds the library's bearer token, the
 `CSRF_COOKIE` value in `META` and each header whose name contains `GRANT`,
 such as `X-Step-Up-Grant`. The report shows only the cookie names. A local

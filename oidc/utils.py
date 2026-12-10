@@ -225,7 +225,7 @@ def cache_problems() -> List[str]:
 def add_query(endpoint: str, names: Iterable[str], query: str) -> str:
     """``endpoint`` with the encoded ``query`` added to the query that it has.
 
-    OpenID Connect Core forbids a parameter more than once, so a parameter of
+    RFC 6749 section 3.1 forbids a parameter more than once, so a parameter of
     the endpoint whose decoded name is in ``names`` is dropped. The other
     parameters of the endpoint stay as written, and a fragment stays at the
     end.

@@ -39,7 +39,7 @@ def state_cache_key(state: str) -> str:
     return f"{_STATE_CACHE_PREFIX}{state}"
 
 
-# Login bindings (RFC 9700 §4.4, login CSRF). Each browser carries a
+# Login bindings (RFC 9700 §4.7, login CSRF). Each browser carries a
 # random identifier in an HttpOnly cookie, one per response mode. A
 # login start records its state's digest in the shared cache under
 # that identifier. The callback checks that the echoed state is
