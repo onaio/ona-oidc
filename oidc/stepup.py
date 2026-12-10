@@ -608,8 +608,9 @@ def _auth_time_not_after_start(claims: dict, started_at: float, skew: int) -> bo
     the flow started, less ``skew`` seconds.
 
     Providers send ``auth_time`` in whole seconds and measure ``max_age``
-    in whole seconds. Keycloak 26 and WSO2 IS 7.3 reuse the session of the
-    last login, with no prompt, in the second in which the flow starts. A
+    in whole seconds. Keycloak 26 reuses the session of the last login,
+    with no prompt, in the second in which it started. WSO2 IS 7.3 does so
+    for one second after it. A
     person cannot sign in with a password and a code in that second, so an
     ``auth_time`` in it is refused. A token with no ``auth_time`` gives
     False. :func:`_state_is_well_formed` has checked ``started_at``.

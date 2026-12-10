@@ -311,7 +311,7 @@ def requested_level_problem(
     endpoint: str, claim: str, levels: Tuple[str, ...]
 ) -> Optional[str]:
     """The ``claims`` query of the endpoint can ask for a value of
-    ``claim``, as Microsoft Entra ID asks for an authentication context.
+    ``claim``, such as an Entra ID authentication context.
     The provider then sends that value, so each value that the query asks
     for must be in ``SATISFIED_BY``."""
     id_token = endpoint_claims(endpoint).get("id_token")
