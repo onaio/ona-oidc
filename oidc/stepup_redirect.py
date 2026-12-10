@@ -36,10 +36,11 @@ def _routes_to_login_callback(path: str) -> bool:
     if not getattr(settings, "ROOT_URLCONF", None):
         # A project with no URLconf serves no login callback.
         return False
-    path = unquote(path) or "/"
+    # A proxy such as nginx joins runs of slashes.
+    path = re.sub("/+", "/", unquote(path)) or "/"
     # Only FORCE_SCRIPT_NAME is known when a management command runs. A
     # prefix that the server sends as SCRIPT_NAME is not seen here.
-    prefix = getattr(settings, "FORCE_SCRIPT_NAME", None) or "/"
+    prefix = "/" + (getattr(settings, "FORCE_SCRIPT_NAME", None) or "").lstrip("/")
     if not prefix.endswith("/"):
         prefix += "/"
     if prefix != "/" and path.startswith(prefix):

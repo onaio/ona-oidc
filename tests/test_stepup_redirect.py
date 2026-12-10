@@ -62,6 +62,23 @@ class TestRedirectUriProblem(SimpleTestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertIsNone(redirect_uri_problem(unrelated, KEYCLOAK))
 
+    def test_a_run_of_slashes_to_the_login_route_is_refused(self):
+        """A proxy such as nginx joins runs of slashes, so these paths
+        reach the login callback."""
+        for path, prefix in (
+            ("//oidc/kc/callback/step-up", None),
+            ("/oidc//kc//callback/step-up", None),
+            ("/sub//oidc/kc/callback/step-up", "/sub"),
+            ("/sub/oidc/kc/callback/step-up", "sub"),
+        ):
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://app.example{path}"}
+            with self.subTest(path=path, prefix=prefix), override_settings(
+                FORCE_SCRIPT_NAME=prefix
+            ):
+                self.assertIn(
+                    "login callback", redirect_uri_problem(block, KEYCLOAK) or ""
+                )
+
     @override_settings(ROOT_URLCONF="tests.urls_slash")
     def test_a_path_that_append_slash_sends_to_the_login_route_is_refused(self):
         """CommonMiddleware redirects ``/sso/callback`` to the login route,
