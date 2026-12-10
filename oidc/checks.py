@@ -261,7 +261,7 @@ def _binds_a_username(block, user_model) -> Optional[str]:
         return None
     claim, field = binding
     username_field = getattr(user_model, "USERNAME_FIELD", "username")
-    # The provider assigns an opaque claim. oidc.W006 covers an email binding.
+    # The provider assigns an opaque claim. oidc.W006 covers an email claim.
     assigned_or_email = claim in (*OPAQUE_CLAIMS, "email", "emails")
     by_username_field = field == username_field and not assigned_or_email
     if claim == "preferred_username" or by_username_field:
@@ -484,8 +484,9 @@ def _server_requires_email_verified(server) -> bool:
 
 
 def _verifies_no_email(block, server) -> bool:
-    """Whether an email binding with ``REQUIRE_VERIFIED_EMAIL`` False has no
-    login setting that checks ``email_verified`` instead."""
+    """Whether a binding that compares an address, with
+    ``REQUIRE_VERIFIED_EMAIL`` False, has no login setting that checks
+    ``email_verified`` instead."""
     if (
         not isinstance(block, Mapping)
         or block.get("REQUIRE_VERIFIED_EMAIL") is not False

@@ -208,7 +208,7 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
 def verify_email_verified(
     auth_server: str, claims: dict, expected: Any, config: Optional[Mapping] = None
 ) -> Tuple[bool, str]:
-    """``(satisfied, reason)`` for whether an email binding can be trusted.
+    """``(satisfied, reason)`` for whether an address binding can be trusted.
 
     ``expected`` is the value given to :func:`verify_subject`. For a
     binding that compares an address, by default ``expected`` must be the
