@@ -25,6 +25,15 @@ class TestRedirectUriProblem(SimpleTestCase):
 
         self.assertIn("login callback", problem)
 
+    def test_a_server_with_no_login_redirect_uri_is_checked(self):
+        """The login REDIRECT_URI is optional. Without it, only the route
+        decides."""
+        server = {k: v for k, v in KEYCLOAK.items() if k != "REDIRECT_URI"}
+        step_up = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/step-up"}
+
+        self.assertIsNone(redirect_uri_problem(step_up, server))
+        self.assertIn("login callback", redirect_uri_problem(LOGIN_ROUTE, server))
+
     def test_a_dot_segment_in_the_path_is_refused(self):
         """A browser removes ``.`` and ``..`` segments, also when encoded, so
         the provider's redirect would reach another path, such as the login

@@ -287,22 +287,22 @@ can refresh `auth_time` and keep the assurance level of the earlier
 session. So configure the provider to require the factor that the level
 names on every step-up.
 
-Step-up always uses the authorization code flow with S256 PKCE, whatever
-the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
-are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
-an int or text of digits, such as `"64"`, from 43 to 128. For the default,
-leave the setting out. Step-up refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
-`TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are absolute http or https
-URLs, and the provider client must allow the code flow. The server must
-also set `ISSUER` (see [ID token validation](#id-token-validation)). The
-callback gets the keys that verify the ID token from `JWKS_ENDPOINT`.
-Each URL must have a valid host, no user name or password, and no space
-or hidden character anywhere. The `oidc.E003` system check and
-`build_step_up_url` refuse a URL that does not obey these rules. A hidden
-character is one that shows as nothing, such as a control character, a
-zero-width space, a byte order mark, a variation selector or a Hangul
-filler. A host that ends with a dot, such as `kc.example.`, is not valid.
-The rules for a host apply also to `ISSUER`, to the step-up
+Step-up always uses the authorization code flow with S256 PKCE, whatever the
+server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD` are.
+It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be an int
+or text of digits, such as `"64"`, from 43 to 128. For the default, leave
+the setting out. Step-up refuses `None`. The server needs an
+`AUTHORIZATION_ENDPOINT`, a `TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are
+absolute http or https URLs, and the provider client must allow the code
+flow. The server must also set `ISSUER` (see [ID token
+validation](#id-token-validation)). The callback gets the keys that verify
+the ID token from `JWKS_ENDPOINT`. Each URL must have a valid host, no user
+name or password, and no space or hidden character anywhere. The `oidc.E003`
+system check and `build_step_up_url` refuse a URL that does not obey these
+rules. A hidden character is one that shows as nothing, such as a control
+character, a zero-width space, a byte order mark, a variation selector or a
+Hangul filler. A host that ends with a dot, such as `kc.example.`, is not
+valid. The rules for a host apply also to `ISSUER`, to the step-up
 `REDIRECT_URI` and to the popup origin.
 
 Step-up accepts `http`. But the `oidc.W011` system check warns when an
@@ -362,9 +362,10 @@ step-up.
 
 In `oidc.stepup`, in each other `oidc.stepup_` module, in
 `oidc.error_reports` and in `oidc.error_report_redaction`, only the names
-that this README documents are public API. Other module-level names can change in any release. Thus
-`verify_subject` in `oidc.stepup_subject` is not public. Build each step-up
-callback on `StepUpCallbackMixin`, which calls it.
+that this README documents are public API. Other module-level names can
+change in any release. Thus `verify_subject` in `oidc.stepup_subject` is not
+public. Build each step-up callback on `StepUpCallbackMixin`, which calls
+it.
 
 `oidc.stepup.subject_binding(config)` is public. It returns the
 `(claim, field)` pair that step-up compares to identify the user, for the
@@ -384,9 +385,10 @@ These names are public too:
   dict. It does not raise, and it does not check the block.
 - `oidc.stepup.verify_email_verified(auth_server, claims, expected,
   config=None)` returns `(True, "")` when the address that matched can be
-  trusted. `config` is the `STEP_UP` block. `None` is the same as `{}`. Else it returns `(False, "email_unverified")`, or
+  trusted. Else it returns `(False, "email_unverified")`, or
   `(False, "client_unconfigured")` when `OpenIDClient` cannot read the
-  settings. It does not check the subject or the assurance level. See
+  settings. `config` is the `STEP_UP` block, and `None` is the same as
+  `{}`. It does not check the subject or the assurance level. See
   [Verified email addresses](#verified-email-addresses).
 - `oidc.utils.CacheWriteFailed`, which `oidc.stepup.CacheWriteFailed`
   also gives, is a `RuntimeError`. `build_step_up_url` and `issue_grant`
@@ -417,7 +419,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | --- | --- |
 | `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment and no space or hidden character. It must not go to the login callback. |
 | `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
-| `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no space or hidden character. |
+| `SATISFIED_BY` | Required. A list, tuple, set or frozenset of the claim values that are enough, with at least one value. Each is an int or text with no space or hidden character. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. That token has the old `auth_time`, so step-up refuses it with `auth_time_stale`. The `oidc.W001` system check warns about a value above `0`. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. One or more of `login`, `consent` and `select_account`, in lower case, with one space between each. It must not include `none` in any case, or `create`, which opens self-registration. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
@@ -548,29 +550,28 @@ user must do the step-up again. Size the cache as
    `TOKEN`, for example `X-Step-Up-Token`. The header arrives in `META` as
    `HTTP_X_STEP_UP_TOKEN`, and Django error reports hide a `META` value
    whose name contains `TOKEN`. They show a header such as
-   `X-Step-Up-Grant`. The reporter in
-   [Credentials in error reports](#credentials-in-error-reports) also
-   hides a header whose name contains `GRANT`. Do not send the grant in the query string. Access
-   logs and error reports show the URL. Read the grant with
+   `X-Step-Up-Grant`. The reporter in [Credentials in error
+   reports](#credentials-in-error-reports) also hides a header whose name
+   contains `GRANT`. Do not send the grant in the query string. Access logs
+   and error reports show the URL. Read the grant with
    `request.headers.get("X-Step-Up-Token")`, and call
-   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. The action
-   must be text that is not blank. `issue_grant` raises `ValueError` for
-   another action, and `spend_grant` returns `False`. The subject is text,
-   an int or a UUID. An int subject and its decimal text are the same
-   subject, so `7` and `"7"` share their grants. A grant can be
-   spent once. Spend it before other work in the gated view. An error
-   report can show the view's variables, but a spent grant cannot be used
-   again. If the view must do other work first, decorate it with
-   `sensitive_variables()`. With the database cache, `spend_grant`
-   returns `False` when the cache database is not in autocommit mode.
-   Examples are a view under `ATOMIC_REQUESTS`, an `atomic()` block and a
-   Django `TestCase`. A rollback would bring back the spent grant. The
-   step-up callback also refuses with `storage_failed` in that case,
-   before the code exchange, because a rollback would bring back the
-   spent state. For a
-   view that runs in a transaction, use a cache outside the database,
-   such as Redis. The `oidc.W012` system check warns when the default
-   cache is the database cache and its database sets `ATOMIC_REQUESTS`.
+   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. The action must
+   be text that is not blank. `issue_grant` raises `ValueError` for another
+   action, and `spend_grant` returns `False`. The subject is text, an int or
+   a UUID. An int subject and its decimal text are the same subject, so `7`
+   and `"7"` share their grants. A grant can be spent once. Spend it before
+   other work in the gated view. An error report can show the view's
+   variables, but a spent grant cannot be used again. If the view must do
+   other work first, decorate it with `sensitive_variables()`. With the
+   database cache, `spend_grant` returns `False` when the cache database is
+   not in autocommit mode. Examples are a view under `ATOMIC_REQUESTS`, an
+   `atomic()` block and a Django `TestCase`. A rollback would bring back the
+   spent grant. The step-up callback also refuses with `storage_failed` in
+   that case, before the code exchange, because a rollback would bring back
+   the spent state. For a view that runs in a transaction, use a cache
+   outside the database, such as Redis. The `oidc.W012` system check warns
+   when the default cache is the database cache and its database sets
+   `ATOMIC_REQUESTS`.
 
 ```python
 import secrets
@@ -737,38 +738,38 @@ The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 
 The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
 or `{"type": "oidc-step-up", "error": "<reason>"}`. `grant` is present only
-when `on_step_up_verified` returns a string that is not empty. Any window can post a message
-of that shape, so the opener must check that `event.origin` is the
-callback's origin and that `event.source` is the popup it opened. A forged
-grant fails on the server, but a page that only shows "verified" could
-show it when it is not true.
+when `on_step_up_verified` returns a string that is not empty. Any window
+can post a message of that shape, so the opener must check that
+`event.origin` is the callback's origin and that `event.source` is the popup
+it opened. A forged grant fails on the server, but a page that only shows
+"verified" could show it when it is not true.
 
 The opener also needs a compatible `Cross-Origin-Opener-Policy`. Django
 sends `same-origin` by default (see `SECURE_CROSS_ORIGIN_OPENER_POLICY`).
-With that policy on the opener, the popup can lose its opener when it
-goes to the identity provider. The callback page cannot restore the
-connection, so the popup closes and the result does not arrive. Serve the
-opener with a policy that keeps the connection, for example `same-origin-allow-popups`
+With that policy on the opener, the popup can lose its opener when it goes
+to the identity provider. The callback page cannot restore the connection,
+so the popup closes and the result does not arrive. Serve the opener with a
+policy that keeps the connection, for example `same-origin-allow-popups`
 when the provider uses `unsafe-none`.
 
 The callback page runs one inline script. The script gets its
-Content-Security-Policy nonce from `request.csp_nonce`, the attribute
-that django-csp sets. With django-csp, put the nonce in the `script-src`
-directive. If the request has no `csp_nonce`, or one that is not text,
-the script has no nonce, and a policy such as `script-src 'self'` blocks
-it. The popup then shows "You can close this window", and the opener
-gets no message. In that case, set `request.csp_nonce` in a middleware to the nonce that your
-Content-Security-Policy header uses. Or serve the callback path with a
-policy that lets the script run. A hash does not work, because the script
-contains the result.
+Content-Security-Policy nonce from `request.csp_nonce`, the attribute that
+django-csp sets. With django-csp, put the nonce in the `script-src`
+directive. If the request has no `csp_nonce`, or one that is not text, the
+script has no nonce, and a policy such as `script-src 'self'` blocks it. The
+popup then shows "You can close this window", and the opener gets no
+message. In that case, set `request.csp_nonce` in a middleware to the nonce
+that your Content-Security-Policy header uses. Or serve the callback path
+with a policy that lets the script run. A hash does not work, because the
+script contains the result.
 
-This example is for the opener. Call `stepUp` in the click handler. It opens the window before it waits for anything, because
-a browser can block a popup that opens after an `await`. `startFlow`
-sends a POST request with the CSRF token to your start view, and gives
-the provider URL. Do not give `noopener` or `noreferrer` to
-`window.open`. With them, the popup has no opener. Each call opens a new
-window. A fixed window name lets two step-ups share one popup, and one
-message then settles both.
+This example is for the opener. Call `stepUp` in the click handler. It opens
+the window before it waits for anything, because a browser can block a popup
+that opens after an `await`. `startFlow` sends a POST request with the CSRF
+token to your start view, and gives the provider URL. Do not give `noopener`
+or `noreferrer` to `window.open`. With them, the popup has no opener. Each
+call opens a new window. A fixed window name lets two step-ups share one
+popup, and one message then settles both.
 
 ```js
 const CALLBACK_ORIGIN = "https://app.example"; // origin of the step-up REDIRECT_URI

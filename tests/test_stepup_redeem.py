@@ -291,8 +291,8 @@ class TestRedeemStepUp(ClearsCache, TestCase):
                 self.assertIn(f"could not {verb} the state (ConnectionError)", logged)
                 self.assertNotIn(state, logged)
                 self.assertEqual({record.exc_info for record in logs.records}, {None})
-                self.assertNotIn("unknown or expired", logged)
-                self.assertNotIn("already consumed", logged)
+                self.assertNotIn("unknown, expired or malformed", logged)
+                self.assertNotIn("already spent", logged)
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
 
@@ -540,8 +540,8 @@ class TestRedeemStepUp(ClearsCache, TestCase):
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestRedeemStepUpLogs(ClearsCache, TestCase):
-    """Each refusal of redeem_step_up logs one line that names the auth
-    server, and holds no state."""
+    """Each refusal of redeem_step_up below logs one line that names the
+    auth server, and holds no state."""
 
     def _logged(self, auth_server, state, claims=None, code="code", context=None):
         """The reason and the log lines of one redeem."""
