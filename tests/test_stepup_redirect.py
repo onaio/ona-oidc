@@ -34,6 +34,27 @@ class TestRedirectUriProblem(SimpleTestCase):
         self.assertIsNone(redirect_uri_problem(step_up, server))
         self.assertIn("login callback", redirect_uri_problem(LOGIN_ROUTE, server))
 
+    def test_the_login_redirect_uri_of_another_server_is_refused(self):
+        """A server can name a login callback on a custom route. Another
+        server's step-up cannot use it."""
+        other = {**KEYCLOAK, "REDIRECT_URI": "https://app.example/custom/cb"}
+        step_up = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/custom/cb"}
+        servers = {"kc": KEYCLOAK, "other": other}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertIn("login callback", redirect_uri_problem(step_up, KEYCLOAK))
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": KEYCLOAK}):
+            self.assertIsNone(redirect_uri_problem(step_up, KEYCLOAK))
+
+    @override_settings(ROOT_URLCONF="tests.urls_slash")
+    def test_a_path_that_append_slash_sends_to_the_login_route_is_refused(self):
+        """CommonMiddleware redirects ``/sso/callback`` to the login route,
+        with the code and the state in the URL."""
+        step_up = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/sso/callback"}
+        with override_settings(APPEND_SLASH=True):
+            self.assertIn("login callback", redirect_uri_problem(step_up, KEYCLOAK))
+        with override_settings(APPEND_SLASH=False):
+            self.assertIsNone(redirect_uri_problem(step_up, KEYCLOAK))
+
     def test_a_dot_segment_in_the_path_is_refused(self):
         """A browser removes ``.`` and ``..`` segments, also when encoded, so
         the provider's redirect would reach another path, such as the login

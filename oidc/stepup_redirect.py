@@ -1,6 +1,7 @@
 """Validation of the step-up callback URI, shared by the system check and the
 URL builder."""
 
+from collections.abc import Mapping
 from typing import Optional
 from urllib.parse import unquote, urlsplit
 
@@ -42,11 +43,18 @@ def _routes_to_login_callback(path: str) -> bool:
         prefix += "/"
     if prefix != "/" and path.startswith(prefix):
         path = "/" + path[len(prefix) :]
-    try:
-        match = resolve(path)
-    except Resolver404:
-        return False
-    return match.url_name == "openid_connect_callback"
+    candidates = [path]
+    if getattr(settings, "APPEND_SLASH", True) and not path.endswith("/"):
+        # CommonMiddleware redirects a path that does not resolve to the
+        # same path with a slash, when that one resolves.
+        candidates.append(path + "/")
+    for candidate in candidates:
+        try:
+            match = resolve(candidate)
+        except Resolver404:
+            continue
+        return match.url_name == "openid_connect_callback"
+    return False
 
 
 def _is_uri(candidate, target: tuple) -> bool:
@@ -92,6 +100,13 @@ def redirect_uri_problem(block, server) -> Optional[str]:
             "STEP_UP['REDIRECT_URI'] must have no dot segment or backslash "
             "in its path"
         )
-    if _is_uri(server.get("REDIRECT_URI"), target) or _routes_to_login_callback(path):
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
+    others = servers.values() if isinstance(servers, Mapping) else ()
+    login_uris = [server.get("REDIRECT_URI")] + [
+        other.get("REDIRECT_URI") for other in others if isinstance(other, Mapping)
+    ]
+    if any(_is_uri(uri, target) for uri in login_uris) or _routes_to_login_callback(
+        path
+    ):
         return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
     return None
