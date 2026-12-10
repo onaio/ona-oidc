@@ -577,7 +577,8 @@ def _auth_time_is_invalid(claims: dict) -> bool:
     if auth_time is None or _is_finite_number(auth_time):
         return False
     logger.warning(
-        "step-up: auth_time is a %s, not a finite number", type(auth_time).__name__
+        "step-up: auth_time is not a finite number (type %s)",
+        type(auth_time).__name__,
     )
     return True
 
