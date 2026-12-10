@@ -623,15 +623,6 @@ class TestDocumentedProviders(TestCase):
     def setUp(self):
         cache.clear()
 
-    def test_a_server_that_is_not_a_dict_is_a_problem_not_a_500(self):
-        """A server value of the wrong type gives a problem to report."""
-        for value in ("kc", ["kc"], 5):
-            with (
-                self.subTest(value=value),
-                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": value}),
-            ):
-                self.assertTrue(step_up_problems("kc"))
-
     def test_each_documented_provider_passes_the_check_and_starts_a_flow(self):
         """A rule that refuses one of them breaks a supported setup. The
         B2C user flow stays in the query of the authorization URL."""
@@ -656,6 +647,19 @@ class TestDocumentedProviders(TestCase):
             json.loads(entra_claims)["id_token"]["acrs"],
             _ENTRA_CONTEXT["id_token"]["acrs"],
         )
+
+
+class TestServerSettings(TestCase):
+    """Tests for function step_up_problems with a server of the wrong type"""
+
+    def test_a_server_that_is_not_a_dict_has_no_step_up_block(self):
+        """A server value of the wrong type is read as an empty server."""
+        for value in ("kc", ["kc"], 5):
+            with (
+                self.subTest(value=value),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": value}),
+            ):
+                self.assertIn("there is no STEP_UP block", step_up_problems("kc"))
 
 
 class TestOneRuleList(TestCase):

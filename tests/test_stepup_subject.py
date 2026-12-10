@@ -7,7 +7,12 @@ from contextlib import nullcontext
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup_subject import subject_binding, verify_email_verified, verify_subject
+from oidc.stepup_subject import (
+    _is_the_email_claim,
+    subject_binding,
+    verify_email_verified,
+    verify_subject,
+)
 from tests.stepup_fixtures import KEYCLOAK, SERVERS
 
 
@@ -24,6 +29,11 @@ class TestVerifySubject(TestCase):
 
         self.assertFalse(satisfied)
         self.assertEqual(reason, "subject_mismatch")
+
+    def test_no_address_on_either_side_is_not_the_email_claim(self):
+        """Two missing addresses are not the same address."""
+        self.assertTrue(_is_the_email_claim({"email": "a@b.example"}, "A@b.example"))
+        self.assertFalse(_is_the_email_claim({}, None))
 
     def test_a_blank_subject_names_nobody(self):
         """A token value or a stored value of only spaces matches nothing,
@@ -42,9 +52,18 @@ class TestVerifySubject(TestCase):
         """Python refuses to turn an int of more than 4300 digits into text.
         Such an expected subject is a refusal, not a 500."""
         config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
-        satisfied, _reason = verify_subject({"sub": "1"}, 10**5000, config)
+        self.assertEqual(
+            verify_subject({"sub": "1"}, 10**5000, config),
+            (False, "subject_unverifiable"),
+        )
 
-        self.assertFalse(satisfied)
+    def test_a_token_without_the_subject_claim_is_unverifiable(self):
+        """A missing claim is not a mismatch with another user."""
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
+        with self.assertLogs("oidc", "WARNING"):
+            result = verify_subject({}, "ana", config)
+
+        self.assertEqual(result, (False, "subject_unverifiable"))
 
     def test_somebody_else_is_logged_with_the_claim_name(self):
         """The log names the claim, so an operator can see which binding

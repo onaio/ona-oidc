@@ -9,6 +9,7 @@ from django.test.utils import override_settings
 
 from oidc.stepup import (
     AUTH_TIME_LEEWAY_SECONDS,
+    _auth_time_not_after_start,
     build_step_up_url,
     redeem_step_up,
     verify_assurance,
@@ -103,9 +104,17 @@ class TestVerifyAssurance(TestCase):
         with patch("oidc.stepup.time.time", return_value=10_300.0):
             at_limit = verify_assurance({"acr": "gold", "auth_time": 10_000}, config)
             past_limit = verify_assurance({"acr": "gold", "auth_time": 9_999}, config)
+            half_past = verify_assurance({"acr": "gold", "auth_time": 9_999.5}, config)
 
         self.assertEqual(at_limit, (True, ""))
         self.assertEqual(past_limit, (False, "auth_time_stale"))
+        self.assertEqual(half_past, (False, "auth_time_stale"))
+
+    def test_a_sign_in_later_in_the_start_second_is_refused(self):
+        """Whole seconds are compared, so a fraction later in the second in
+        which the flow started is still that second."""
+        self.assertTrue(_auth_time_not_after_start({"auth_time": 1000.7}, 1000.2, 0))
+        self.assertFalse(_auth_time_not_after_start({"auth_time": 1001}, 1000.2, 0))
 
     def test_an_auth_time_in_the_future_does_not_satisfy(self):
         """A time past the clock leeway cannot be a real sign-in."""
