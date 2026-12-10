@@ -285,7 +285,8 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
             parse_constant=_refuse_json_constant,
             parse_float=_finite_float,
         )
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: nesting deeper than Python's recursion limit.
         claims = None
     usable = isinstance(claims, dict) and isinstance(claims.get("id_token", {}), dict)
     if pairs == [("claims", pairs[0][1])] and usable:
@@ -302,7 +303,7 @@ def endpoint_claims(endpoint: str) -> dict:
     configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
     try:
         claims = json.loads(configured) if configured else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return claims if isinstance(claims, dict) else {}
 

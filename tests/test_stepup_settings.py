@@ -427,6 +427,14 @@ BROKEN = {
         "AUTHORIZATION_ENDPOINT",
         _case(_with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=not%20json")),
     ),
+    "an endpoint claims query nested past the recursion limit": (
+        "AUTHORIZATION_ENDPOINT",
+        _case(
+            _with_server(
+                AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=" + "%5B" * 100_000
+            )
+        ),
+    ),
     "an endpoint claims query that is a JSON list": (
         "AUTHORIZATION_ENDPOINT",
         _case(_with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=%5B1%5D")),
