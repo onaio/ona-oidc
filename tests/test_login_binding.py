@@ -116,6 +116,14 @@ class ClaimLoginBindingTestCase(TestCase):
 
         self.assertTrue(has_login_binding(self.browser, "state-a"))
 
+    def test_a_second_claim_of_one_state_is_refused(self):
+        """A state binds once. A repeat claim takes no second slot."""
+        self.assertTrue(claim_login_binding(self.browser, "state-a"))
+
+        self.assertFalse(claim_login_binding(self.browser, "state-a"))
+        for i in range(5):
+            self.assertTrue(claim_login_binding(self.browser, f"state-{i}"))
+
     def test_claim_beyond_six_pending_is_rejected(self):
         """A seventh pending login is refused and not bound."""
         for i in range(6):
