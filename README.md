@@ -203,30 +203,30 @@ addresses in `emails`, or if `MAP_CLAIM_TO_MODEL` maps another claim
 onto `email`.
 
 By default, step-up identifies the user by the claim that
-`MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
-`emails`. Step-up compares an address without regard to the case of
-ASCII letters. Other letters must match exactly. For example, the Kelvin
-sign U+212A does not match `k`, because login's `email__iexact` on
-PostgreSQL does not match them. This applies to `email` and `emails`, and
-to any other claim that step-up reads into the `email` field, such as
-`upn`. As login does, step-up
-ignores the user model's `EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the claim must
-be the canonical text of the UUID: lower case, with hyphens, such as
-`0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
-as upper case, braces, a `urn:uuid:` prefix or no hyphens. `sub` and
-`oid` are opaque identifiers, so they must match exactly, also when they
-are read into the email field. Other claims, read into other fields, must
-match exactly too. A list
-value names the user only in `emails`. In any other claim, a list names
-nobody. When both `email` and `emails` map onto the
-field, step-up reads `email`, which falls back to `emails`. When another
-claim maps onto the field too, step-up reads the claim of the last such
-entry in `MAP_CLAIM_TO_MODEL`. Login instead keeps the value of the
-mapped claim that comes last in the token, so the two can differ. When
-more than one claim maps onto the field, set `SUBJECT_CLAIM` to choose
-the claim yourself. Do not map `emails` onto `email`. Login then puts the list in
-the `email` field and drops it, because it is not a string. Without a
-mapping, login and step-up read `email` and fall back to `emails`.
+`OPENID_CONNECT_VIEWSET_CONFIG["MAP_CLAIM_TO_MODEL"]` maps onto the `email`
+field, or else by `email` and `emails`. Step-up compares an address without
+regard to the case of ASCII letters. Other letters must match exactly. For
+example, the Kelvin sign U+212A does not match `k`, because login's
+`email__iexact` on PostgreSQL does not match them. This applies to `email`
+and `emails`, and to any other claim that step-up reads into the `email`
+field, such as `upn`. As login does, step-up ignores the user model's
+`EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the
+claim must be the canonical text of the UUID: lower case, with hyphens, such
+as `0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
+as upper case, braces, a `urn:uuid:` prefix or no hyphens. `sub` and `oid`
+are opaque identifiers, so they must match exactly, also when they are read
+into the email field. Other claims, read into other fields, must match
+exactly too. A list value names the user only in `emails`. In any other
+claim, a list names nobody. Do not map `emails` onto `email` (see below). If
+both `email` and `emails` map onto the field, step-up reads `email`, which
+falls back to `emails`. When another claim maps onto the field too, step-up
+reads the claim of the last such entry in `MAP_CLAIM_TO_MODEL`. Login
+instead keeps the value of the mapped claim that comes last in the token, so
+the two can differ. When more than one claim maps onto the field, set
+`SUBJECT_CLAIM` to choose the claim yourself. A mapping of `emails` onto
+`email` makes login put the list in the `email` field and drop it, because
+it is not a string. Without a mapping, login and step-up read `email` and
+fall back to `emails`.
 
 Step-up reads only the ID token. When the ID token has no address, login
 reads the address from the UserInfo endpoint, but step-up does not. Thus
@@ -342,7 +342,8 @@ example, Microsoft Entra ID asks for an authentication context with
 `{"id_token":{"acrs":{"essential":true,"value":"c1"}}}`, and
 `SATISFIED_BY` must then hold `"c1"`. Entra ID adds `acrs` to the ID
 token only when the app registration opts in to the `acrs` optional
-claim for the ID token. The query must not set a
+claim for the ID token. Opt in to the `auth_time` optional claim too, or
+each step-up fails with `auth_time_absent`. The query must not set a
 parameter that step-up sends. It also must not set a parameter that makes
 the provider ignore the step-up parameters. Names are compared in any
 case. These parameters are `client_id`, `redirect_uri`, `scope`,
@@ -415,7 +416,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | Key | Meaning |
 | --- | --- |
 | `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment, no backslash and no space or hidden character. It must not go to the login callback of any server, also after `APPEND_SLASH` adds a slash. |
-| `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
+| `CLAIM` | Required. The token claim that tells how the user signed in, such as `acr`, `amr`, or `tfp` for the Azure AD B2C user flow. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
 | `SATISFIED_BY` | Required. A list, tuple, set or frozenset of the claim values that are enough, with at least one value. Each is an int or text with no space or hidden character. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. That token has the old `auth_time`, so step-up refuses it with `auth_time_stale`. With `REQUIRE_AUTH_TIME` set to `False`, such a token with no `auth_time` passes with no new factor. The `oidc.W001` system check warns about a value above `0`. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. One or more of `login`, `consent` and `select_account`, in lower case, with one space between each. It must not include `none` in any case, or `create`, which opens self-registration. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
@@ -1219,8 +1220,9 @@ login while `USE_NONCES` is on. While it is off, such a subclass loses the
 `OpenIDClient._generate_pkce_code_verifier` and
 `_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
 `generate_pkce_code_challenge`. The old names still work for one release.
-Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only the new names, so an
-override of an old name is no longer called. Rename such overrides.
+Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only
+the new names, so an override of an old name is no longer called. Rename
+such overrides.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 
