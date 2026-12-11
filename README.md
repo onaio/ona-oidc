@@ -1257,6 +1257,14 @@ issuer. A deployment that runs `manage.py check --fail-level WARNING` fails
 on these warnings. Fix the setting, or silence the warning after you read
 its hint.
 
+### A `STEP_UP` block checks some login settings
+
+When a server gets a `STEP_UP` block, `oidc.E003` also checks the login
+settings that the step-up code exchange sends: `CLIENT_ID`,
+`CLIENT_SECRET`, `SCOPE` and `REQUESTS_TIMEOUT`. Each time in
+`REQUESTS_TIMEOUT` must be at most 300 seconds. Fix these settings before
+you add the block.
+
 ### `login()` drops reserved names from the endpoint query
 
 `login()` keeps a query in `AUTHORIZATION_ENDPOINT`, but drops a parameter
