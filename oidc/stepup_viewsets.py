@@ -97,8 +97,8 @@ class StepUpCallbackMixin:
         With a list of ``ISSUER`` entries, or with separate auth-server
         entries, a ``sub`` or ``oid`` is unique only within its issuer. An
         override can then compare the verified ``claims["iss"]`` with the
-        issuer stored for the user, and return ``None`` when they differ. That compares a claim; it does not take the
-        expected value from one.
+        issuer stored for the user, and return ``None`` when they differ.
+        That compares a claim; it does not take the expected value from one.
         """
         _claim, field = subject_binding(config)
         return getattr(request.user, field, None) if isinstance(field, str) else None
