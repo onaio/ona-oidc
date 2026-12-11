@@ -1233,6 +1233,7 @@ class OpenIDClientTestCase(TestCase):
             "https://example.com/oauth2/userinfo",
             headers={"Authorization": "Bearer access_token_value"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     @override_settings(
@@ -1260,6 +1261,14 @@ class OpenIDClientTestCase(TestCase):
                 "return_value": MagicMock(status_code=401)
             },
             "Userinfo response is not JSON": {"return_value": not_json},
+            "Userinfo request failed: status 307": {
+                "return_value": MagicMock(status_code=307)
+            },
+            "Userinfo response is not a JSON object": {
+                "return_value": MagicMock(
+                    status_code=200, **{"json.return_value": ["email"]}
+                )
+            },
         }
         for reason, outcome in cases.items():
             with self.subTest(reason):
@@ -1269,6 +1278,9 @@ class OpenIDClientTestCase(TestCase):
                 with self.assertRaises(UserInfoRequestFailed) as ctx:
                     OpenIDClient("default").retrieve_user_info("access_token_value")
                 self.assertEqual(str(ctx.exception), reason)
+                self.assertIs(
+                    mock_requests_get.call_args.kwargs["allow_redirects"], False
+                )
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
@@ -1284,8 +1296,45 @@ class OpenIDClientTestCase(TestCase):
 
         self.assertEqual(str(ctx.exception), "JWKS request failed: Timeout")
         mock_requests_get.assert_called_once_with(
-            "https://example.com/discovery/v2.0/keys", timeout=(5, 30)
+            "https://example.com/discovery/v2.0/keys",
+            timeout=(5, 30),
+            allow_redirects=False,
         )
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch.object(requests, "get")
+    def test_a_jwks_body_that_is_not_a_key_set_is_a_signing_key_failure(
+        self, mock_requests_get
+    ):
+        """Not a 500 at the login callback, which catches NoJSONWebKeyFound."""
+        deep = MagicMock(status_code=200)
+        deep.json.side_effect = RecursionError("maximum recursion depth")
+        not_json = MagicMock(status_code=200)
+        not_json.json.side_effect = ValueError("Expecting value")
+        for response in (
+            MagicMock(status_code=200, **{"json.return_value": [1, 2]}),
+            MagicMock(status_code=200, **{"json.return_value": {"keys": None}}),
+            MagicMock(status_code=200, **{"json.return_value": {"keys": "x"}}),
+            deep,
+            not_json,
+        ):
+            mock_requests_get.return_value = response
+            with self.subTest(response=response):
+                with self.assertRaises(NoJSONWebKeyFound):
+                    OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch.object(requests, "get")
+    def test_a_jwks_with_the_kid_still_returns_its_key(self, mock_requests_get):
+        """A key without a kid, or a member that is not an object, is skipped."""
+        mock_requests_get.return_value = MagicMock(
+            status_code=200,
+            **{"json.return_value": {"keys": ["x", {"n": 1}, {"kid": "kid"}]}},
+        )
+
+        key = OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
+
+        self.assertEqual(key, {"kid": "kid"})
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     def test_get_hash_algorithm(self):

@@ -297,16 +297,27 @@ class OpenIDClient:
         JSON web token issued by an authentication server.
         """
         try:
-            response = requests.get(self.jwks_endpoint, timeout=self.requests_timeout)
+            response = requests.get(
+                self.jwks_endpoint,
+                timeout=self.requests_timeout,
+                allow_redirects=False,
+            )
         except requests.RequestException as exc:
             raise NoJSONWebKeyFound(
                 f"JWKS request failed: {type(exc).__name__}"
             ) from exc
-        if response.status_code == 200:
+        if response.status_code != 200:
+            return None
+        try:
             jwks = response.json()
-            for jwk in jwks.get("keys"):
-                if jwk.get("kid") == kid:
-                    return jwk
+        except (ValueError, RecursionError) as exc:
+            raise NoJSONWebKeyFound("JWKS response is not JSON") from exc
+        keys = jwks.get("keys") if isinstance(jwks, dict) else None
+        if not isinstance(keys, list):
+            raise NoJSONWebKeyFound("JWKS response has no list of keys")
+        for jwk in keys:
+            if isinstance(jwk, dict) and jwk.get("kid") == kid:
+                return jwk
         return None
 
     def retrieve_user_info(self, access_token: str) -> dict:
@@ -321,6 +332,7 @@ class OpenIDClient:
                 self.user_info_endpoint,
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=self.requests_timeout,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             raise UserInfoRequestFailed(
@@ -331,9 +343,12 @@ class OpenIDClient:
                 f"Userinfo request failed: status {response.status_code}"
             )
         try:
-            return response.json()
-        except ValueError as exc:
+            claims = response.json()
+        except (ValueError, RecursionError) as exc:
             raise UserInfoRequestFailed("Userinfo response is not JSON") from exc
+        if not isinstance(claims, dict):
+            raise UserInfoRequestFailed("Userinfo response is not a JSON object")
+        return claims
 
     def get_hash_algorithm(self, alg: str) -> Optional[Callable]:
         """
