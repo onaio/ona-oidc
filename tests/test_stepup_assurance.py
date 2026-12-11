@@ -150,11 +150,13 @@ class TestVerifyAssurance(TestCase):
         fresh time is not one. Python treats True as 1, which would give
         auth_time_stale. NaN compares false both ways, so it would pass
         every age check. The opt-out accepts only a token with no
-        auth_time, so it refuses these values too."""
+        auth_time, so it refuses these values too, also the falsy ones
+        that are not None."""
         now = int(time.time())
         for require in (True, False):
             config = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": require}
-            for value in (str(now), True, float("nan"), float("inf")):
+            values = (str(now), True, float("nan"), float("inf"), False, "", [], {})
+            for value in values:
                 with self.subTest(require=require, value=value):
                     satisfied, reason = verify_assurance(
                         {"acr": "gold", "auth_time": value}, config

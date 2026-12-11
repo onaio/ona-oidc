@@ -256,13 +256,19 @@ class TestGrants(TestCase):
             self.assertFalse(spend_grant(1, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
 
-    def test_a_colon_cannot_move_the_subject_audience_boundary(self):
-        """Unescaped, subject "1:x" with audience "y" and subject "1" with
-        audience "x:y" build the same key."""
-        grant = issue_grant("1:x", "y")
+    def test_a_subject_cannot_move_the_subject_audience_boundary(self):
+        """Joined with a colon, subject "1:x" with audience "y" and subject
+        "1" with audience "x:y" build the same key. Joined with nothing,
+        "ali" with "ce-reveal-key" and "alice" with "-reveal-key" do."""
+        for (subject, audience), (other_subject, other_audience) in (
+            (("1:x", "y"), ("1", "x:y")),
+            (("ali", "ce-reveal-key"), ("alice", "-reveal-key")),
+        ):
+            with self.subTest(subject=subject, other_subject=other_subject):
+                grant = issue_grant(subject, audience)
 
-        self.assertFalse(spend_grant("1", "x:y", grant))
-        self.assertTrue(spend_grant("1:x", "y", grant))
+                self.assertFalse(spend_grant(other_subject, other_audience, grant))
+                self.assertTrue(spend_grant(subject, audience, grant))
 
     def test_a_grant_spends_only_once(self):
         """The proof authorises one action. Reusable, it would let a single

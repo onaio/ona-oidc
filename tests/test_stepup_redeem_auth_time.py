@@ -213,8 +213,9 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
     def test_an_auth_time_that_is_not_a_number_is_refused_with_either_setting(self):
         """Text of a time from before the flow, or True, is not a JSON
         number. The opt-out is for a provider that sends no auth_time, so
-        it must not accept a value that is present but not a number. The
-        positive half is a numeric auth_time in the flow, which passes."""
+        it must not accept a value that is present but not a number, also
+        a falsy one such as False or "". The positive half is a numeric
+        auth_time in the flow, which passes."""
         started_at = time.time() - 10
         before = math.floor(started_at) - 1
         for require in (True, False):
@@ -228,7 +229,7 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
                     _start_flow_at(started_at),
                 )
                 self.assertIsNone(fresh[2])
-                for value in (str(before), True):
+                for value in (str(before), True, False, "", [], {}):
                     with self.subTest(require=require, value=value):
                         claims, _, reason = _redeem_with(
                             {"acr": "gold", "auth_time": value},
@@ -410,7 +411,10 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
     )
     def test_a_malformed_state_is_unknown_not_a_server_error(self):
         """Memcached raises for a key with spaces or control characters, or
-        one over 250 characters. The callback passes the state on as sent."""
+        one over 250 characters. The callback passes the state on as sent.
+        Such a state is unknown, not a cache that cannot be read, so the
+        lookup does not give the ``unreadable`` value."""
+        unreadable = object()
         with self.assertRaises(InvalidCacheKey):
             cache.get(_step_up_state_key("a b"))
         _, good = build_step_up_url("kc")
@@ -418,7 +422,9 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
 
         for state in ("a b", "x" * 300, "\x00" * 43, "", None):
             with self.subTest(state=state):
-                self.assertIsNone(step_up_state_auth_server(state))
+                self.assertIsNone(
+                    step_up_state_auth_server(state, unreadable=unreadable)
+                )
                 self.assertEqual(
                     redeem_step_up("kc", "code", state, check_context=_any_session),
                     (None, {}, "state_unknown"),
