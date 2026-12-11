@@ -1235,6 +1235,21 @@ login while `USE_NONCES` is on. While it is off, such a subclass loses the
 `next` redirect that it stores under the nonce. Make the nonce with
 `new_token()`.
 
+### The token, JWKS and userinfo requests follow no redirect
+
+A 3xx answer from the token endpoint now fails the login, as an error
+status does. Before, `requests` followed it, and a 307 or 308 sent the
+code, the PKCE verifier and the client secret again to the new location.
+The JWKS and userinfo requests also follow no redirect now. Set each
+endpoint to its final URL.
+
+### `login()` drops reserved names from the endpoint query
+
+`login()` keeps a query in `AUTHORIZATION_ENDPOINT`, but drops a parameter
+with the name of a login parameter, or of a reserved one such as
+`code_challenge` that login does not send. To send such a parameter, use
+the setting that controls it, such as `USE_PKCE`.
+
 ### The PKCE helpers are public
 
 `OpenIDClient._generate_pkce_code_verifier` and
