@@ -62,7 +62,7 @@ _LOGIN_BINDING_HANDOFF_TTL = 60
 
 
 def _state_digest(state: str) -> str:
-    return hashlib.sha256(state.encode("utf-8")).hexdigest()
+    return hashlib.sha256(state.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def login_browser_cookie_name(response_mode: str) -> str:

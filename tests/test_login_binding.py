@@ -47,6 +47,17 @@ class StateCacheKeyTestCase(TestCase):
         self.assertNotEqual(state_cache_key("state-1"), state_cache_key("state-2"))
 
 
+class StateDigestTestCase(TestCase):
+    """A state comes from the request, so it can be any Python text."""
+
+    def test_a_lone_surrogate_has_a_digest(self):
+        """A JSON body can carry one. Without a digest the callback gives a
+        500, not a refusal."""
+        self.assertEqual(len(_state_digest("\ud800")), 64)
+        self.assertFalse(has_login_binding(mint_login_browser_id(), "\ud800"))
+        self.assertNotEqual(_state_digest("\ud800"), _state_digest("\ud801"))
+
+
 class LoginBrowserCookieNameTestCase(TestCase):
     """Tests for method login_browser_cookie_name"""
 
