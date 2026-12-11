@@ -1324,6 +1324,24 @@ class OpenIDClientTestCase(TestCase):
                     OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    def test_a_malformed_key_with_the_kid_is_a_signing_key_failure(self):
+        """Not a 500 at the login callback, which catches NoJSONWebKeyFound."""
+        token = jwt.encode({}, "secret", algorithm="HS256", headers={"kid": "k"})
+        client = OpenIDClient("default")
+        for key in (
+            {"kid": "k", "kty": "RSA", "n": 5, "e": "AQAB"},
+            {"kid": "k", "kty": "RSA", "n": ["a"], "e": "AQAB"},
+            {"kid": "k", "kty": "RSA", "n": "!!", "e": "AQAB"},
+            {"kid": "k", "kty": "EC", "crv": "P-256", "x": "AA", "y": "AA"},
+        ):
+            with (
+                self.subTest(key=key),
+                patch.object(client, "_retrieve_jwks_related_to_kid", return_value=key),
+                self.assertRaises(NoJSONWebKeyFound),
+            ):
+                client.verify_and_decode_id_token(token)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
     def test_a_jwks_with_the_kid_still_returns_its_key(self, mock_requests_get):
         """A key without a kid, or a member that is not an object, is skipped."""
