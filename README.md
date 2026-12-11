@@ -159,7 +159,12 @@ binding it alone does not bind the tenant. With a list, store the issuer
 of each account, and override `expected_subject` to return `None` when
 `claims["iss"]` is not that issuer. Step-up then refuses with
 `subject_unverifiable`. Otherwise list only tenants that you trust.
-The `oidc.W013` system check warns about a list of more than one issuer.
+The same applies when an account can step up through separate auth-server
+entries, each with one issuer. The state binds the callback to the entry
+that started the flow, but the default `expected_subject` reads only the
+local value. Compare the issuer there, or start the flow on the entry of
+the account's stored issuer. The `oidc.W013` system check warns when the
+step-up servers accept more than one issuer in total.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
 setting.
@@ -507,9 +512,12 @@ user must do the step-up again. Size the cache as
    `request.user`. `config` is the `STEP_UP` block of the server. Read the
    value from the server side, such as the user record. Never read it from
    `claims`, because a value from the token always matches the token.
-   With a list of `ISSUER` entries, also compare the verified
-   `claims["iss"]` with the issuer stored for the user. Here,
-   `oidc_issuer` stands for a field of your user model:
+   If an account can step up through more than one issuer, compare the
+   verified `claims["iss"]` with the issuer stored for that user. This
+   applies to an `ISSUER` list and to separate auth-server entries. You can
+   also select a single-issuer auth server from the account's stored issuer
+   when you start the flow. Here, `oidc_issuer` stands for a field of your
+   user model:
 
    ```python
    def expected_subject(self, request, claims, config):
@@ -810,7 +818,7 @@ function stepUp(startFlow) {
       setTimeout(() => finish(reject, new Error("popup_closed")), 1000);
     }, 500);
     window.addEventListener("message", onMessage);
-    startFlow().then(
+    Promise.resolve().then(startFlow).then(
       (url) => {
         if (done || popup.closed) return;
         popup.location.href = url;

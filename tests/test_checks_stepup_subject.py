@@ -244,6 +244,21 @@ class TestOneIssuerCheck(TestCase):
         self.assertEqual(warning.id, "oidc.W013")
         self.assertIn("expected_subject", warning.hint)
 
+    def test_separate_entries_with_different_issuers_are_reported(self):
+        """The state binds the callback to one entry, but the default
+        expected_subject reads only the local value."""
+        [(name, server)] = _with_step_up().items()
+        servers = {
+            name: {**server, "ISSUER": "https://a.example/v2.0"},
+            "other": {**server, "ISSUER": "https://b.example/v2.0"},
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_trusts_one_issuer()
+
+        self.assertEqual(warning.id, "oidc.W013")
+        self.assertIn(name, warning.msg)
+        self.assertIn("other", warning.msg)
+
     def test_one_issuer_is_silent(self):
         """Text, a list of one, or the same issuer twice."""
         one = "https://a.example/v2.0"

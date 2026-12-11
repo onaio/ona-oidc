@@ -633,8 +633,13 @@ class OpenIDClient:
                 params=data if mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
+                # A 307 or 308 would send the code, the verifier and the
+                # secret again, to wherever Location points.
+                allow_redirects=False,
             )
             response.raise_for_status()
+            if 300 <= response.status_code < 400:
+                raise requests.HTTPError("redirect", response=response)
             tokens = response.json()
         except requests.HTTPError:
             pass  # The status code already says what failed.
@@ -763,7 +768,11 @@ class OpenIDClient:
             )
         query = urlencode(params, quote_via=quote, safe=_AUTHORIZE_URL_SAFE_CHARS)
         response = HttpResponseRedirect(
-            add_query(self.authorization_endpoint, (name for name, _ in params), query)
+            add_query(
+                self.authorization_endpoint,
+                RESERVED_AUTHORIZE_PARAMS.union(name for name, _ in params),
+                query,
+            )
         )
         # The redirect is specific to one browser. Its state, and the
         # binding cookie the viewset adds, must never come out of a

@@ -434,6 +434,32 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
+                "AUTHORIZATION_ENDPOINT": "https://example.com/authorize?"
+                "code_challenge=x&code_challenge_method=S256&p=B2C_1_signin",
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+                "USE_PKCE": False,
+            }
+        }
+    )
+    def test_login_drops_reserved_names_that_it_does_not_send(self):
+        """Without PKCE the callback sends no verifier, so a challenge in the
+        endpoint query would fail the exchange."""
+        result = OpenIDClient("default").login()
+
+        query = parse_qs(urlparse(result.url).query)
+        self.assertNotIn("code_challenge", query)
+        self.assertNotIn("code_challenge_method", query)
+        self.assertEqual(query["p"], ["B2C_1_signin"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
                 "AUTHORIZATION_ENDPOINT": "https://example.com/authorize?p=B2C_1_signin",
                 "CLIENT_ID": "client",
                 "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
@@ -769,6 +795,7 @@ class OpenIDClientTestCase(TestCase):
             params=None,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     @override_settings(
@@ -816,6 +843,7 @@ class OpenIDClientTestCase(TestCase):
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     def test_unknown_request_mode_is_rejected(self):
@@ -858,6 +886,7 @@ class OpenIDClientTestCase(TestCase):
     def test_the_request_mode_argument_overrides_the_setting(self, mock_post):
         """A ``request_mode`` argument wins over the server's mode, in both
         directions."""
+        mock_post.return_value.status_code = 200
         mock_post.return_value.json.return_value = {}
         for setting, argument in (("form_post", "query"), ("query", "form_post")):
             server = {
@@ -925,6 +954,28 @@ class OpenIDClientTestCase(TestCase):
                     client_with(timeout)
 
     @patch.object(requests, "post")
+    def test_retrieve_tokens_follows_no_redirect(self, mock_requests_post):
+        """Requests sends the POST body again on a 307 or 308, with the code,
+        the verifier and the secret. A 3xx is a failed exchange."""
+        for status in (301, 307, 308):
+            mock_requests_post.reset_mock()
+            mock_requests_post.return_value = MagicMock(
+                status_code=status,
+                headers={"Location": "http://evil.example/token"},
+                **{"json.return_value": {"id_token": "id_token"}},
+            )
+            with self.subTest(status=status), self.assertLogs("oidc", "ERROR"):
+                with self.assertRaises(TokenVerificationFailed):
+                    OpenIDClient("default").retrieve_tokens_using_auth_code(
+                        "auth_code"
+                    )
+
+                mock_requests_post.assert_called_once()
+                self.assertIs(
+                    mock_requests_post.call_args.kwargs["allow_redirects"], False
+                )
+
+    @patch.object(requests, "post")
     def test_retrieve_tokens_sends_the_redirect_uri_it_is_given(
         self, mock_requests_post
     ):
@@ -975,6 +1026,7 @@ class OpenIDClientTestCase(TestCase):
             params=None,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     def _assert_secret_not_exposed(self, mock_requests_post, logs, raised):

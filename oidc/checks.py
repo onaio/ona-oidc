@@ -545,24 +545,23 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
     ]
 
 
-def _trusts_more_than_one_issuer(server) -> bool:
+def _issuers(server) -> frozenset:
     issuer = server.get("ISSUER") if isinstance(server, Mapping) else None
-    if isinstance(issuer, str) or not isinstance(issuer, (list, tuple)):
-        return False
-    return len(set(filter(lambda entry: isinstance(entry, str), issuer))) > 1
+    entries = [issuer] if isinstance(issuer, str) else issuer
+    if not isinstance(entries, (list, tuple)):
+        return frozenset()
+    return frozenset(entry for entry in entries if isinstance(entry, str))
 
 
 def check_step_up_trusts_one_issuer(app_configs=None, **kwargs):
     """Each issuer sets its own sub, oid and address, so two issuers can give
-    the same value to different accounts."""
+    the same value to different accounts. This holds for an ISSUER list and
+    for separate step-up servers."""
     servers = _auth_servers()
-    offenders = [
-        name
-        for name in _step_up_blocks()
-        if _trusts_more_than_one_issuer(servers[name])
-    ]
-    if not offenders:
+    issuers = {name: _issuers(servers[name]) for name in _step_up_blocks()}
+    if len(frozenset().union(*issuers.values())) < 2:
         return []
+    offenders = [name for name, accepted in issuers.items() if accepted]
     return [
         Warning(
             "Step-up accepts tokens from more than one issuer, for: "
