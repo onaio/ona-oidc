@@ -9,6 +9,7 @@ from oidc.checks import (
     check_step_up_email_is_verified,
     check_step_up_subject_field_exists,
     check_step_up_subject_is_not_a_username,
+    check_step_up_trusts_one_issuer,
 )
 from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _with_step_up
@@ -226,6 +227,38 @@ class TestEmailVerificationCheck(TestCase):
                 self.assertEqual(check_step_up_email_is_verified(), [])
 
 
+class TestOneIssuerCheck(TestCase):
+    """A sub, oid or address is unique only within the issuer that set it."""
+
+    def test_more_than_one_issuer_is_reported(self):
+        """Each issuer in the list can assign the same value to another
+        account."""
+        issuers = ["https://a.example/v2.0", "https://b.example/v2.0"]
+        servers = _with_step_up()
+        servers = {
+            name: {**server, "ISSUER": issuers} for name, server in servers.items()
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_trusts_one_issuer()
+
+        self.assertEqual(warning.id, "oidc.W013")
+        self.assertIn("expected_subject", warning.hint)
+
+    def test_one_issuer_is_silent(self):
+        """Text, a list of one, or the same issuer twice."""
+        one = "https://a.example/v2.0"
+        for issuer in (one, [one], (one, one)):
+            servers = {
+                name: {**server, "ISSUER": issuer}
+                for name, server in _with_step_up().items()
+            }
+            with (
+                self.subTest(issuer=issuer),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_trusts_one_issuer(), [])
+
+
 class TestUsernameBindingCheck(TestCase):
     """Login can give the user an app username that differs from the
     provider's, and a provider can let users choose theirs. Another provider
@@ -238,6 +271,7 @@ class TestUsernameBindingCheck(TestCase):
             {"SUBJECT_CLAIM": None, "SUBJECT_FIELD": "username"},
             {"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"},
             {"SUBJECT_CLAIM": "preferred_username", "SUBJECT_FIELD": "email"},
+            {"SUBJECT_CLAIM": "mail", "SUBJECT_FIELD": "work_email"},
         ):
             servers = _with_step_up(**overrides)
             with (
@@ -274,7 +308,7 @@ class TestUsernameBindingCheck(TestCase):
         for overrides, expected in (
             ({"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"}, ["oidc.W007"]),
             ({"SUBJECT_CLAIM": "oid", "SUBJECT_FIELD": "email"}, []),
-            ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, []),
+            ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, ["oidc.W007"]),
             ({"SUBJECT_CLAIM": "email"}, []),
             ({"SUBJECT_CLAIM": "emails"}, []),
         ):

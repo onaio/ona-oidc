@@ -31,7 +31,12 @@ from oidc.stepup_rules import (
     text_problem,
 )
 from oidc.stepup_settings import deployment_problems, server_problems
-from oidc.stepup_subject import OPAQUE_CLAIMS, compares_an_address, subject_binding
+from oidc.stepup_subject import (
+    OPAQUE_CLAIMS,
+    compares_an_address,
+    is_email_field,
+    subject_binding,
+)
 from oidc.utils import default_cache_is, str_to_bool
 
 
@@ -261,10 +266,13 @@ def _binds_a_username(block, user_model) -> Optional[str]:
         return None
     claim, field = binding
     username_field = getattr(user_model, "USERNAME_FIELD", "username")
+    if claim == "preferred_username":
+        return f"{claim!r} -> {field!r}"
     # The provider assigns an opaque claim. oidc.W006 covers an address one.
-    assigned_or_email = claim in (*OPAQUE_CLAIMS, "email", "emails")
-    by_username_field = field == username_field and not assigned_or_email
-    if claim == "preferred_username" or by_username_field:
+    if claim in (*OPAQUE_CLAIMS, "email", "emails"):
+        return None
+    # Step-up cannot tell if the provider assigns or verifies another claim.
+    if field == username_field or not is_email_field(field):
         return f"{claim!r} -> {field!r}"
     return None
 
@@ -285,9 +293,10 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
         return []
     return [
         Warning(
-            "Step-up identifies the user by a username, for: "
-            f"{_names(offenders)}. Another provider account can hold the "
-            "same value and pass step-up with its own factor.",
+            "Step-up identifies the user by a username, or by a claim that "
+            f"the provider may not assign or verify, for: {_names(offenders)}. "
+            "Another provider account can hold the same value and pass "
+            "step-up with its own factor.",
             hint=(
                 "Bind a claim that the provider assigns, that is unique, and "
                 "that users cannot change, such as sub or a verified email. "
@@ -532,6 +541,40 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "way."
             ),
             id="oidc.W006",
+        )
+    ]
+
+
+def _trusts_more_than_one_issuer(server) -> bool:
+    issuer = server.get("ISSUER") if isinstance(server, Mapping) else None
+    if isinstance(issuer, str) or not isinstance(issuer, (list, tuple)):
+        return False
+    return len(set(filter(lambda entry: isinstance(entry, str), issuer))) > 1
+
+
+def check_step_up_trusts_one_issuer(app_configs=None, **kwargs):
+    """Each issuer sets its own sub, oid and address, so two issuers can give
+    the same value to different accounts."""
+    servers = _auth_servers()
+    offenders = [
+        name
+        for name in _step_up_blocks()
+        if _trusts_more_than_one_issuer(servers[name])
+    ]
+    if not offenders:
+        return []
+    return [
+        Warning(
+            "Step-up accepts tokens from more than one issuer, for: "
+            f"{_names(offenders)}. Another issuer can give the user's sub, oid "
+            "or address to an account that it controls.",
+            hint=(
+                "List only issuers that you trust, or override "
+                "expected_subject to compare the token's iss with the issuer "
+                "stored for the user. Silence oidc.W013 when one of these is "
+                "done."
+            ),
+            id="oidc.W013",
         )
     ]
 
