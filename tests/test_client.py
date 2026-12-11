@@ -957,7 +957,7 @@ class OpenIDClientTestCase(TestCase):
     def test_retrieve_tokens_follows_no_redirect(self, mock_requests_post):
         """Requests sends the POST body again on a 307 or 308, with the code,
         the verifier and the secret. A 3xx is a failed exchange."""
-        for status in (301, 307, 308):
+        for status in (300, 301, 307, 308):
             mock_requests_post.reset_mock()
             mock_requests_post.return_value = MagicMock(
                 status_code=status,

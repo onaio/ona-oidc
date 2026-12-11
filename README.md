@@ -821,6 +821,11 @@ function stepUp(startFlow) {
     Promise.resolve().then(startFlow).then(
       (url) => {
         if (done || popup.closed) return;
+        if (typeof url !== "string") {
+          popup.close();
+          finish(reject, new Error("start_failed"));
+          return;
+        }
         popup.location.href = url;
       },
       (error) => { popup.close(); finish(reject, error); },
@@ -1242,6 +1247,15 @@ status does. Before, `requests` followed it, and a 307 or 308 sent the
 code, the PKCE verifier and the client secret again to the new location.
 The JWKS and userinfo requests also follow no redirect now. Set each
 endpoint to its final URL.
+
+### New system check warnings
+
+`oidc.W007` now also warns about a binding to a claim other than `sub`,
+`oid`, `email` or `emails` that is not read into the `email` field.
+`oidc.W013` is new. It warns when the step-up servers accept more than one
+issuer. A deployment that runs `manage.py check --fail-level WARNING` fails
+on these warnings. Fix the setting, or silence the warning after you read
+its hint.
 
 ### `login()` drops reserved names from the endpoint query
 

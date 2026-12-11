@@ -66,6 +66,18 @@ class TestChecksAreRegistered(TestCase):
         self.assertIn("oidc.W007", ids)
 
     @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            name: {**server, "ISSUER": ["https://a.example", "https://b.example"]}
+            for name, server in _with_step_up().items()
+        }
+    )
+    def test_the_app_registers_its_issuer_check(self):
+        """Through run_checks, so removing a register call fails this test."""
+        ids = {message.id for message in run_checks(tags=[Tags.security])}
+
+        self.assertIn("oidc.W013", ids)
+
+    @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=_with_step_up(),
         DEFAULT_EXCEPTION_REPORTER="django.views.debug.ExceptionReporter",
     )

@@ -250,14 +250,47 @@ class TestOneIssuerCheck(TestCase):
         [(name, server)] = _with_step_up().items()
         servers = {
             name: {**server, "ISSUER": "https://a.example/v2.0"},
-            "other": {**server, "ISSUER": "https://b.example/v2.0"},
+            "tenant-b": {**server, "ISSUER": "https://b.example/v2.0"},
         }
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             [warning] = check_step_up_trusts_one_issuer()
 
         self.assertEqual(warning.id, "oidc.W013")
         self.assertIn(name, warning.msg)
-        self.assertIn("other", warning.msg)
+        self.assertIn("tenant-b", warning.msg)
+
+    def test_a_tuple_of_two_issuers_is_reported(self):
+        """As for a list."""
+        servers = {
+            name: {**server, "ISSUER": ("https://a.example", "https://b.example")}
+            for name, server in _with_step_up().items()
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_trusts_one_issuer()
+
+        self.assertEqual(warning.id, "oidc.W013")
+
+    def test_a_login_only_server_does_not_count(self):
+        """Only servers with a STEP_UP block can complete a step-up."""
+        [(name, server)] = _with_step_up().items()
+        login_only = {k: v for k, v in server.items() if k != "STEP_UP"}
+        servers = {
+            name: {**server, "ISSUER": "https://a.example/v2.0"},
+            "login": {**login_only, "ISSUER": "https://b.example/v2.0"},
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_trusts_one_issuer(), [])
+
+    def test_a_step_up_server_with_no_issuer_is_left_to_e003(self):
+        """oidc.E003 reports the missing ISSUER, so this check stays silent."""
+        [(name, server)] = _with_step_up().items()
+        no_issuer = {k: v for k, v in server.items() if k != "ISSUER"}
+        servers = {
+            name: no_issuer,
+            "tenant-b": {**server, "ISSUER": "https://b.example/v2.0"},
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_trusts_one_issuer(), [])
 
     def test_one_issuer_is_silent(self):
         """Text, a list of one, or the same issuer twice."""
