@@ -999,6 +999,9 @@ step-up grant header, such as `X-Step-Up-Grant`, holds the grant. Remove
 them in a `before_send` hook: `request.url`, `request.query_string`, and
 the grant header in `request.headers`. `oidc.error_report_redaction`
 has `redact_uri` and `redact_text`, which you can use in that hook.
+Sentry does not pass performance traces to `before_send`. If tracing is
+on, also give the hook as `before_send_transaction`, because a trace of
+the callback holds the same query string.
 
 A provider that returns to a callback with GET puts the authorization code
 and the state in the query. When an error escapes the callback, for example
@@ -1264,10 +1267,15 @@ its hint.
 ### A `STEP_UP` block checks some login settings
 
 When a server gets a `STEP_UP` block, `oidc.E003` also checks the login
-settings that the step-up code exchange sends: `CLIENT_ID`,
-`CLIENT_SECRET`, `SCOPE` and `REQUESTS_TIMEOUT`. Each time in
-`REQUESTS_TIMEOUT` must be at most 300 seconds. Fix these settings before
-you add the block.
+settings that step-up reads, and refuses a bad value at startup:
+- `ISSUER` must be set. Login without step-up only warns when it is not.
+- `CLIENT_ID`, `CLIENT_SECRET` and `SCOPE` must be valid text.
+- Each time in `REQUESTS_TIMEOUT` must be at most 300 seconds.
+- `TOKEN_ENDPOINT` and `JWKS_ENDPOINT` must be absolute URLs.
+- `PKCE_CODE_VERIFIER_LENGTH` must be from 43 to 128.
+- The `AUTHORIZATION_ENDPOINT` query must not hold a reserved name.
+
+Fix these settings before you add the block.
 
 ### `login()` drops reserved names from the endpoint query
 
