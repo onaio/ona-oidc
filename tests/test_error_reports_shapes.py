@@ -16,6 +16,8 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
 from django.views.debug import SafeExceptionReporterFilter
 
+from rest_framework import serializers
+
 from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
@@ -69,6 +71,10 @@ class _ListSubclass(list):
 
 class _TupleSubclass(tuple):
     pass
+
+
+class _ProfileSerializer(serializers.Serializer):
+    email = serializers.EmailField()
 
 
 def _form_errors(error):
@@ -365,6 +371,19 @@ class TestErrorReportRedaction(SimpleTestCase):
 
         self.assertIn("<dict_values: not shown>", report)
         self.assertNotIn(self.code, report)
+
+    def test_a_serializer_shows_only_its_type(self):
+        """A DRF serializer's repr shows the data it was given, which can
+        hold a step-up grant before the grant is spent."""
+        grant = f"grant-{uuid.uuid4().hex}"
+        serializer = _ProfileSerializer(data={"email": "a@b.org", "grant": grant})
+        self.assertIn(grant, repr(serializer))
+
+        report = self._report(self._request(), serializer)
+
+        self.assertIn("the application hook failed", report)
+        self.assertIn("<_ProfileSerializer: not shown>", report)
+        self.assertNotIn(grant, report)
 
     def test_bytes_that_hold_the_query_are_redacted(self):
         """Bytes and byte pairs get the rule for text and for pairs. A URL

@@ -13,6 +13,7 @@ from django.utils.datastructures import MultiValueDict
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
 from rest_framework.request import Request
+from rest_framework.serializers import BaseSerializer
 
 from oidc.error_report_redaction import (
     HIDDEN_NAMES,
@@ -147,6 +148,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         if isinstance(value, BaseException):
             # Its repr shows its text, which can quote the callback URL.
             return ExceptionSummary(value)
+        if isinstance(value, BaseSerializer):
+            # Its repr shows the request data, such as a grant not yet spent.
+            return _not_shown(value)
         if isinstance(value, ValuesView):
             # A value without its key cannot show which rule applies.
             return _not_shown(value)
