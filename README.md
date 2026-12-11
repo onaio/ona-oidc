@@ -443,7 +443,9 @@ any other key in a `STEP_UP` block. For a misspelled key, the default of
 the correct key applies with no error.
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
-from 1 to 86400 seconds. The default is 300. A time setting may be an int
+from 1 to 86400 seconds. The default is 300. A grant is bound to the user,
+not to the session, so it stays usable after a logout until it expires.
+A time setting may be an int
 or text of digits, such as `"300"`. `None` or `""` means the default.
 The `oidc.E003` system check refuses a bad value in any of these settings.
 The cache must be shared by every process, and it must confirm each write
@@ -586,7 +588,9 @@ user must do the step-up again. Size the cache as
    the spent state. For a view that runs in a transaction, use a cache
    outside the database, such as Redis. The `oidc.W012` system check warns
    when the default cache is the database cache and its database sets
-   `ATOMIC_REQUESTS`.
+   `ATOMIC_REQUESTS`. It cannot see an `atomic()` block in your own code.
+   With a cache outside the database, a rollback does not bring back a
+   spent grant, so the user proves the factor again.
 
 ```python
 import secrets
