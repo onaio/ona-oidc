@@ -428,12 +428,14 @@ this token with `email_unverified`. Use one of these options:
 - Bind `sub`. This is the better option. Set the "Subject (sub) claim"
   token setting of each user flow, the login flow and the step-up flow, to
   `ObjectID`. Go to **User flows** > the flow > **Properties** > **Token
-  compatibility settings**. B2C then sets `sub` to the object ID of the
-  user, which does not change. With "Not supported", `sub` does not name
-  the user. Set `SUBJECT_CLAIM: "sub"`, and set `SUBJECT_FIELD` to the user
+  compatibility settings**. In a custom policy, send `objectId` as `sub`,
+  with `<OutputClaim ClaimTypeReferenceId="objectId" PartnerClaimType="sub" />`.
+  B2C then sets `sub` to the object ID of the user, which does not change.
+  With "Not supported", `sub` does not name the user. Set `SUBJECT_CLAIM: "sub"`, and set `SUBJECT_FIELD` to the user
   field that stores it. Login does not store `sub`. Store it in that field
   at each login, and fill it for existing users. Before you bind `sub`,
-  decode the tokens of two users and check that their `sub` values differ.
+  decode the tokens of two test users and check that their `sub` values
+  differ.
 - Set `REQUIRE_VERIFIED_EMAIL: False`. Do this only when you cannot bind
   `sub`, and only when each B2C flow proves that the user owns the address.
   The server's `CHECK_EMAIL_VERIFIED` does not check the address of a token
