@@ -1,6 +1,8 @@
 """Validation of the step-up callback URI, shared by the system check and the
 URL builder."""
 
+import re
+from collections.abc import Mapping
 from typing import Optional
 from urllib.parse import unquote, urlsplit
 
@@ -19,7 +21,7 @@ def _comparable_uri(uri: str) -> tuple:
         unclosed IPv6 bracket or a port out of range.
     """
     parts = urlsplit(uri)
-    scheme = parts.scheme.lower()
+    scheme = parts.scheme
     port = parts.port or _DEFAULT_PORTS.get(scheme)
     return scheme, (parts.hostname or ""), port, parts.path or "/"
 
@@ -34,19 +36,34 @@ def _routes_to_login_callback(path: str) -> bool:
     if not getattr(settings, "ROOT_URLCONF", None):
         # A project with no URLconf serves no login callback.
         return False
-    path = unquote(path) or "/"
+    # A proxy such as nginx joins runs of slashes.
+    path = re.sub("/+", "/", unquote(path)) or "/"
     # Only FORCE_SCRIPT_NAME is known when a management command runs. A
     # prefix that the server sends as SCRIPT_NAME is not seen here.
-    prefix = getattr(settings, "FORCE_SCRIPT_NAME", None) or "/"
+    prefix = "/" + (getattr(settings, "FORCE_SCRIPT_NAME", None) or "").lstrip("/")
     if not prefix.endswith("/"):
         prefix += "/"
     if prefix != "/" and path.startswith(prefix):
         path = "/" + path[len(prefix) :]
-    try:
-        match = resolve(path)
-    except Resolver404:
-        return False
-    return match.url_name == "openid_connect_callback"
+    candidates = [path]
+    if getattr(settings, "APPEND_SLASH", True) and not path.endswith("/"):
+        # CommonMiddleware redirects a path that does not resolve to the
+        # same path with a slash, when that one resolves.
+        candidates.append(path + "/")
+    for candidate in candidates:
+        try:
+            match = resolve(candidate)
+        except Resolver404:
+            continue
+        return match.url_name == "openid_connect_callback"
+    return False
+
+
+def _same_path(uri: tuple) -> tuple:
+    """``uri`` with its path decoded and each run of slashes made one, as a
+    browser or a provider can send it."""
+    scheme, host, port, path = uri
+    return scheme, host, port, re.sub("/+", "/", unquote(path))
 
 
 def _is_uri(candidate, target: tuple) -> bool:
@@ -55,7 +72,7 @@ def _is_uri(candidate, target: tuple) -> bool:
     if not isinstance(candidate, str):
         return False
     try:
-        return _comparable_uri(candidate.strip()) == target
+        return _same_path(_comparable_uri(candidate.strip())) == _same_path(target)
     except ValueError:
         return False
 
@@ -84,6 +101,21 @@ def redirect_uri_problem(block, server) -> Optional[str]:
             "STEP_UP['REDIRECT_URI'] must be an absolute http or https URL "
             "with a valid host and no credentials"
         )
-    if _is_uri(server.get("REDIRECT_URI"), target) or _routes_to_login_callback(path):
+    # A browser reads a backslash as a slash and removes dot segments, so
+    # the provider's redirect would reach another path.
+    decoded = unquote(path)
+    if "\\" in decoded or any(seg in (".", "..") for seg in decoded.split("/")):
+        return (
+            "STEP_UP['REDIRECT_URI'] must have no dot segment or backslash "
+            "in its path"
+        )
+    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
+    others = servers.values() if isinstance(servers, Mapping) else ()
+    login_uris = [server.get("REDIRECT_URI")] + [
+        other.get("REDIRECT_URI") for other in others if isinstance(other, Mapping)
+    ]
+    if any(_is_uri(uri, target) for uri in login_uris) or _routes_to_login_callback(
+        path
+    ):
         return "STEP_UP['REDIRECT_URI'] must not go to the login callback"
     return None

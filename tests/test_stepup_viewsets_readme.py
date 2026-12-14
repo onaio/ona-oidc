@@ -2,6 +2,7 @@
 
 import ast
 import re
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -46,10 +47,10 @@ class TestReadmeCallback(TestCase):
         return state
 
     @staticmethod
-    def _callback(state, session, pk=1, without=()):
+    def _callback(state, session, pk=1, without=(), method="get"):
         """The callback response, and the mock of the token request. The
         token has no claim that ``without`` names."""
-        request = RequestFactory().get(
+        request = getattr(RequestFactory(), method)(
             "/stepup/callback", {"code": "code", "state": state}
         )
         request.user = SimpleNamespace(pk=pk, email="ana@example.org")
@@ -122,6 +123,31 @@ class TestReadmeCallback(TestCase):
 
         self.assertEqual(shown, module[len(docstring) :])
 
+    def test_the_readme_issuer_example_binds_the_issuer(self):
+        """The README override for a list of issuers. It refuses another
+        issuer and a user without the field, and otherwise keeps the
+        default subject, whatever the binding."""
+        readme = README_PATH.read_text(encoding="utf-8")
+        opening = "   ```python\n   def expected_subject("
+        self.assertEqual(readme.count(opening), 1)
+        start = readme.index(opening) + len("   ```python\n")
+        source = textwrap.dedent(readme[start : readme.index("\n   ```", start)])
+        # super() needs a class body, as in an application's view.
+        body = "class IssuerBound(StepUpCallback):\n" + textwrap.indent(source, "    ")
+        namespace = {"StepUpCallback": StepUpCallback}
+        exec(body, namespace)  # nosec B102 - the README example, from this repository
+        view = namespace["IssuerBound"]()
+        config = {"CLAIM": "acr", "SATISFIED_BY": ["gold"]}
+        user = SimpleNamespace(email="a@example.org", oidc_issuer="https://a")
+
+        def expected(iss, request_user=user):
+            request = SimpleNamespace(user=request_user)
+            return view.expected_subject(request, {"iss": iss}, config)
+
+        self.assertEqual(expected("https://a"), "a@example.org")
+        self.assertIsNone(expected("https://b"))
+        self.assertIsNone(expected("https://a", SimpleNamespace(email="a@x")))
+
     def test_each_link_to_a_section_finds_a_heading(self):
         """A renamed heading changes its anchor, and a link to the old
         anchor then goes nowhere. GitHub makes the anchor from the heading
@@ -154,6 +180,20 @@ class TestReadmeCallback(TestCase):
         self.assertFalse(spend_grant(1, "disable-2fa", grant))
         self.assertFalse(spend_grant(2, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
+
+    def test_a_head_request_leaves_the_flow_open(self):
+        """Django sends HEAD to ``get`` and drops the body. A HEAD request
+        must not spend the state, or the grant is lost."""
+        session = {}
+        state = self._start(session)
+
+        response, exchange = self._callback(state, session, method="head")
+
+        self.assertEqual(response.status_code, 405)
+        exchange.assert_not_called()
+        response, _exchange = self._callback(state, session)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(self._grant(response), response.content)
 
     def test_a_callback_from_another_session_or_user_is_refused(self):
         """The binding ties the flow to the session that started it. A

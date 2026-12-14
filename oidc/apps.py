@@ -33,6 +33,7 @@ class oidcConfig(AppConfig):
             check_step_up_popup_origin_is_set,
             check_step_up_subject_field_exists,
             check_step_up_subject_is_not_a_username,
+            check_step_up_trusts_one_issuer,
             check_step_up_uses_https,
         )
         from oidc.login_binding import check_login_binding_cache
@@ -45,6 +46,7 @@ class oidcConfig(AppConfig):
         register(check_step_up_subject_field_exists, Tags.security)
         register(check_step_up_email_is_verified, Tags.security)
         register(check_step_up_subject_is_not_a_username, Tags.security)
+        register(check_step_up_trusts_one_issuer, Tags.security)
         register(check_step_up_error_reports_hide_the_callback, Tags.security)
         register(check_step_up_accepts_no_auth_time, Tags.security)
         register(check_step_up_keys_are_known, Tags.security)

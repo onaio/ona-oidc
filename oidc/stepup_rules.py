@@ -3,6 +3,7 @@ builder."""
 
 import ipaddress
 import json
+import math
 import re
 from typing import Any, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
@@ -213,9 +214,9 @@ def _is_issuer(value: Any) -> bool:
     return not parts.path.rstrip("/").lower().endswith(_DISCOVERY_PATH)
 
 
-#: The ``prompt`` values that OpenID Connect Core and Initiating User
-#: Registration define, other than ``none``. Values are case sensitive.
-PROMPT_VALUES = frozenset({"login", "consent", "select_account", "create"})
+#: The ``prompt`` values that OpenID Connect Core defines, other than
+#: ``none``. Values are case sensitive.
+PROMPT_VALUES = frozenset({"login", "consent", "select_account"})
 
 
 def prompt_problem(block) -> Optional[str]:
@@ -235,8 +236,8 @@ def prompt_problem(block) -> Optional[str]:
         return "STEP_UP['PROMPT'] must not include none"
     if not all(value in PROMPT_VALUES for value in values):
         return (
-            "STEP_UP['PROMPT'] must hold only login, consent, select_account "
-            "or create, in lower case"
+            "STEP_UP['PROMPT'] must hold only login, consent or "
+            "select_account, in lower case"
         )
     return None
 
@@ -258,6 +259,20 @@ def endpoint_query_problem(endpoint: str) -> Optional[str]:
     )
 
 
+def _refuse_json_constant(name: str) -> Any:
+    """Python reads ``NaN`` and ``Infinity``, but JSON does not have them."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def _finite_float(text: str) -> float:
+    """A JSON number too large for a float, such as ``1e999``, would be
+    written back as ``Infinity``, which is not JSON."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is too large for a float")
+    return value
+
+
 def _claims_query_problem(pairs: list) -> Optional[str]:
     """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
     value that it cannot merge would be lost, with a claim that the subject
@@ -265,8 +280,13 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     if not pairs:
         return None
     try:
-        claims = json.loads(pairs[0][1])
-    except ValueError:
+        claims = json.loads(
+            pairs[0][1],
+            parse_constant=_refuse_json_constant,
+            parse_float=_finite_float,
+        )
+    except (ValueError, RecursionError):
+        # RecursionError: nesting deeper than Python's recursion limit.
         claims = None
     usable = isinstance(claims, dict) and isinstance(claims.get("id_token", {}), dict)
     if pairs == [("claims", pairs[0][1])] and usable:
@@ -283,7 +303,7 @@ def endpoint_claims(endpoint: str) -> dict:
     configured = dict(parse_qsl(urlsplit(endpoint).query)).get("claims")
     try:
         claims = json.loads(configured) if configured else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return claims if isinstance(claims, dict) else {}
 
@@ -292,7 +312,7 @@ def requested_level_problem(
     endpoint: str, claim: str, levels: Tuple[str, ...]
 ) -> Optional[str]:
     """The ``claims`` query of the endpoint can ask for a value of
-    ``claim``, as Microsoft Entra ID asks for an authentication context.
+    ``claim``, such as an Entra ID authentication context.
     The provider then sends that value, so each value that the query asks
     for must be in ``SATISFIED_BY``."""
     id_token = endpoint_claims(endpoint).get("id_token")
@@ -306,7 +326,7 @@ def requested_level_problem(
     if all(as_level(value) in levels for value in asked):
         return None
     return (
-        f"the claims query of AUTHORIZATION_ENDPOINT asks for a {claim} value "
+        f"the claims query of AUTHORIZATION_ENDPOINT asks for a value of {claim} "
         "that STEP_UP['SATISFIED_BY'] does not hold"
     )
 
@@ -405,10 +425,7 @@ def _requests_timeout_problem(timeout: Any) -> Optional[str]:
     too_long = [
         value
         for value in times
-        if isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and value > 0
-        and not value <= REQUESTS_TIMEOUT_LIMIT_SECONDS
+        if isinstance(value, (int, float)) and value > REQUESTS_TIMEOUT_LIMIT_SECONDS
     ]
     if not too_long:
         return None
@@ -499,7 +516,11 @@ def as_level(value: Any) -> Optional[str]:
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = plain_text(value)
+    try:
+        text = plain_text(value)
+    except ValueError:
+        # An int past Python's limit on digits cannot be written as text.
+        return None
     if not text or has_space_or_hidden(text):
         return None
     return text
@@ -521,7 +542,7 @@ def parse_levels(value: Any) -> Tuple[str, ...]:
         of levels or one of its entries is not a level.
     """
     if not isinstance(value, LEVEL_COLLECTIONS):
-        raise ValueError("must be a list, tuple or set")
+        raise ValueError("must be a list, tuple, set or frozenset")
     parsed = [as_level(item) for item in value]
     levels = [level for level in parsed if level is not None]
     if not parsed:

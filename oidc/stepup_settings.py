@@ -140,7 +140,8 @@ def _server_name_problem() -> Optional[str]:
     if not bad:
         return None
     return (
-        "each auth server with a STEP_UP block must have a name that is text, "
+        "each auth server with a STEP_UP block must have a name that is text "
+        "and not blank, "
         f"not {', '.join(repr(name) for name in bad)}"
     )
 

@@ -41,13 +41,12 @@ class StepUpCallbackMixin:
     the caller is not on ``request.user``.
     """
 
-    #: The origin the popup posts its result to. When it is unset, the setting
-    #: that ``step_up_popup_origin_setting`` names is read. Neither has a
-    #: default. Only an http or https URL that :func:`oidc.stepup_rules.is_http_url`
-    #: accepts is used, and only its origin, so a deployment cannot leave it
-    #: open with "*".
+    #: The origin the popup posts its result to. When it is unset,
+    #: ``STEP_UP_POPUP_ORIGIN`` is read. Neither has a default. Only an http
+    #: or https URL that :func:`oidc.stepup_rules.is_http_url` accepts is
+    #: used, and only its origin, so a deployment cannot leave it open with
+    #: "*".
     step_up_popup_origin = None
-    step_up_popup_origin_setting = "STEP_UP_POPUP_ORIGIN"
 
     def verify_step_up_context(self, request, context: dict) -> Optional[str]:
         """Check what the application put in the state.
@@ -74,8 +73,8 @@ class StepUpCallbackMixin:
     def on_step_up_verified(self, request, claims: dict, context: dict) -> Any:
         """What a proven factor entitles the caller to. Application-defined.
 
-        :meth:`step_up_popup_response` sends a string result to the opener as
-        ``grant``. It sends any other result as ``verified`` alone.
+        :meth:`step_up_popup_response` sends a non-empty string result to the
+        opener as ``grant``. It sends any other result as ``verified`` alone.
 
         Raise :class:`oidc.utils.CacheWriteFailed` when the result cannot be
         stored, as :func:`oidc.stepup_grants.issue_grant` does. The callback
@@ -94,6 +93,12 @@ class StepUpCallbackMixin:
         always matches the token, and the subject check then accepts any
         account. A field that is not text names no value, so the check
         refuses with ``subject_unverifiable``.
+
+        With a list of ``ISSUER`` entries, or with separate auth-server
+        entries, a ``sub`` or ``oid`` is unique only within its issuer. An
+        override can then compare the verified ``claims["iss"]`` with the
+        issuer stored for the user, and return ``None`` when they differ.
+        That compares a claim; it does not take the expected value from one.
         """
         _claim, field = subject_binding(config)
         return getattr(request.user, field, None) if isinstance(field, str) else None
@@ -103,8 +108,11 @@ class StepUpCallbackMixin:
         do not name one.
 
         The default is the first server with a ``STEP_UP`` block, or ``""``
-        when there is none. It does not read ``request``. Override it to use
-        a different server for this view, or to select one from ``request``.
+        when there is none. It does not read ``request``. Override it to
+        select a server from ``request``. A state from
+        :func:`oidc.stepup.build_step_up_url` names its server, and that
+        server comes first. To force a server, pass ``auth_server`` to
+        :meth:`complete_step_up`.
         """
         return find_step_up_auth_server() or ""
 
@@ -112,8 +120,7 @@ class StepUpCallbackMixin:
         """``(origin, source)``, where ``source`` names where it was read."""
         if self.step_up_popup_origin:
             return self.step_up_popup_origin, "step_up_popup_origin"
-        name = self.step_up_popup_origin_setting
-        return getattr(settings, name, ""), name
+        return getattr(settings, "STEP_UP_POPUP_ORIGIN", ""), "STEP_UP_POPUP_ORIGIN"
 
     @sensitive_variables()
     def complete_step_up(
@@ -127,7 +134,7 @@ class StepUpCallbackMixin:
                 return None, "storage_failed"
             auth_server = stashed or self.step_up_auth_server(request)
         if not auth_server:
-            logger.warning("step-up: no auth server carries a STEP_UP block")
+            logger.warning("step-up: no auth server to complete against")
             return None, "step_up_unavailable"
 
         claims, context, reason = redeem_step_up(

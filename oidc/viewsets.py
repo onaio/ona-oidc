@@ -808,7 +808,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 # This runs before the callback consults any cache
                 # entry or touches the token. The callback only honours
                 # an authorization response in the browser whose login()
-                # minted its state (login CSRF, RFC 9700 §4.4).
+                # minted its state (login CSRF, RFC 9700 §4.7).
                 logger.warning(
                     "Rejected authorization response not bound to this "
                     "browser for auth_server=%r",

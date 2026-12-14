@@ -9,10 +9,13 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.cache.backends.db import DatabaseCache
 from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.checks import Error, Warning
 from django.core.exceptions import ImproperlyConfigured
+from django.db import router
 from django.utils.module_loading import import_string
 
 from oidc import settings as default_settings
@@ -28,7 +31,12 @@ from oidc.stepup_rules import (
     text_problem,
 )
 from oidc.stepup_settings import deployment_problems, server_problems
-from oidc.stepup_subject import OPAQUE_CLAIMS, subject_binding
+from oidc.stepup_subject import (
+    OPAQUE_CLAIMS,
+    compares_an_address,
+    is_email_field,
+    subject_binding,
+)
 from oidc.utils import default_cache_is, str_to_bool
 
 
@@ -141,9 +149,28 @@ def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
 def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     """A local-memory cache is per-process, and a file-based cache is per
     host, so a step-up grant or state created on one worker can be unknown
-    to the next."""
+    to the next. With the database cache, ``spend_grant`` refuses a grant
+    and the callback refuses its state in a transaction, and
+    ``ATOMIC_REQUESTS`` runs each view in one."""
     if not _step_up_blocks():
         return []
+    if default_cache_is(DatabaseCache):
+        alias = router.db_for_write(cache.cache_model_class)
+        if not settings.DATABASES.get(alias, {}).get("ATOMIC_REQUESTS"):
+            return []
+        return [
+            Warning(
+                "Step-up is configured, CACHES['default'] is the database "
+                f"cache, and its database {alias!r} sets ATOMIC_REQUESTS. A "
+                "view in a transaction cannot spend a step-up grant or "
+                "complete a step-up callback.",
+                hint=(
+                    "Use a cache outside the database, such as Redis or "
+                    "Memcached, for CACHES['default']."
+                ),
+                id="oidc.W012",
+            )
+        ]
     if not default_cache_is((LocMemCache, FileBasedCache)):
         return []
     return [
@@ -152,8 +179,9 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
             "or file-based backend, which is not shared across processes "
             "or hosts.",
             hint=(
-                "Use a shared cache (Redis, Memcached or the database cache) "
-                "for CACHES['default']."
+                "Use a shared cache, such as Redis or Memcached, for "
+                "CACHES['default']. With the database cache, a grant cannot "
+                "be spent in a transaction."
             ),
             id="oidc.W002",
         )
@@ -238,10 +266,13 @@ def _binds_a_username(block, user_model) -> Optional[str]:
         return None
     claim, field = binding
     username_field = getattr(user_model, "USERNAME_FIELD", "username")
-    # The provider assigns an opaque claim. oidc.W006 covers an email binding.
-    assigned_or_email = claim in (*OPAQUE_CLAIMS, "email", "emails")
-    by_username_field = field == username_field and not assigned_or_email
-    if claim == "preferred_username" or by_username_field:
+    if claim == "preferred_username":
+        return f"{claim!r} -> {field!r}"
+    # The provider assigns an opaque claim. oidc.W006 covers an address one.
+    if claim in (*OPAQUE_CLAIMS, "email", "emails"):
+        return None
+    # Step-up cannot tell if the provider assigns or verifies another claim.
+    if field == username_field or not is_email_field(field):
         return f"{claim!r} -> {field!r}"
     return None
 
@@ -262,9 +293,10 @@ def check_step_up_subject_is_not_a_username(app_configs=None, **kwargs):
         return []
     return [
         Warning(
-            "Step-up identifies the user by a username, for: "
-            f"{_names(offenders)}. Another provider account can hold the "
-            "same value and pass step-up with its own factor.",
+            "Step-up identifies the user by a username, or by a claim that "
+            f"the provider may not assign or verify, for: {_names(offenders)}. "
+            "Another provider account can hold the same value and pass "
+            "step-up with its own factor.",
             hint=(
                 "Bind a claim that the provider assigns, that is unique, and "
                 "that users cannot change, such as sub or a verified email. "
@@ -361,13 +393,16 @@ def check_step_up_uses_https(app_configs=None, **kwargs):
     the ID token. A host on this machine is accepted, for development. A
     deployment on a network that no attacker can reach can silence this."""
     servers = _auth_servers()
+    blocks = _step_up_blocks()
     plain = {
         name: _plain_http_settings(servers[name], block)
-        for name, block in _step_up_blocks().items()
+        for name, block in blocks.items()
     }
     offenders = [
         f"{name} ({', '.join(names)})" for name, names in plain.items() if names
     ]
+    if blocks and _is_plain_http(getattr(settings, "STEP_UP_POPUP_ORIGIN", None)):
+        offenders.append("STEP_UP_POPUP_ORIGIN")
     if not offenders:
         return []
     return [
@@ -376,9 +411,11 @@ def check_step_up_uses_https(app_configs=None, **kwargs):
             f"for: {_names(offenders)}. Plain http sends the code, the PKCE "
             "verifier and the client secret in clear text. A network "
             "attacker can also change the keys from JWKS_ENDPOINT and then "
-            "sign an ID token.",
+            "sign an ID token, or read the grant that the callback posts to "
+            "an http popup origin.",
             hint=(
-                "Use https for each of these URLs. Step-up accepts http "
+                "Use https for each of these URLs, and for a "
+                "step_up_popup_origin that a view sets. Step-up accepts http "
                 "without this warning only for localhost, 127.0.0.0/8 and "
                 "::1. Silence oidc.W011 only on a network that no attacker "
                 "can reach."
@@ -443,6 +480,8 @@ def _server_requires_email_verified(server) -> bool:
     ``email_verified`` claim."""
     defaults = default_settings.OPENID_CONNECT_AUTH_SERVERS["default"]
     try:
+        # Both are parsed, so that a bad CHECK_EMAIL_VERIFIED is left to
+        # oidc.E003 and does not add this warning.
         _check, require = (
             str_to_bool(server.get(key, defaults[key]))
             for key in ("CHECK_EMAIL_VERIFIED", "REQUIRE_VERIFIED_EMAIL")
@@ -454,15 +493,16 @@ def _server_requires_email_verified(server) -> bool:
 
 
 def _verifies_no_email(block, server) -> bool:
-    """Whether an email binding with ``REQUIRE_VERIFIED_EMAIL`` False has no
-    login setting that checks ``email_verified`` instead."""
+    """Whether a binding that compares an address, with
+    ``REQUIRE_VERIFIED_EMAIL`` False, has no login setting that checks
+    ``email_verified`` instead."""
     if (
         not isinstance(block, Mapping)
         or block.get("REQUIRE_VERIFIED_EMAIL") is not False
     ):
         return False
     binding = _subject_binding(block)
-    if not binding or binding[0] not in ("email", "emails"):
+    if not binding or not compares_an_address(*binding):
         return False
     return not _server_requires_email_verified(server)
 
@@ -491,14 +531,49 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "a server whose provider sends email_verified. "
                 "CHECK_EMAIL_VERIFIED alone passes a token with no "
                 "email_verified claim. email_verified covers only the email "
-                "claim, so step-up then refuses a match in the emails list "
-                "unless it is the email claim. A list of ISSUER entries does "
-                "not bind the address to one tenant, so list only tenants "
-                "that you trust, or bind sub or oid. Silence oidc.W006 only "
+                "claim, so step-up then refuses a match in the emails list or "
+                "in another claim, such as upn, unless it is the email claim. "
+                "A list of ISSUER entries, or separate auth-server entries, "
+                "does not bind the address to one tenant, so list only tenants "
+                "that you trust, or bind sub or oid together with the issuer "
+                "of the account in expected_subject. Silence oidc.W006 only "
                 "when the provider proves address ownership in a different "
                 "way."
             ),
             id="oidc.W006",
+        )
+    ]
+
+
+def _issuers(server) -> frozenset:
+    issuer = server.get("ISSUER") if isinstance(server, Mapping) else None
+    entries = [issuer] if isinstance(issuer, str) else issuer
+    if not isinstance(entries, (list, tuple)):
+        return frozenset()
+    return frozenset(entry for entry in entries if isinstance(entry, str))
+
+
+def check_step_up_trusts_one_issuer(app_configs=None, **kwargs):
+    """Each issuer sets its own sub, oid and address, so two issuers can give
+    the same value to different accounts. This holds for an ISSUER list and
+    for separate step-up servers."""
+    servers = _auth_servers()
+    issuers = {name: _issuers(servers[name]) for name in _step_up_blocks()}
+    if len(frozenset().union(*issuers.values())) < 2:
+        return []
+    offenders = [name for name, accepted in issuers.items() if accepted]
+    return [
+        Warning(
+            "Step-up accepts tokens from more than one issuer, for: "
+            f"{_names(offenders)}. Another issuer can give the user's sub, oid "
+            "or address to an account that it controls.",
+            hint=(
+                "List only issuers that you trust, or override "
+                "expected_subject to compare the token's iss with the issuer "
+                "stored for the user. Silence oidc.W013 when one of these is "
+                "done."
+            ),
+            id="oidc.W013",
         )
     ]
 

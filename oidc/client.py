@@ -36,6 +36,7 @@ from oidc.login_binding import (  # noqa: F401
     state_cache_key,
 )
 from oidc.utils import (
+    add_query,
     has_email_address,
     is_token,
     new_token,
@@ -296,16 +297,27 @@ class OpenIDClient:
         JSON web token issued by an authentication server.
         """
         try:
-            response = requests.get(self.jwks_endpoint, timeout=self.requests_timeout)
+            response = requests.get(
+                self.jwks_endpoint,
+                timeout=self.requests_timeout,
+                allow_redirects=False,
+            )
         except requests.RequestException as exc:
             raise NoJSONWebKeyFound(
                 f"JWKS request failed: {type(exc).__name__}"
             ) from exc
-        if response.status_code == 200:
+        if response.status_code != 200:
+            return None
+        try:
             jwks = response.json()
-            for jwk in jwks.get("keys"):
-                if jwk.get("kid") == kid:
-                    return jwk
+        except (ValueError, RecursionError) as exc:
+            raise NoJSONWebKeyFound("JWKS response is not JSON") from exc
+        keys = jwks.get("keys") if isinstance(jwks, dict) else None
+        if not isinstance(keys, list):
+            raise NoJSONWebKeyFound("JWKS response has no list of keys")
+        for jwk in keys:
+            if isinstance(jwk, dict) and jwk.get("kid") == kid:
+                return jwk
         return None
 
     def retrieve_user_info(self, access_token: str) -> dict:
@@ -320,6 +332,7 @@ class OpenIDClient:
                 self.user_info_endpoint,
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=self.requests_timeout,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             raise UserInfoRequestFailed(
@@ -330,9 +343,12 @@ class OpenIDClient:
                 f"Userinfo request failed: status {response.status_code}"
             )
         try:
-            return response.json()
-        except ValueError as exc:
+            claims = response.json()
+        except (ValueError, RecursionError) as exc:
             raise UserInfoRequestFailed("Userinfo response is not JSON") from exc
+        if not isinstance(claims, dict):
+            raise UserInfoRequestFailed("Userinfo response is not a JSON object")
+        return claims
 
     def get_hash_algorithm(self, alg: str) -> Optional[Callable]:
         """
@@ -477,11 +493,11 @@ class OpenIDClient:
 
         try:
             public_key = RSAAlgorithm.from_jwk(json.dumps(jwks))
-        except jwt.exceptions.InvalidKeyError as exc:
+        except (jwt.exceptions.InvalidKeyError, TypeError, ValueError) as exc:
             # The kid matched a JWKS entry that is not an RSA key (EC,
-            # OKP, …). InvalidKeyError is not an InvalidTokenError, so
-            # without this translation it would escape the callback's
-            # handled-rejection path as a server error.
+            # OKP, …), or an RSA key with a malformed member. These are
+            # not InvalidTokenError, so without this translation they would
+            # escape the callback's handled-rejection path as a server error.
             raise NoJSONWebKeyFound(
                 "ID token key is not usable with the allowed RSA algorithms"
             ) from exc
@@ -632,8 +648,13 @@ class OpenIDClient:
                 params=data if mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
+                # A 307 or 308 would send the code, the verifier and the
+                # secret again, to wherever Location points.
+                allow_redirects=False,
             )
             response.raise_for_status()
+            if 300 <= response.status_code < 400:
+                raise requests.HTTPError("redirect", response=response)
             tokens = response.json()
         except requests.HTTPError:
             pass  # The status code already says what failed.
@@ -755,8 +776,19 @@ class OpenIDClient:
             )
             params.append(("nonce", nonce))
 
+        if not isinstance(self.authorization_endpoint, str):
+            raise ImproperlyConfigured(
+                f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
+                "['AUTHORIZATION_ENDPOINT'] must be set for login"
+            )
         query = urlencode(params, quote_via=quote, safe=_AUTHORIZE_URL_SAFE_CHARS)
-        response = HttpResponseRedirect(f"{self.authorization_endpoint}?{query}")
+        response = HttpResponseRedirect(
+            add_query(
+                self.authorization_endpoint,
+                RESERVED_AUTHORIZE_PARAMS.union(name for name, _ in params),
+                query,
+            )
+        )
         # The redirect is specific to one browser. Its state, and the
         # binding cookie the viewset adds, must never come out of a
         # shared cache into another browser.

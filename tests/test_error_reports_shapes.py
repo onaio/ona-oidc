@@ -16,6 +16,8 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
 from django.views.debug import SafeExceptionReporterFilter
 
+from rest_framework import serializers
+
 from oidc.error_reports import (
     CallbackExceptionReporter,
     CallbackExceptionReporterFilter,
@@ -69,6 +71,10 @@ class _ListSubclass(list):
 
 class _TupleSubclass(tuple):
     pass
+
+
+class _ProfileSerializer(serializers.Serializer):
+    email = serializers.EmailField()
 
 
 def _form_errors(error):
@@ -206,6 +212,19 @@ class TestErrorReportRedaction(SimpleTestCase):
                 for value in shown.values():
                     self.assertIn(value, report)
 
+    def test_a_query_dict_with_a_repeated_name_keeps_each_value(self):
+        """A dict of the items keeps only the last value of a name, so a
+        hidden value could take the place of a shown one."""
+        first = f"first-{uuid.uuid4().hex}"
+        local = QueryDict(f"code={self.code}&code=x&lang={first}&lang={self.lang}")
+        self.assertEqual(local.getlist("lang"), [first, self.lang])
+
+        report = self._report(self._request(), local)
+
+        self.assertNotIn(self.code, report)
+        self.assertIn(first, report)
+        self.assertIn(self.lang, report)
+
     def test_a_query_dict_below_the_depth_limit_is_not_shown(self):
         """A ``QueryDict`` follows the depth rule of other containers."""
         parameters = QueryDict(f"code={self.code}&lang={self.lang}")
@@ -215,6 +234,8 @@ class TestErrorReportRedaction(SimpleTestCase):
 
         self.assertIn("'c': '<QueryDict: not shown>'", report)
         self.assertNotIn(self.lang, report)
+        self.assertNotIn(self.code, report)
+        self.assertIn("'a': {'b': {'c'", report)
 
     def test_an_encoded_copy_of_the_query_is_hidden(self):
         """Such as ``next=%2Fcb%3Fcode%3D...`` in a login URL. The value that
@@ -235,12 +256,19 @@ class TestErrorReportRedaction(SimpleTestCase):
                 self.assertNotIn(self.code, report)
                 if shown:
                     self.assertIn(shown, report)
+                else:
+                    # With no path to keep, the whole value is hidden.
+                    self.assertNotIn(self.lang, report)
 
     def test_a_hidden_name_after_a_hash_or_a_semicolon_is_hidden(self):
         """Such as a fragment that holds the code, a value with ``;`` in it,
         or a URL in HTML, where ``&`` is ``&amp;``. Other values stay."""
         for shape, text, shown in (
-            ("fragment", f"https://app.example/cb#code={self.code}", None),
+            (
+                "fragment",
+                f"https://app.example/cb#code={self.code}",
+                f"code={SUBSTITUTE}",
+            ),
             ("semicolon", f"/cb?lang={self.lang}&x=1;code={self.code}", self.lang),
             ("HTML", f"/cb?lang={self.lang}&amp;code={self.code}", self.lang),
         ):
@@ -344,6 +372,19 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertIn("<dict_values: not shown>", report)
         self.assertNotIn(self.code, report)
 
+    def test_a_serializer_shows_only_its_type(self):
+        """A DRF serializer's repr shows the data it was given, which can
+        hold a step-up grant before the grant is spent."""
+        grant = f"grant-{uuid.uuid4().hex}"
+        serializer = _ProfileSerializer(data={"email": "a@b.org", "grant": grant})
+        self.assertIn(grant, repr(serializer))
+
+        report = self._report(self._request(), serializer)
+
+        self.assertIn("the application hook failed", report)
+        self.assertIn("<_ProfileSerializer: not shown>", report)
+        self.assertNotIn(grant, report)
+
     def test_bytes_that_hold_the_query_are_redacted(self):
         """Bytes and byte pairs get the rule for text and for pairs. A URL
         as the first item of a pair gets the rule for text. Other
@@ -375,6 +416,17 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertNotIn(self.code, report)
         self.assertIn("HttpResponseRedirect", report)
         self.assertIn(f"/cb?code={SUBSTITUTE}&lang={self.lang}", report)
+
+    def test_a_redirect_with_a_credential_in_its_fragment_shows_it_redacted(self):
+        """A URL with a fragment and no query, as an implicit flow sends."""
+        response = HttpResponseRedirect(f"/cb#id_token={self.code}")
+        self.assertIn(self.code, repr(response))
+
+        report = self._report(self._request(), response)
+
+        self.assertNotIn(self.code, report)
+        self.assertIn("<HttpResponseRedirect: 302 '", report)
+        self.assertIn(f"id_token={SUBSTITUTE}'>", report)
 
     def test_other_sequence_types_show_their_redacted_items(self):
         """Such as a ``deque``, a ``UserList``, Django's ``ImmutableList`` or

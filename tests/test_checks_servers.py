@@ -120,6 +120,23 @@ class TestChecksSurviveBadServers(TestCase):
                     self.assertRegex(text, r"\b1\b")
                     self.assertIn("kc", text)
 
+    def test_a_warning_names_the_servers_in_the_order_of_their_names(self):
+        """The names are sorted as text, so an int name sorts with the
+        others and the warning does not change with the order of the
+        settings."""
+        server = {
+            **KEYCLOAK,
+            "STEP_UP": {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False},
+        }
+        servers = {"kc": server, 1: server}
+        self.assertEqual(list(servers), ["kc", 1])
+
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            warnings = check_step_up_accepts_no_auth_time()
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("for: 1, kc.", warnings[0].msg)
+
 
 def _oidc_message_ids():
     """The ids of the oidc messages that all registered checks give"""

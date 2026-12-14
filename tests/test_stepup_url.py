@@ -353,7 +353,17 @@ class TestBuildStepUpUrl(TestCase):
         """A value that is not a JSON object cannot be merged. Replaced, it
         would drop a claim that the subject check needs, and the step-up
         would fail after the user proves a factor."""
-        for value in ("not json", "[1]", '{"id_token": "x"}'):
+        for value in (
+            "not json",
+            "[1]",
+            '{"id_token": "x"}',
+            # Python reads these, but they are not JSON, so a provider can
+            # refuse the request or drop the claims with auth_time.
+            '{"id_token": {"x": NaN}}',
+            '{"id_token": {"x": -Infinity}}',
+            # Valid JSON, but too large for a float, so Python reads inf.
+            '{"id_token": {"x": 1e999}}',
+        ):
             endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?claims={quote(value)}"
             with (
                 self.subTest(value=value),
@@ -753,6 +763,43 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(query["client_id"], ["app"])
         self.assertEqual(query["max_age"], ["0"])
         self.assertEqual(query["response_mode"], ["query"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "kc": {
+                **KEYCLOAK,
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://b2c.example/authorize?p=B2C_1+mfa&bare&x=%FF&"
+                ),
+            }
+        }
+    )
+    def test_the_endpoint_query_stays_as_written(self):
+        """As at login. A decode and a new encode would change ``+``, a bare
+        name and a byte that is not UTF-8."""
+        url, _ = build_step_up_url("kc")
+
+        self.assertTrue(
+            url.startswith("https://b2c.example/authorize?p=B2C_1+mfa&bare&x=%FF&"),
+            url,
+        )
+        self.assertNotIn("&&", url)
+        self.assertEqual(parse_qs(urlparse(url).query)["client_id"], ["app"])
+
+    def test_an_encoded_claims_name_in_the_endpoint_is_merged_once(self):
+        """``cl%61ims`` is ``claims``. Step-up merges it into its own
+        ``claims``, so the provider gets one ``claims`` parameter."""
+        claims = quote(json.dumps({"id_token": {"tfp": {"essential": True}}}))
+        endpoint = f"{KEYCLOAK['AUTHORIZATION_ENDPOINT']}?cl%61ims={claims}"
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "kc": {**KEYCLOAK, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            url, _ = build_step_up_url("kc")
+
+        self.assertNotIn("cl%61ims", url)
+        self.assertEqual(len(parse_qs(urlparse(url).query)["claims"]), 1)
 
     def test_an_endpoint_query_that_sets_a_request_parameter_is_refused(self):
         """With prompt=none from the query, the provider shows no prompt,

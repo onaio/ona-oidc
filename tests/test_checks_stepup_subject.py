@@ -9,6 +9,7 @@ from oidc.checks import (
     check_step_up_email_is_verified,
     check_step_up_subject_field_exists,
     check_step_up_subject_is_not_a_username,
+    check_step_up_trusts_one_issuer,
 )
 from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _with_step_up
@@ -103,6 +104,23 @@ class TestEmailVerificationCheck(TestCase):
                 ids = [w.id for w in check_step_up_email_is_verified()]
 
                 self.assertEqual(ids, ["oidc.W006"])
+
+    def test_an_opt_out_for_another_claim_read_into_the_email_field_is_reported(
+        self,
+    ):
+        """``upn`` read into the email field compares an address too. ``sub``
+        and ``oid`` are opaque, so the check stays silent for them."""
+        for claim, expected in (("upn", ["oidc.W006"]), ("oid", []), ("sub", [])):
+            servers = _with_step_up(
+                SUBJECT_CLAIM=claim, SUBJECT_FIELD="email", REQUIRE_VERIFIED_EMAIL=False
+            )
+            with (
+                self.subTest(claim=claim),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                ids = [w.id for w in check_step_up_email_is_verified()]
+
+                self.assertEqual(ids, expected)
 
     def test_an_opt_out_with_the_default_binding_is_reported(self):
         """With no SUBJECT_CLAIM, MAP_CLAIM_TO_MODEL sets the claim. The check
@@ -209,6 +227,86 @@ class TestEmailVerificationCheck(TestCase):
                 self.assertEqual(check_step_up_email_is_verified(), [])
 
 
+class TestOneIssuerCheck(TestCase):
+    """A sub, oid or address is unique only within the issuer that set it."""
+
+    def test_more_than_one_issuer_is_reported(self):
+        """Each issuer in the list can assign the same value to another
+        account."""
+        issuers = ["https://a.example/v2.0", "https://b.example/v2.0"]
+        servers = _with_step_up()
+        servers = {
+            name: {**server, "ISSUER": issuers} for name, server in servers.items()
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_trusts_one_issuer()
+
+        self.assertEqual(warning.id, "oidc.W013")
+        self.assertIn("expected_subject", warning.hint)
+
+    def test_separate_entries_with_different_issuers_are_reported(self):
+        """The state binds the callback to one entry, but the default
+        expected_subject reads only the local value."""
+        [(name, server)] = _with_step_up().items()
+        servers = {
+            name: {**server, "ISSUER": "https://a.example/v2.0"},
+            "tenant-b": {**server, "ISSUER": "https://b.example/v2.0"},
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_trusts_one_issuer()
+
+        self.assertEqual(warning.id, "oidc.W013")
+        self.assertIn(name, warning.msg)
+        self.assertIn("tenant-b", warning.msg)
+
+    def test_a_tuple_of_two_issuers_is_reported(self):
+        """As for a list."""
+        servers = {
+            name: {**server, "ISSUER": ("https://a.example", "https://b.example")}
+            for name, server in _with_step_up().items()
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            [warning] = check_step_up_trusts_one_issuer()
+
+        self.assertEqual(warning.id, "oidc.W013")
+
+    def test_a_login_only_server_does_not_count(self):
+        """Only servers with a STEP_UP block can complete a step-up."""
+        [(name, server)] = _with_step_up().items()
+        login_only = {k: v for k, v in server.items() if k != "STEP_UP"}
+        servers = {
+            name: {**server, "ISSUER": "https://a.example/v2.0"},
+            "login": {**login_only, "ISSUER": "https://b.example/v2.0"},
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_trusts_one_issuer(), [])
+
+    def test_a_step_up_server_with_no_issuer_is_left_to_e003(self):
+        """oidc.E003 reports the missing ISSUER, so this check stays silent."""
+        [(name, server)] = _with_step_up().items()
+        no_issuer = {k: v for k, v in server.items() if k != "ISSUER"}
+        servers = {
+            name: no_issuer,
+            "tenant-b": {**server, "ISSUER": "https://b.example/v2.0"},
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertEqual(check_step_up_trusts_one_issuer(), [])
+
+    def test_one_issuer_is_silent(self):
+        """Text, a list of one, or the same issuer twice."""
+        one = "https://a.example/v2.0"
+        for issuer in (one, [one], (one, one)):
+            servers = {
+                name: {**server, "ISSUER": issuer}
+                for name, server in _with_step_up().items()
+            }
+            with (
+                self.subTest(issuer=issuer),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(check_step_up_trusts_one_issuer(), [])
+
+
 class TestUsernameBindingCheck(TestCase):
     """Login can give the user an app username that differs from the
     provider's, and a provider can let users choose theirs. Another provider
@@ -221,6 +319,7 @@ class TestUsernameBindingCheck(TestCase):
             {"SUBJECT_CLAIM": None, "SUBJECT_FIELD": "username"},
             {"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"},
             {"SUBJECT_CLAIM": "preferred_username", "SUBJECT_FIELD": "email"},
+            {"SUBJECT_CLAIM": "mail", "SUBJECT_FIELD": "work_email"},
         ):
             servers = _with_step_up(**overrides)
             with (
@@ -257,8 +356,9 @@ class TestUsernameBindingCheck(TestCase):
         for overrides, expected in (
             ({"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"}, ["oidc.W007"]),
             ({"SUBJECT_CLAIM": "oid", "SUBJECT_FIELD": "email"}, []),
-            ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, []),
+            ({"SUBJECT_CLAIM": "nickname", "SUBJECT_FIELD": "username"}, ["oidc.W007"]),
             ({"SUBJECT_CLAIM": "email"}, []),
+            ({"SUBJECT_CLAIM": "emails"}, []),
         ):
             servers = _with_step_up(**overrides)
             with (

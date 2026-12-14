@@ -2,11 +2,17 @@
 
 import enum
 import uuid
+from contextlib import nullcontext
 
 from django.test import TestCase
 from django.test.utils import override_settings
 
-from oidc.stepup_subject import subject_binding, verify_email_verified, verify_subject
+from oidc.stepup_subject import (
+    _is_the_email_claim,
+    subject_binding,
+    verify_email_verified,
+    verify_subject,
+)
 from tests.stepup_fixtures import KEYCLOAK, SERVERS
 
 
@@ -23,6 +29,41 @@ class TestVerifySubject(TestCase):
 
         self.assertFalse(satisfied)
         self.assertEqual(reason, "subject_mismatch")
+
+    def test_no_address_on_either_side_is_not_the_email_claim(self):
+        """Two missing addresses are not the same address."""
+        self.assertTrue(_is_the_email_claim({"email": "a@b.example"}, "A@b.example"))
+        self.assertFalse(_is_the_email_claim({}, None))
+
+    def test_a_blank_subject_names_nobody(self):
+        """A token value or a stored value of only spaces matches nothing,
+        not even the same spaces."""
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
+        self.assertEqual(
+            verify_subject({"sub": "ana"}, "ana", config), (True, "")
+        )
+        for token, stored in (("  ", "  "), ("  ", "ana"), ("ana", "  ")):
+            with self.subTest(token=token, stored=stored):
+                satisfied, _reason = verify_subject({"sub": token}, stored, config)
+
+                self.assertFalse(satisfied)
+
+    def test_an_int_too_long_for_text_names_nobody(self):
+        """Python refuses to turn an int of more than 4300 digits into text.
+        Such an expected subject is a refusal, not a 500."""
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
+        self.assertEqual(
+            verify_subject({"sub": "1"}, 10**5000, config),
+            (False, "subject_unverifiable"),
+        )
+
+    def test_a_token_without_the_subject_claim_is_unverifiable(self):
+        """A missing claim is not a mismatch with another user."""
+        config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
+        with self.assertLogs("oidc", "WARNING"):
+            result = verify_subject({}, "ana", config)
+
+        self.assertEqual(result, (False, "subject_unverifiable"))
 
     def test_somebody_else_is_logged_with_the_claim_name(self):
         """The log names the claim, so an operator can see which binding
@@ -559,6 +600,89 @@ class TestVerifyEmailVerified(TestCase):
                     verify_email_verified("kc", claims, self.ADDRESS), expected
                 )
 
+    def test_another_claim_read_into_the_email_field_needs_a_verified_email(self):
+        """``email_verified`` covers only the ``email`` claim. So an address
+        in ``upn`` is trusted only when it is that verified ``email``. The
+        server's login settings do not turn this off."""
+        other = "eve@example.org"
+        cases = (
+            (
+                {"upn": self.ADDRESS, "email": self.ADDRESS, "email_verified": True},
+                True,
+            ),
+            (
+                {"upn": self.ADDRESS, "email": self.ADDRESS, "email_verified": False},
+                False,
+            ),
+            ({"upn": self.ADDRESS, "email": self.ADDRESS}, False),
+            ({"upn": self.ADDRESS, "email": other, "email_verified": True}, False),
+            ({"upn": self.ADDRESS, "email_verified": True}, False),
+        )
+        for step_up in ({}, {"REQUIRE_VERIFIED_EMAIL": True}):
+            config = {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email", **step_up}
+            for claims, passes in cases:
+                with self.subTest(config=config, claims=claims):
+                    expected = (True, "") if passes else (False, "email_unverified")
+                    with (
+                        self.assertLogs("oidc.stepup_subject", "WARNING")
+                        if not passes
+                        else nullcontext()
+                    ):
+                        result = verify_email_verified(
+                            "kc", claims, self.ADDRESS, config
+                        )
+
+                    self.assertEqual(result, expected)
+
+    def test_the_opt_out_applies_the_login_settings_to_another_claim(self):
+        """With the opt-out and the default login settings, nothing checks
+        the address."""
+        config = {
+            "SUBJECT_CLAIM": "upn",
+            "SUBJECT_FIELD": "email",
+            "REQUIRE_VERIFIED_EMAIL": False,
+        }
+        claims = {"upn": self.ADDRESS, "email_verified": False}
+
+        self.assertEqual(
+            verify_email_verified("kc", claims, self.ADDRESS, config), (True, "")
+        )
+
+    def test_the_opt_out_refuses_a_flag_for_another_address(self):
+        """With the opt-out and ``CHECK_EMAIL_VERIFIED``, an ``email_verified``
+        flag that covers another address does not verify ``upn``."""
+        servers = {"kc": {**KEYCLOAK, "CHECK_EMAIL_VERIFIED": True}}
+        config = {
+            "SUBJECT_CLAIM": "upn",
+            "SUBJECT_FIELD": "email",
+            "REQUIRE_VERIFIED_EMAIL": False,
+        }
+        claims = {
+            "upn": self.ADDRESS,
+            "email": "bo@example.org",
+            "email_verified": True,
+        }
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            with self.assertLogs("oidc", "WARNING"):
+                result = verify_email_verified("kc", claims, self.ADDRESS, config)
+
+        self.assertEqual(result, (False, "email_unverified"))
+
+    def test_the_opt_out_accepts_a_flag_for_the_same_address(self):
+        """With the opt-out and ``CHECK_EMAIL_VERIFIED``, a verified ``email``
+        that is the ``upn`` address passes."""
+        servers = {"kc": {**KEYCLOAK, "CHECK_EMAIL_VERIFIED": True}}
+        config = {
+            "SUBJECT_CLAIM": "upn",
+            "SUBJECT_FIELD": "email",
+            "REQUIRE_VERIFIED_EMAIL": False,
+        }
+        claims = {"upn": self.ADDRESS, "email": self.ADDRESS, "email_verified": True}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            result = verify_email_verified("kc", claims, self.ADDRESS, config)
+
+        self.assertEqual(result, (True, ""))
+
     def test_a_binding_to_another_claim_is_not_checked(self):
         """``email_verified`` says nothing about ``preferred_username``."""
         config = {"SUBJECT_CLAIM": "preferred_username"}
@@ -582,7 +706,11 @@ class TestVerifyEmailVerified(TestCase):
         client, so it still answers."""
         claims = {"email": self.ADDRESS, "email_verified": True, "upn": self.ADDRESS}
         configs = (
-            {"SUBJECT_CLAIM": "upn", "SUBJECT_FIELD": "email"},
+            {
+                "SUBJECT_CLAIM": "upn",
+                "SUBJECT_FIELD": "email",
+                "REQUIRE_VERIFIED_EMAIL": False,
+            },
             {"REQUIRE_VERIFIED_EMAIL": False},
         )
         for config in configs:
@@ -703,7 +831,8 @@ class TestEmailOptOutWithServerChecks(TestCase):
 
 class TestClaimMappedOntoTheEmailField(TestCase):
     """Login applies the server's email settings to each claim that it reads
-    into the email field. Step-up must apply them in the same way."""
+    into the email field. With the step-up opt-out, step-up applies them in
+    the same way. Without it, step-up needs a verified ``email`` claim."""
 
     ADDRESS = "ana@example.org"
     MAPPING = {"MAP_CLAIM_TO_MODEL": {"mail": "email"}}
@@ -730,22 +859,28 @@ class TestClaimMappedOntoTheEmailField(TestCase):
                     )
 
     def test_a_missing_flag_follows_the_server_settings(self):
-        """REQUIRE_VERIFIED_EMAIL refuses it. CHECK_EMAIL_VERIFIED alone
-        passes it, as login does."""
+        """With the opt-out, REQUIRE_VERIFIED_EMAIL refuses it.
+        CHECK_EMAIL_VERIFIED alone passes it, as login does."""
         claims = {"mail": self.ADDRESS}
         for server, expected in (
             ({"REQUIRE_VERIFIED_EMAIL": True}, (False, "email_unverified")),
             ({"CHECK_EMAIL_VERIFIED": True}, (True, "")),
         ):
             with self.subTest(server=server):
-                self.assertEqual(self._verify(server, claims, {}), expected)
+                self.assertEqual(self._verify(server, claims, _OPTED_OUT), expected)
 
     def test_a_verified_flag_or_no_server_check_passes(self):
-        """As login passes them."""
-        for server, verified in (({"REQUIRE_VERIFIED_EMAIL": True}, True), ({}, False)):
-            claims = {"mail": self.ADDRESS, "email_verified": verified}
+        """With the opt-out, as login passes them. The flag must cover the
+        address that matched, so the ``email`` claim must be that address."""
+        for server, claims in (
+            (
+                {"REQUIRE_VERIFIED_EMAIL": True},
+                {"mail": self.ADDRESS, "email": self.ADDRESS, "email_verified": True},
+            ),
+            ({}, {"mail": self.ADDRESS, "email_verified": False}),
+        ):
             with self.subTest(server=server):
-                self.assertEqual(self._verify(server, claims, {}), (True, ""))
+                self.assertEqual(self._verify(server, claims, _OPTED_OUT), (True, ""))
 
     def test_a_custom_email_field_ignores_the_server_settings(self):
         """Login applies the server settings only to the ``email`` field,

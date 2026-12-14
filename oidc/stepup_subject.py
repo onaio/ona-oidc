@@ -55,8 +55,8 @@ def subject_binding(
     the user pick another on a clash, and an identity provider may let anyone
     choose theirs.
 
-    An email binding is only as safe as the application's control over email
-    changes. A session that can set the account's email to an address the
+    An address binding is only as safe as the application's control over
+    address changes. A session that can set the account's email to an address the
     attacker holds at the provider then passes step-up with the attacker's own
     factor, so changing the email must itself require a step-up.
 
@@ -112,7 +112,7 @@ def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str
         candidates = {value for value in presented if _is_uuid_text(value)}
         wanted = str(expected)
     else:
-        is_email = _folds_case(claim, field)
+        is_email = compares_an_address(claim, field)
         candidates = {_comparable(value, is_email) for value in presented} - {None}
         wanted = _comparable(expected, is_email)
 
@@ -141,7 +141,7 @@ def is_email_field(field: Any) -> bool:
     return field == "email"
 
 
-def _folds_case(claim: str, field: str) -> bool:
+def compares_an_address(claim: str, field: str) -> bool:
     """Whether the binding compares an email address, which login looks up
     with ``email__iexact``. That is so for ``email`` and ``emails``, and for
     another claim read into the email field of the user model, such as
@@ -157,8 +157,7 @@ def _presented(claims: dict, claim: str) -> list:
     """The values of ``claim`` that can name the user.
 
     Blank addresses are dropped as login drops them, and ``email`` falls back
-    to ``emails`` as login does, for providers such as Azure AD B2C that send
-    only the list. Only the ``emails`` list names the user if any member
+    to ``emails`` as login does, for providers that send only the list. Only the ``emails`` list names the user if any member
     does. A list in another claim, such as a multivalued attribute, names
     nobody.
     """
@@ -192,14 +191,18 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
     """``value`` as text to compare, or None when it cannot name a user.
 
     Only the ASCII letters of an email address are lowercased, because login
-    looks it up without regard to case. :func:`_folds_case` tells which
+    looks it up without regard to case. :func:`compares_an_address` tells which
     bindings compare an address. Login does not trim an address, so this
     does not trim it. Other identifiers, such as ``sub``, can be
     case-sensitive, so they must match exactly.
     """
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
-    text = plain_text(value)
+    try:
+        text = plain_text(value)
+    except ValueError:
+        # An int of more than 4300 digits has no text form.
+        return None
     if not text.strip():
         return None
     return text.translate(_ASCII_LOWER) if is_email else text
@@ -208,13 +211,15 @@ def _comparable(value: Any, is_email: bool) -> Optional[str]:
 def verify_email_verified(
     auth_server: str, claims: dict, expected: Any, config: Optional[Mapping] = None
 ) -> Tuple[bool, str]:
-    """``(satisfied, reason)`` for whether an email binding can be trusted.
+    """``(satisfied, reason)`` for whether an address binding can be trusted.
 
-    ``expected`` is the value given to :func:`verify_subject`. For an
-    ``email`` or ``emails`` binding, by default ``expected`` must be the
-    token's ``email`` claim, and ``email_verified`` must be true.
-    ``email_verified`` covers only the ``email`` claim, so an address that
-    matched through the ``emails`` list is refused. Otherwise an identity
+    ``expected`` is the value given to :func:`verify_subject`. For a
+    binding that compares an address, by default ``expected`` must be the
+    token's ``email`` claim, and ``email_verified`` must be true. Such a
+    binding is ``email``, ``emails``, or another claim read into the email
+    field, such as ``upn``. ``email_verified`` covers only the ``email``
+    claim, so an address that matched through the ``emails`` list or
+    another claim is refused unless it is that claim. Otherwise an identity
     that holds the user's address unverified would pass
     :func:`verify_subject` with its own factor.
 
@@ -226,10 +231,9 @@ def verify_email_verified(
     ``expected``. A token with no ``email_verified`` passes unless the server
     sets ``REQUIRE_VERIFIED_EMAIL``.
 
-    For another claim read into the email field, such as ``upn``, only the
-    server settings apply, as login applies them. ``email_verified`` then
-    describes the ``email`` claim, not the claim that matched. A binding to
-    another field passes.
+    For ``sub`` or ``oid`` read into the email field, only the server
+    settings apply, as login applies them. A binding to another field
+    passes.
 
     When the server settings apply and ``OpenIDClient`` cannot read them,
     this refuses with ``client_unconfigured``. The ``oidc.E003`` system
@@ -239,10 +243,10 @@ def verify_email_verified(
     """
     config = config or {}
     claim, field = subject_binding(config)
-    by_email_claim = claim in ("email", "emails")
-    if not by_email_claim and not is_email_field(field):
+    by_address = compares_an_address(claim, field)
+    if not by_address and not is_email_field(field):
         return True, ""
-    if by_email_claim and config.get("REQUIRE_VERIFIED_EMAIL") is not False:
+    if by_address and config.get("REQUIRE_VERIFIED_EMAIL") is not False:
         matched_email = _is_the_email_claim(claims, expected)
         unverified = not matched_email or email_claim_is_unverified(claims, True)
     else:
@@ -256,7 +260,7 @@ def verify_email_verified(
             )
             return False, "client_unconfigured"
         unverified = _login_refuses(client, claims)
-        if by_email_claim and client.check_email_verified:
+        if by_address and client.check_email_verified:
             # The flag covers an address other than the one that matched.
             unverified = unverified or (
                 "email_verified" in claims and not _is_the_email_claim(claims, expected)

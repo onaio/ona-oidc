@@ -3,6 +3,7 @@
 from django.test import TestCase, override_settings
 from django.urls import resolve
 
+import oidc.checks as oidc_checks
 from oidc.checks import (
     check_step_up_accepts_no_auth_time,
     check_step_up_configuration,
@@ -11,6 +12,18 @@ from oidc.checks import (
 from oidc.stepup import build_step_up_url
 from tests.check_fixtures import _with_step_up
 from tests.stepup_fixtures import KEYCLOAK, SERVERS
+
+
+def _login_and_step_up(login_uri, step_up_uri):
+    """One server whose login and step-up callbacks are the given URIs."""
+    return {
+        "kc": {
+            **KEYCLOAK,
+            "REDIRECT_URI": login_uri,
+            "STEP_UP": {**KEYCLOAK["STEP_UP"], "REDIRECT_URI": step_up_uri},
+        }
+    }
+
 
 #: One bad setting in each row, with the setting that its error must name.
 #: For some rows the words also hold the rule that refuses the setting.
@@ -49,6 +62,16 @@ MISCONFIGURED = {
                 },
             }
         },
+    ),
+    "the login REDIRECT_URI with no path": (
+        "STEP_UP['REDIRECT_URI'] must not go to the login callback",
+        _login_and_step_up("https://app.example", "https://app.example/"),
+    ),
+    "the login REDIRECT_URI with spaces around it": (
+        "STEP_UP['REDIRECT_URI'] must not go to the login callback",
+        _login_and_step_up(
+            " https://app.example/auth/done ", "https://app.example/auth/done"
+        ),
     ),
     "a path below the login callback": (
         "STEP_UP['REDIRECT_URI']",
@@ -778,3 +801,18 @@ class TestStepUpConfigurationCheck(TestCase):
         takes all of them down."""
         self.assertEqual(check_step_up_demands_fresh_authentication(), [])
         self.assertEqual(check_step_up_accepts_no_auth_time(), [])
+
+    def test_no_check_raises_for_a_step_up_that_is_not_a_dict(self):
+        """Each check, not only the two above. oidc.E003 reports the block."""
+        checks = [
+            value
+            for name, value in vars(oidc_checks).items()
+            if name.startswith("check_") and callable(value)
+        ]
+        self.assertGreater(len(checks), 10)
+        for block in (True, 7, ["gold"], "gold"):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+            with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+                for check in checks:
+                    with self.subTest(block=block, check=check.__name__):
+                        self.assertIsInstance(check(None), list)

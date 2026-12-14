@@ -359,16 +359,19 @@ class TestStepUpCallbackMixin(TestCase):
             }
         }
     )
-    def test_a_claim_mapped_onto_the_email_field_follows_the_login_settings(self):
-        """Login refuses this token, so step-up refuses it too. A verified
-        flag passes, as it does for login."""
+    def test_a_claim_mapped_onto_the_email_field_needs_a_verified_email(self):
+        """An unverified flag is refused. A verified flag passes when the
+        ``email`` claim is the address that matched."""
         for verified, expected in (
             (False, (None, "email_unverified")),
             (True, ("granted:reveal", None)),
         ):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
             claims = self._fresh(
-                acr="gold", upn="ana@example.org", email_verified=verified
+                acr="gold",
+                upn="ana@example.org",
+                email="ana@example.org",
+                email_verified=verified,
             )
             with self.subTest(verified=verified):
                 self.assertEqual(self._complete(self._view(), claims, state), expected)
@@ -437,6 +440,12 @@ class TestStepUpCallbackMixin(TestCase):
                 "the mapped field is None",
                 {**block, "SUBJECT_CLAIM": "upn"},
                 {"upn": None},
+                (None, "subject_unverifiable"),
+            ),
+            (
+                "the mapped field is not text",
+                {**block, "SUBJECT_CLAIM": "upn"},
+                {"upn": 7},
                 (None, "subject_unverifiable"),
             ),
         ):
@@ -572,12 +581,14 @@ class TestStepUpCallbackMixin(TestCase):
     @override_settings(OPENID_CONNECT_AUTH_SERVERS={"login-only": {"STEP_UP": {}}})
     def test_no_step_up_server_is_reported_as_unavailable(self):
         """No server to redeem against is its own reason."""
-        result, reason = self._complete(
-            self._view(), self._fresh(), "unknown-state", auth_server=None
-        )
+        with self.assertLogs("oidc", "WARNING") as logs:
+            result, reason = self._complete(
+                self._view(), self._fresh(), "unknown-state", auth_server=None
+            )
 
         self.assertIsNone(result)
         self.assertEqual(reason, "step_up_unavailable")
+        self.assertIn("no auth server", logs.output[-1])
 
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_request_can_be_passed_in(self):

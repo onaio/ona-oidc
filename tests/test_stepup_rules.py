@@ -101,6 +101,20 @@ class TestIsHttpUrl(SimpleTestCase):
                 self.assertFalse(is_http_url(f"https://{host}./auth"))
                 self.assertIsNone(origin_of(f"https://{host}.:8443"))
 
+    def test_a_zone_id_or_port_zero_is_refused(self):
+        """No request can reach an IPv6 zone id or port 0. The same URL
+        without either passes."""
+        for good, bad in (
+            ("https://[fe80::1]/auth", "https://[fe80::1%25eth0]/auth"),
+            ("https://kc.example:8443/auth", "https://kc.example:0/auth"),
+        ):
+            with self.subTest(url=bad):
+                self.assertTrue(is_http_url(good))
+
+                accepted = is_http_url(bad)
+
+                self.assertFalse(accepted)
+
     def test_an_enum_member_is_refused(self):
         """str() and urlencode give "Url.KC" for a member of an enum that
         mixes in str, so the provider would not get the URL."""
@@ -123,6 +137,13 @@ class TestAsLevel(SimpleTestCase):
         for char in HIDDEN + PRINTED_BLANK:
             with self.subTest(char=char):
                 self.assertIsNone(as_level(f"go{char}ld"))
+
+    def test_a_number_too_long_to_write_as_text_is_no_level(self):
+        """Python refuses to write an int of more than 4300 digits as text. A
+        setting with one is not a level; it does not raise. A token cannot
+        hold one, because the JSON parser refuses it."""
+        self.assertEqual(as_level(10**10), "10000000000")
+        self.assertIsNone(as_level(10**5000))
 
 
 class TestOriginOf(SimpleTestCase):
@@ -202,3 +223,12 @@ class TestPromptProblem(SimpleTestCase):
         for prompt in (False, 0):
             with self.subTest(prompt=prompt):
                 self.assertIn("must be text", prompt_problem({"PROMPT": prompt}))
+
+    def test_none_in_any_case_is_refused(self):
+        """A provider can read ``NONE`` as ``none`` and show no prompt, so
+        the user would not prove a factor."""
+        for prompt in ("none", "NONE", "None", "login None"):
+            with self.subTest(prompt=prompt):
+                problem = prompt_problem({"PROMPT": prompt})
+
+                self.assertIn("must not include none", problem)

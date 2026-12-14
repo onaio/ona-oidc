@@ -6,7 +6,9 @@ import uuid
 from unittest.mock import patch
 
 from django.core.cache import cache
-from django.test import TestCase
+from django.core.management import call_command
+from django.db import OperationalError, transaction
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import override_settings
 
 from oidc.stepup_grants import _grant_key, grant_ttl, issue_grant, spend_grant
@@ -71,13 +73,14 @@ class TestGrants(TestCase):
             with self.subTest(subject=subject, audience=audience):
                 with self.assertRaises(ValueError):
                     issue_grant(subject, audience)
-        # The key is built from str(subject), so None would be "None".
+        # The key is built from the text of the subject, so None would be
+        # "None".
         grant = issue_grant("None", "reveal-key")
         self.assertFalse(spend_grant(None, "reveal-key", grant))
         self.assertTrue(spend_grant("None", "reveal-key", grant))
 
     def test_a_subject_is_text_an_int_or_a_uuid(self):
-        """The key is built from str(subject). A user object prints as its
+        """The key is built from the text of the subject. A user object prints as its
         display name, so two users with one name would share their grants."""
 
         class User:
@@ -111,6 +114,16 @@ class TestGrants(TestCase):
         self.assertFalse(spend_grant(True, "reveal-key", grant))
         self.assertTrue(spend_grant("True", "reveal-key", grant))
 
+    def test_an_int_subject_too_long_to_write_as_text_is_refused(self):
+        """Python refuses to write an int of more than 4300 digits as text.
+        Issue refuses it as it refuses any bad scope, and spend returns
+        False, as its contract says."""
+        with self.assertRaisesMessage(ValueError, "a grant needs"):
+            issue_grant(10**5000, "reveal-key")
+        self.assertFalse(spend_grant(10**5000, "reveal-key", "x" * 43))
+        grant = issue_grant(10**10, "reveal-key")
+        self.assertTrue(spend_grant(10**10, "reveal-key", grant))
+
     def test_an_audience_is_text(self):
         """An application names its action. An int or bytes audience is
         refused, so ``5`` and ``"5"`` cannot name one action by chance."""
@@ -141,6 +154,30 @@ class TestGrants(TestCase):
         grant = issue_grant(1, Action.REVEAL)
         self.assertFalse(spend_grant(1, "disable", grant))
         self.assertTrue(spend_grant(1, "reveal", grant))
+
+    def test_an_enum_subject_is_its_value(self):
+        """A grant issued to a member of an enum that mixes in str spends as
+        its value, as the session gives it."""
+
+        class Subject(str, enum.Enum):
+            ANA = "ana"
+
+        grant = issue_grant(Subject.ANA, "reveal-key")
+        self.assertTrue(spend_grant("ana", "reveal-key", grant))
+
+    def test_an_unreachable_cache_database_spends_nothing(self):
+        """The check of the database cache opens a connection. A database
+        that is down refuses the grant, rather than failing with a 500."""
+        grant = issue_grant(1, "reveal-key")
+        with (
+            self.assertLogs("oidc", "ERROR"),
+            patch(
+                "oidc.stepup_grants.cache_is_in_a_transaction",
+                side_effect=OperationalError,
+            ),
+        ):
+            self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
 
     def test_an_unreachable_cache_spends_nothing(self):
         """The gated action refuses, rather than failing with a 500."""
@@ -219,13 +256,19 @@ class TestGrants(TestCase):
             self.assertFalse(spend_grant(1, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
 
-    def test_a_colon_cannot_move_the_subject_audience_boundary(self):
-        """Unescaped, subject "1:x" with audience "y" and subject "1" with
-        audience "x:y" build the same key."""
-        grant = issue_grant("1:x", "y")
+    def test_a_subject_cannot_move_the_subject_audience_boundary(self):
+        """Joined with a colon, subject "1:x" with audience "y" and subject
+        "1" with audience "x:y" build the same key. Joined with nothing,
+        "ali" with "ce-reveal-key" and "alice" with "-reveal-key" do."""
+        for (subject, audience), (other_subject, other_audience) in (
+            (("1:x", "y"), ("1", "x:y")),
+            (("ali", "ce-reveal-key"), ("alice", "-reveal-key")),
+        ):
+            with self.subTest(subject=subject, other_subject=other_subject):
+                grant = issue_grant(subject, audience)
 
-        self.assertFalse(spend_grant("1", "x:y", grant))
-        self.assertTrue(spend_grant("1:x", "y", grant))
+                self.assertFalse(spend_grant(other_subject, other_audience, grant))
+                self.assertTrue(spend_grant(subject, audience, grant))
 
     def test_a_grant_spends_only_once(self):
         """The proof authorises one action. Reusable, it would let a single
@@ -388,3 +431,35 @@ class TestGrantsOnRedis(TestCase):
         TestGrants.test_two_racing_spenders_cannot_both_win
     )
     test_an_expired_grant_never_spends = TestGrants.test_an_expired_grant_never_spends
+
+
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "oidc_test_cache",
+        }
+    }
+)
+class TestGrantsInDatabaseCache(TransactionTestCase):
+    """Tests for function spend_grant with Django's database cache"""
+
+    def setUp(self):
+        call_command("createcachetable", verbosity=0)
+
+    def test_a_grant_spends_outside_a_transaction(self):
+        """The database cache commits each delete at once."""
+        grant = issue_grant(1, "reveal-key")
+
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
+
+    def test_a_grant_never_spends_inside_a_transaction(self):
+        """A rollback, such as of a view under ``ATOMIC_REQUESTS``, would
+        bring back the deleted grant, and the action could run again."""
+        grant = issue_grant(1, "reveal-key")
+
+        with self.assertLogs("oidc", "ERROR"), transaction.atomic():
+            spent = spend_grant(1, "reveal-key", grant)
+
+        self.assertFalse(spent)
+        self.assertTrue(spend_grant(1, "reveal-key", grant))

@@ -37,8 +37,7 @@ SUBSTITUTE = SafeExceptionReporterFilter.cleansed_substitute
 # The SSO header carries the library's bearer JWT, and the CSRF middleware
 # puts the CSRF cookie in META. Django's rule does not match these names. The
 # other headers are here too, so that a project that changes
-# ``hidden_settings`` still hides them, and so that a header name in lower
-# case, which Django's rule does not get, is hidden.
+# ``hidden_settings`` still hides them.
 _HIDDEN_META_KEYS = frozenset(
     {
         "HTTP_SSO",
@@ -103,7 +102,8 @@ def redact_uri(uri: str) -> str:
 def redact_text(text: str) -> str:
     """``text`` as a URI or as a query. Servers and proxies copy the request
     line into many headers and variables, such as ``REQUEST_URI``,
-    ``X-Original-URI`` or ``Referer``."""
+    ``X-Original-URI`` or ``Referer``. It finds a hidden name only as a query
+    parameter, so text in another format, such as JSON, is not redacted."""
     if not holds_secret(text):
         return text
     head, separator, _ = text.partition("?")
@@ -223,9 +223,10 @@ def meta_header_name(key) -> Optional[str]:
 
 def is_named_pair(value) -> bool:
     """A ``(name, value)`` tuple, such as an item of a ``parse_qsl`` result
-    or of ``request.GET.items()``. It holds what a dict entry holds."""
+    or of ``request.GET.items()``, or the same pair as a list, as after a
+    JSON round trip. It holds what a dict entry holds."""
     return (
-        type(value) is tuple
+        type(value) in (tuple, list)
         and len(value) == 2
         and isinstance(value[0], (str, bytes, bytearray))
     )
@@ -281,6 +282,8 @@ def redact_cause(cause):
 
 
 def redirect_summary(response) -> str:
-    """A redirect response, whose repr shows the URL with its query."""
-    url = redact_uri(response.url)
+    """The type, status and URL of a redirect response, with each
+    credential in the query or the fragment hidden. Its repr would show
+    the whole URL."""
+    url = redact_text(response.url)
     return f"<{type(response).__name__}: {response.status_code} {url!r}>"

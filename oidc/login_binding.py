@@ -39,7 +39,7 @@ def state_cache_key(state: str) -> str:
     return f"{_STATE_CACHE_PREFIX}{state}"
 
 
-# Login bindings (RFC 9700 §4.4, login CSRF). Each browser carries a
+# Login bindings (RFC 9700 §4.7, login CSRF). Each browser carries a
 # random identifier in an HttpOnly cookie, one per response mode. A
 # login start records its state's digest in the shared cache under
 # that identifier. The callback checks that the echoed state is
@@ -62,7 +62,7 @@ _LOGIN_BINDING_HANDOFF_TTL = 60
 
 
 def _state_digest(state: str) -> str:
-    return hashlib.sha256(state.encode("utf-8")).hexdigest()
+    return hashlib.sha256(state.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def login_browser_cookie_name(response_mode: str) -> str:

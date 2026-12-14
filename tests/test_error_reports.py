@@ -4,6 +4,7 @@ import html
 import re
 import sys
 import uuid
+from collections import namedtuple
 from collections.abc import Mapping
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
@@ -182,15 +183,23 @@ class TestCallbackErrorReports(SimpleTestCase):
         for source, pairs in (
             ("parse_qsl", parse_qsl(query)),
             ("GET.items", list(RequestFactory().get(f"/cb?{query}").GET.items())),
+            # A JSON round trip turns each pair into a list.
+            ("list pairs", [list(pair) for pair in parse_qsl(query)]),
+            ("tuple of pairs", tuple(parse_qsl(query))),
         ):
             with self.subTest(source=source):
-                self.assertIn(("code", self.code), pairs)
+                self.assertIn(self.code, [value for _, value in pairs])
 
                 report = rendered_report(request, CallbackExceptionReporter, pairs)
 
                 self.assertNotIn(self.code, report)
                 self.assertNotIn(self.state, report)
                 self.assertIn(lang, report)
+                # Only a list or tuple subclass shows its type name.
+                self.assertNotIn("&lt;list:", report)
+                self.assertNotIn("&lt;tuple:", report)
+                if source == "list pairs":
+                    self.assertIn(f"[&#x27;lang&#x27;, &#x27;{lang}&#x27;]", report)
 
     def test_a_hidden_name_in_a_meta_dict_in_a_frame_is_redacted(self):
         """Django hides a META value whose name contains TOKEN, such as the
@@ -426,16 +435,39 @@ class TestCallbackErrorReports(SimpleTestCase):
 
     def test_a_form_post_callback_report_hides_the_code_and_state(self):
         """A provider that returns with form_post puts both in the POST
-        parameters."""
+        parameters. Other fields stay."""
+        lang = f"lang-{uuid.uuid4().hex}"
         request = RequestFactory().post(
-            "/stepup/callback", {"code": self.code, "state": self.state}
+            "/stepup/callback", {"code": self.code, "state": self.state, "lang": lang}
         )
+        request.exception_reporter_filter = SafeExceptionReporterFilter()
+        self.assertIn(self.code, rendered_report(request, ExceptionReporter))
         request.exception_reporter_filter = CallbackExceptionReporterFilter()
 
         report = rendered_report(request, CallbackExceptionReporter)
 
         self.assertNotIn(self.code, report)
         self.assertNotIn(self.state, report)
+        self.assertIn(lang, report)
+
+    @override_settings(
+        DEFAULT_EXCEPTION_REPORTER_FILTER=(
+            "oidc.error_reports.CallbackExceptionReporterFilter"
+        )
+    )
+    def test_a_report_with_no_request_hides_the_code_in_the_error_text(self):
+        """Django makes a report with no request for a logged error that
+        has none. The report still renders."""
+        try:
+            raise RuntimeError(f"/stepup/callback?code={self.code}&lang=sw")
+        except RuntimeError:
+            reporter = CallbackExceptionReporter(None, *sys.exc_info())
+
+        report = reporter.get_traceback_text()
+
+        self.assertIn("RuntimeError", report)
+        self.assertIn("lang=sw", report)
+        self.assertNotIn(self.code, report)
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="https://app.example"
@@ -542,6 +574,25 @@ class TestCallbackErrorReports(SimpleTestCase):
                     self.assertNotIn(value, report)
                 self.assertIn(shown, report)
 
+    def test_a_custom_cookie_in_a_frame_that_holds_request_cookies_is_hidden(
+        self,
+    ):
+        """A local that is ``request.COOKIES`` hides every value, also for a
+        cookie name that no rule knows, such as ``app_session``. The name
+        stays."""
+        secret = f"app-{uuid.uuid4().hex}"
+        request = RequestFactory().get(self.uri, HTTP_COOKIE=f"app_session={secret}")
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        self.assertEqual(request.COOKIES["app_session"], secret)
+        substitute = SafeExceptionReporterFilter.cleansed_substitute
+
+        report = html.unescape(
+            rendered_report(request, CallbackExceptionReporter, request.COOKIES)
+        )
+
+        self.assertNotIn(secret, report)
+        self.assertIn(f"'app_session': {substitute!r}", report)
+
     def test_proxy_copies_of_the_request_uri_are_redacted(self):
         """Proxies and servers copy the request line into other headers and
         variables, and the browser sends the page URL as ``Referer``. Each is
@@ -598,6 +649,8 @@ class TestCallbackErrorReports(SimpleTestCase):
             ("frozenset", frozenset(parse_qsl(query))),
             ("dict view", request.META.items()),
             ("urlsplit", urlsplit(f"https://app.example/cb?{query}")),
+            # Hidden by its field name: no text in it holds "code=".
+            ("namedtuple", namedtuple("Token", "code lang")(self.code, lang)),
             ("URL text", f"https://app.example/cb?{query}"),
             ("query text", query),
         ):

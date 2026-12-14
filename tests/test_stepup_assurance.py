@@ -9,6 +9,7 @@ from django.test.utils import override_settings
 
 from oidc.stepup import (
     AUTH_TIME_LEEWAY_SECONDS,
+    _auth_time_not_after_start,
     build_step_up_url,
     redeem_step_up,
     verify_assurance,
@@ -97,6 +98,24 @@ class TestVerifyAssurance(TestCase):
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
 
+    def test_an_auth_time_at_the_age_limit_satisfies(self):
+        """A sign-in exactly MAX_AUTH_AGE_SECONDS ago is still fresh."""
+        config = {**KEYCLOAK["STEP_UP"], "MAX_AUTH_AGE_SECONDS": 300}
+        with patch("oidc.stepup.time.time", return_value=10_300.0):
+            at_limit = verify_assurance({"acr": "gold", "auth_time": 10_000}, config)
+            past_limit = verify_assurance({"acr": "gold", "auth_time": 9_999}, config)
+            half_past = verify_assurance({"acr": "gold", "auth_time": 9_999.5}, config)
+
+        self.assertEqual(at_limit, (True, ""))
+        self.assertEqual(past_limit, (False, "auth_time_stale"))
+        self.assertEqual(half_past, (False, "auth_time_stale"))
+
+    def test_a_sign_in_later_in_the_start_second_is_refused(self):
+        """Whole seconds are compared, so a fraction later in the second in
+        which the flow started is still that second."""
+        self.assertTrue(_auth_time_not_after_start({"auth_time": 1000.7}, 1000.2, 0))
+        self.assertFalse(_auth_time_not_after_start({"auth_time": 1001}, 1000.2, 0))
+
     def test_an_auth_time_in_the_future_does_not_satisfy(self):
         """A time past the clock leeway cannot be a real sign-in."""
         satisfied, reason = verify_assurance(
@@ -131,11 +150,13 @@ class TestVerifyAssurance(TestCase):
         fresh time is not one. Python treats True as 1, which would give
         auth_time_stale. NaN compares false both ways, so it would pass
         every age check. The opt-out accepts only a token with no
-        auth_time, so it refuses these values too."""
+        auth_time, so it refuses these values too, also the falsy ones
+        that are not None."""
         now = int(time.time())
         for require in (True, False):
             config = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": require}
-            for value in (str(now), True, float("nan"), float("inf")):
+            values = (str(now), True, float("nan"), float("inf"), False, "", [], {})
+            for value in values:
                 with self.subTest(require=require, value=value):
                     satisfied, reason = verify_assurance(
                         {"acr": "gold", "auth_time": value}, config
@@ -249,6 +270,49 @@ class TestVerifyAssurance(TestCase):
                 self.assertEqual(len(logs.output), 1, logs.output)
                 self.assertIn(f"STEP_UP['{named}']", logs.output[0])
                 self.assertNotIn(other, logs.output[0])
+
+    def test_a_missing_claim_logs_the_names_the_token_carried(self):
+        """The log lists the claim names, so the settings can follow the
+        provider. It never logs a claim value."""
+        cases = (
+            ({"amr": ["totp"], "email": "a@example.com"}, "claim_absent"),
+            (
+                {"acr": "gold", "amr": ["totp"], "email": "a@example.com"},
+                "auth_time_absent",
+            ),
+        )
+        for claims, expected in cases:
+            with (
+                self.subTest(expected=expected),
+                self.assertLogs("oidc.stepup", "WARNING") as logs,
+            ):
+                result = verify_assurance(claims, KEYCLOAK["STEP_UP"])
+
+                self.assertEqual(result, (False, expected))
+                names = ", ".join(sorted(claims))
+                self.assertIn(f"claims: {names}", logs.output[-1])
+                self.assertNotIn("a@example.com", "".join(logs.output))
+                self.assertNotIn("totp", "".join(logs.output))
+
+    def test_a_claim_that_does_not_match_is_logged_without_its_value(self):
+        """CLAIM can name any claim, so its value can be personal data."""
+        config = {**KEYCLOAK["STEP_UP"], "CLAIM": "email"}
+        claims = {"email": "a@example.com", "auth_time": time.time()}
+        with self.assertLogs("oidc.stepup", "WARNING") as logs:
+            result = verify_assurance(claims, config)
+
+        self.assertEqual(result, (False, "claim_unmatched"))
+        self.assertIn("'email'", logs.output[-1])
+        self.assertNotIn("a@example.com", "".join(logs.output))
+
+    def test_a_claim_name_with_a_line_break_stays_on_one_log_line(self):
+        """The provider chooses the names, so a name cannot add a log line."""
+        claims = {"acr": "gold", "x\nWARNING forged": 1}
+        with self.assertLogs("oidc.stepup", "WARNING") as logs:
+            verify_assurance(claims, KEYCLOAK["STEP_UP"])
+
+        self.assertNotIn("\n", logs.output[-1])
+        self.assertIn("claims: acr, x\\nWARNING forged", logs.output[-1])
 
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)

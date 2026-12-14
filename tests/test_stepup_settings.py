@@ -290,6 +290,14 @@ BROKEN = {
             )
         ),
     ),
+    "an ISSUER that is the discovery URL in upper case": (
+        "ISSUER",
+        _case(
+            _with_server(
+                ISSUER="https://kc.example/realms/r/.WELL-KNOWN/openid-configuration"
+            )
+        ),
+    ),
     "an ISSUER with a query": (
         "ISSUER",
         _case(_with_server(ISSUER="https://t.b2clogin.com/t/v2.0/?p=b2c_1_x")),
@@ -382,6 +390,10 @@ BROKEN = {
         _case(_with_server(CLIENT_SECRET=1234)),
     ),
     "a SCOPE without openid": ("SCOPE", _case(_with_server(SCOPE="profile email"))),
+    "a SCOPE with openid only inside a value": (
+        "SCOPE",
+        _case(_with_server(SCOPE="openid_connect email")),
+    ),
     "a SCOPE that is a list": ("SCOPE", _case(_with_server(SCOPE=["openid", "email"]))),
     "a SCOPE with two spaces between values": (
         "SCOPE",
@@ -400,12 +412,28 @@ BROKEN = {
         _case(_with_server(PKCE_CODE_VERIFIER_LENGTH=" 64")),
     ),
     "a step-up server whose name is not text": (
-        "a name that is text, not 7",
+        "a name that is text and not blank, not 7",
         _case({"kc": KEYCLOAK, 7: KEYCLOAK}),
+    ),
+    "a step-up server whose name is empty": (
+        "a name that is text and not blank, not ''",
+        _case({"kc": KEYCLOAK, "": KEYCLOAK}),
+    ),
+    "a step-up server whose name is a space": (
+        "a name that is text and not blank, not ' '",
+        _case({"kc": KEYCLOAK, " ": KEYCLOAK}),
     ),
     "an endpoint claims query that is not JSON": (
         "AUTHORIZATION_ENDPOINT",
         _case(_with_server(AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=not%20json")),
+    ),
+    "an endpoint claims query nested past the recursion limit": (
+        "AUTHORIZATION_ENDPOINT",
+        _case(
+            _with_server(
+                AUTHORIZATION_ENDPOINT=f"{_KC_AUTH}?claims=" + "%5B" * 100_000
+            )
+        ),
     ),
     "an endpoint claims query that is a JSON list": (
         "AUTHORIZATION_ENDPOINT",
@@ -440,6 +468,9 @@ BROKEN = {
         _case(_with_step_up(PROMPT="login NONE")),
     ),
     "a PROMPT in capitals": ("STEP_UP['PROMPT']", _case(_with_step_up(PROMPT="LOGIN"))),
+    # create opens self-registration, where no one can prove a factor on
+    # the account that started the step-up.
+    "a PROMPT of create": ("STEP_UP['PROMPT']", _case(_with_step_up(PROMPT="create"))),
     "a PROMPT with a value that OpenID Connect does not define": (
         "STEP_UP['PROMPT']",
         _case(_with_step_up(PROMPT="login reauthenticate")),
@@ -488,6 +519,16 @@ BROKEN = {
             )
         ),
     ),
+    "an endpoint claims query whose values text is a level SATISFIED_BY lacks": (
+        "AUTHORIZATION_ENDPOINT",
+        _case(
+            _with_server(
+                AUTHORIZATION_ENDPOINT=_asking_for(
+                    {"id_token": {"acr": {"values": "silver"}}}
+                )
+            )
+        ),
+    ),
     "an endpoint claims query that asks for a level that is not text": (
         "AUTHORIZATION_ENDPOINT",
         _case(
@@ -508,7 +549,7 @@ BROKEN = {
 _TENANT = "5b3c6a3e-1f2d-4c5b-9a8e-0d1c2b3a4f5e"
 _B2C = "https://t.b2clogin.com/t.onmicrosoft.com"
 _ENTRA = f"https://login.microsoftonline.com/{_TENANT}"
-#: Entra ID asks for an authentication context in the claims query.
+#: An Entra ID authentication context asked for in the ID token.
 _ENTRA_CONTEXT = {"id_token": {"acrs": {"essential": True, "value": "c1"}}}
 
 
@@ -608,6 +649,19 @@ class TestDocumentedProviders(TestCase):
         )
 
 
+class TestServerSettings(TestCase):
+    """Tests for function step_up_problems with a server of the wrong type"""
+
+    def test_a_server_that_is_not_a_dict_has_no_step_up_block(self):
+        """A server value of the wrong type is read as an empty server."""
+        for value in ("kc", ["kc"], 5):
+            with (
+                self.subTest(value=value),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": value}),
+            ):
+                self.assertIn("there is no STEP_UP block", step_up_problems("kc"))
+
+
 class TestOneRuleList(TestCase):
     """The ``oidc.E003`` check and ``build_step_up_url`` read one list of
     rules. A server such as gunicorn runs no system checks, so the builder
@@ -698,14 +752,12 @@ class TestOneRuleList(TestCase):
             self.assertEqual(step_up_problems("kc"), [])
 
     def test_each_defined_prompt_value_is_accepted(self):
-        """OpenID Connect defines login, consent and select_account, and
-        the Initiating User Registration spec defines create. The positive
-        half of the PROMPT rows."""
+        """OpenID Connect defines login, consent and select_account. The
+        positive half of the PROMPT rows."""
         for prompt in (
             "login",
             "consent",
             "select_account",
-            "create",
             "login consent",
         ):
             with (
@@ -759,6 +811,7 @@ class TestOneRuleList(TestCase):
         for claims in (
             {"id_token": {"acr": {"essential": True, "value": "gold"}}},
             {"id_token": {"acr": {"values": ["gold"]}}},
+            {"id_token": {"acr": {"values": "gold"}}},
             {"id_token": {"acr": None, "email": {"value": "a@example.com"}}},
         ):
             endpoint = _asking_for(claims)
@@ -772,6 +825,17 @@ class TestOneRuleList(TestCase):
                 _, state = build_step_up_url("kc")
 
                 self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_a_blank_name_for_a_server_that_is_not_a_dict_is_not_a_name_problem(
+        self,
+    ):
+        """Only a server with step-up needs a usable name."""
+        with override_settings(**_case({"kc": KEYCLOAK, "": "not a dict"})):
+            messages = [error.msg for error in check_step_up_configuration()]
+
+        self.assertFalse(
+            [msg for msg in messages if "a name that is text" in msg], messages
+        )
 
     def test_a_list_of_issuers_is_accepted(self):
         """A multi-tenant Microsoft Entra ID app accepts the issuer of each

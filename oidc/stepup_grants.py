@@ -27,6 +27,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from oidc.utils import (
     add_to_cache,
+    cache_is_in_a_transaction,
     cache_problems,
     has_passed,
     is_token,
@@ -71,7 +72,11 @@ def _scope_is_valid(subject: Any, audience: Any) -> bool:
         return False
     if not isinstance(audience, str):
         return False
-    return all(plain_text(value).strip() for value in (subject, audience))
+    try:
+        return all(plain_text(value).strip() for value in (subject, audience))
+    except ValueError:
+        # An int past Python's limit on digits cannot be written as text.
+        return False
 
 
 def _grant_key(subject: Any, audience: str, grant: str) -> str:
@@ -121,8 +126,8 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
     False when the grant is absent, malformed, expired, already spent, or
     minted for another subject or audience, when ``subject`` is not text, an
     int or a UUID, when ``audience`` is not text, when the cache cannot be
-    reached, and when
-    :func:`oidc.utils.cache_problems` refuses the cache.
+    reached, when :func:`oidc.utils.cache_problems` refuses the cache, and
+    when the database cache is not in autocommit mode.
 
     The delete is what makes the grant single-use. ``cache.delete`` reports
     whether it removed anything, so of two requests racing on one grant
@@ -137,6 +142,12 @@ def spend_grant(subject: Any, audience: str, grant: Optional[str]) -> bool:
         return False
     key = _grant_key(subject, audience, grant)
     try:
+        if cache_is_in_a_transaction():
+            logger.error(
+                "step-up: could not spend a grant: the database cache is not in "
+                "autocommit mode"
+            )
+            return False
         record = cache.get(key)
         if record is None or not cache.delete(key):
             return False

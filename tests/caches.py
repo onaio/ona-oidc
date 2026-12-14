@@ -77,8 +77,8 @@ class SilentSetFailureCache(LocMemCache):
 
 class RefusedWriteCache(LocMemCache):
     """
-    Stores nothing. ``add`` reports the failure, as Redis and Memcached
-    backends do when the server refuses the write.
+    Stores nothing. ``add`` reports the failure, as a Memcached backend
+    does when the server refuses the write.
     """
 
     def add(self, *args, **kwargs):

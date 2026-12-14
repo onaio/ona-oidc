@@ -5,12 +5,15 @@ import secrets
 import time
 from collections.abc import Mapping
 from typing import Any, Iterable, List, Optional
+from urllib.parse import unquote_plus
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.cache.backends.db import DatabaseCache
 from django.core.cache.backends.dummy import DummyCache
 from django.core.exceptions import ImproperlyConfigured
+from django.db import connections, router
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.module_loading import import_string
@@ -196,18 +199,56 @@ def cache_problems() -> List[str]:
     that it does not make.
 
     With ``default_noreply``, pymemcache reports success for an ``add`` or a
-    ``delete`` without waiting for the server. Two requests could then both
-    spend one grant or redeem one state. The dummy cache reports success and
-    stores nothing, so every step-up fails after the user proves a factor.
+    ``delete`` without waiting for the server, and so does pylibmc with the
+    ``_noreply`` behavior. pylibmc's ``buffer_requests`` confirms a
+    ``delete`` before it sends it. Two requests could then both spend one
+    grant or redeem one state. The dummy cache reports success and stores
+    nothing, so every step-up fails after the user proves a factor.
     """
     caches = getattr(settings, "CACHES", {}) or {}
     options = caches.get("default", {}).get("OPTIONS") or {}
     problems = []
     if isinstance(options, Mapping) and options.get("default_noreply"):
         problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
+    behaviors = options.get("behaviors") if isinstance(options, Mapping) else None
+    if isinstance(behaviors, Mapping):
+        problems.extend(
+            f"CACHES['default'] must not set OPTIONS['behaviors'][{name!r}]"
+            for name in ("_noreply", "buffer_requests")
+            if behaviors.get(name)
+        )
     if default_cache_is(DummyCache):
         problems.append("CACHES['default'] must store entries, not be a DummyCache")
     return problems
+
+
+def add_query(endpoint: str, names: Iterable[str], query: str) -> str:
+    """``endpoint`` with the encoded ``query`` added to the query that it has.
+
+    RFC 6749 section 3.1 forbids a parameter more than once, so a parameter of
+    the endpoint whose decoded name is in ``names`` is dropped. The other
+    parameters of the endpoint stay as written, and a fragment stays at the
+    end.
+    """
+    names = set(names)
+    head, hash_mark, fragment = endpoint.partition("#")
+    path, _, endpoint_query = head.partition("?")
+    kept = [
+        segment
+        for segment in endpoint_query.split("&")
+        if segment and unquote_plus(segment.partition("=")[0]) not in names
+    ]
+    return f"{path}?{'&'.join([*kept, query])}{hash_mark}{fragment}"
+
+
+def cache_is_in_a_transaction() -> bool:
+    """Whether the default cache is Django's database cache and its write
+    database is not in autocommit mode, such as in a transaction. A rollback
+    brings back each entry that the cache deleted since the last commit."""
+    if not default_cache_is(DatabaseCache):
+        return False
+    alias = router.db_for_write(cache.cache_model_class)
+    return not connections[alias].get_autocommit()
 
 
 def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:

@@ -7,7 +7,8 @@ identity-provider knowledge, not application policy:
 
 * No two providers answer the same way. Keycloak emits ``acr``, WSO2 answers
   with ``amr`` (an array of authenticator names, not RFC 8176 values), and
-  Azure AD B2C with ``tfp`` (a user-flow name). Measured on WSO2 Identity
+  Azure AD B2C with ``tfp`` or ``acr`` (a user-flow name, by a tenant
+  setting). Measured on WSO2 Identity
   Server 7.3.0, a TOTP sign-in gives ``["BasicAuthenticator", "totp"]``.
   Other versions and authenticators can differ, so read the names from a
   decoded token. The claim is configuration for that reason.
@@ -34,7 +35,7 @@ import time
 from collections.abc import Mapping
 from html import escape
 from typing import Any, Callable, Optional, Tuple
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.core.cache import cache
@@ -57,7 +58,16 @@ from oidc.stepup_rules import (
 )
 from oidc.stepup_settings import server_settings, step_up_problems
 from oidc.stepup_subject import subject_binding, verify_email_verified
-from oidc.utils import CacheWriteFailed, add_to_cache, has_passed, is_token, new_token
+from oidc.utils import (
+    CacheWriteFailed,
+    add_query,
+    add_to_cache,
+    cache_is_in_a_transaction,
+    cache_problems,
+    has_passed,
+    is_token,
+    new_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,8 +147,19 @@ def _read_state(key: str) -> Any:
 
 def _delete_state(key: str) -> Optional[bool]:
     """Whether the delete removed the state, or None when the cache cannot
-    be reached."""
+    be reached or cannot make the delete durable, as for a grant in
+    :func:`oidc.stepup_grants.spend_grant`."""
+    problems = cache_problems()
+    if problems:
+        logger.error("step-up: could not delete the state: %s", problems[0])
+        return None
     try:
+        if cache_is_in_a_transaction():
+            logger.error(
+                "step-up: could not delete the state: the database cache is not "
+                "in autocommit mode"
+            )
+            return None
         return bool(cache.delete(key))
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.error("step-up: could not delete the state (%s)", type(error).__name__)
@@ -167,8 +188,8 @@ def build_step_up_url(
     ``context`` is opaque to this module and handed back by
     :func:`redeem_step_up`. Callers use it to carry what the redirect cannot,
     because the provider returns to a URL, not to the control the user clicked.
-    It must be a mapping that the cache can pickle. A falsy context is
-    stored as ``{}``.
+    It must be a mapping that the cache can pickle. ``None`` is stored as
+    ``{}``.
 
     :raises ValueError: when ``context`` is not a mapping, or the cache
         cannot pickle it. Also for each setting that the ``oidc.E003``
@@ -329,13 +350,7 @@ def _with_query(endpoint: str, params: dict) -> str:
     :func:`_checked_settings` refuses a query that sets a step-up parameter.
     A parameter in both keeps the value from ``params``.
     """
-    parts = urlsplit(endpoint)
-    kept = [
-        (name, value)
-        for name, value in parse_qsl(parts.query, keep_blank_values=True)
-        if name not in params
-    ]
-    return urlunsplit(parts._replace(query=urlencode([*kept, *params.items()])))
+    return add_query(endpoint, params, urlencode(list(params.items())))
 
 
 # Hides the code, the state and the PKCE verifier from error reports.
@@ -354,7 +369,8 @@ def redeem_step_up(
     level. An application completes a step-up with ``complete_step_up``.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
-    ``storage_failed`` when the cache cannot be reached, ``code_absent``,
+    ``storage_failed`` when the cache cannot be reached or cannot make the
+    delete of the state final, ``code_absent``,
     ``client_unconfigured``, ``exchange_failed``, ``nonce_mismatch``,
     ``auth_time_invalid``, ``auth_time_stale`` or the reason that
     ``check_context`` returned. The state is spent before the exchange, so a
@@ -544,7 +560,7 @@ def _exchange(
             type(error).__name__,
         )
         return None, "exchange_failed"
-    return claims or {}, None
+    return claims, None
 
 
 def _auth_time(claims: dict) -> Optional[float]:
@@ -561,7 +577,8 @@ def _auth_time_is_invalid(claims: dict) -> bool:
     if auth_time is None or _is_finite_number(auth_time):
         return False
     logger.warning(
-        "step-up: auth_time is a %s, not a finite number", type(auth_time).__name__
+        "step-up: auth_time is not a finite number (type %s)",
+        type(auth_time).__name__,
     )
     return True
 
@@ -587,12 +604,13 @@ def _auth_time_skew(config: dict) -> int:
 
 
 def _auth_time_not_after_start(claims: dict, started_at: float, skew: int) -> bool:
-    """Whether ``auth_time`` is not after the second in which the flow
-    started, less ``skew`` seconds.
+    """Whether the second of ``auth_time`` is not after the second in which
+    the flow started, less ``skew`` seconds.
 
     Providers send ``auth_time`` in whole seconds and measure ``max_age``
-    in whole seconds. Keycloak 26 and WSO2 IS 7.3 reuse the session of the
-    last login, with no prompt, in the second in which the flow starts. A
+    in whole seconds. Keycloak 26 reuses the session of the last login,
+    with no prompt, in the second in which it started. WSO2 IS 7.3 does so
+    for one second after it. A
     person cannot sign in with a password and a code in that second, so an
     ``auth_time`` in it is refused. A token with no ``auth_time`` gives
     False. :func:`_state_is_well_formed` has checked ``started_at``.
@@ -600,7 +618,7 @@ def _auth_time_not_after_start(claims: dict, started_at: float, skew: int) -> bo
     auth_time = _auth_time(claims)
     if auth_time is None:
         return False
-    return auth_time <= math.floor(started_at) - skew
+    return math.floor(auth_time) <= math.floor(started_at) - skew
 
 
 def _claim_matches(value: Any, accepted: Tuple[str, ...]) -> bool:
@@ -624,6 +642,12 @@ def _satisfied_by(config: dict) -> Tuple[str, ...]:
         return ()
 
 
+def _claim_names(claims: dict) -> str:
+    """The names in ``claims``, never their values, so that a log shows the
+    settings that suit the provider."""
+    return ", ".join(repr(name)[1:-1] for name in sorted(claims))
+
+
 def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether ``claims`` prove a fresh factor.
 
@@ -642,18 +666,23 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     if not accepted:
         return False, "claim_unconfigured"
     if name not in claims:
-        logger.warning("step-up: %r absent from the provider's token", name)
+        logger.warning(
+            "step-up: %r absent from the provider's token; claims: %s",
+            name,
+            _claim_names(claims),
+        )
         return False, "claim_absent"
 
     value = claims[name]
     if not _claim_matches(value, accepted):
-        logger.warning("step-up: %r was %r, none of %r", name, value, accepted)
+        logger.warning("step-up: %r did not match any accepted assurance level", name)
         return False, "claim_unmatched"
 
-    # Freshness is checked apart from strength. An old authentication can satisfy
-    # a level, and then step-up does not protect the action. A deployment whose provider will not return auth_time can
-    # opt out. Freshness then depends only on the provider's policy. The
-    # opt-out accepts no auth_time, not one that is not a finite number.
+    # Freshness is checked apart from strength. An old authentication can
+    # satisfy a level, and then step-up does not protect the action. A
+    # deployment whose provider will not return auth_time can opt out.
+    # Freshness then depends only on the provider's policy. The opt-out
+    # accepts no auth_time, not one that is not a finite number.
     if _auth_time_is_invalid(claims):
         return False, "auth_time_invalid"
     if config.get("REQUIRE_AUTH_TIME") is False:
@@ -661,7 +690,9 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
 
     auth_time = _auth_time(claims)
     if auth_time is None:
-        logger.warning("step-up: the token has no auth_time")
+        logger.warning(
+            "step-up: the token has no auth_time; claims: %s", _claim_names(claims)
+        )
         return False, "auth_time_absent"
     age = time.time() - auth_time
     max_age = _max_auth_age(config)

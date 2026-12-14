@@ -154,7 +154,17 @@ system check and `build_step_up_url` refuse a server without it. Without the `is
 check, a user of another tenant who holds the user's address could pass
 step-up with their own factor. A list of issuers does not bind a user to
 one tenant. Each listed tenant can issue a token for any address that its
-admins set. So bind `sub` or `oid`, or list only tenants that you trust.
+admins set. A `sub` or `oid` value is unique only within its issuer, so
+binding it alone does not bind the tenant. With a list, store the issuer
+of each account, and override `expected_subject` to return `None` when
+`claims["iss"]` is not that issuer. Step-up then refuses with
+`subject_unverifiable`. Otherwise list only tenants that you trust.
+The same applies when an account can step up through separate auth-server
+entries, each with one issuer. The state binds the callback to the entry
+that started the flow, but the default `expected_subject` reads only the
+local value. Compare the issuer there, or start the flow on the entry of
+the account's stored issuer. The `oidc.W013` system check warns when the
+step-up servers accept more than one issuer in total.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
 setting.
@@ -199,30 +209,31 @@ addresses in `emails`, or if `MAP_CLAIM_TO_MODEL` maps another claim
 onto `email`.
 
 By default, step-up identifies the user by the claim that
-`MAP_CLAIM_TO_MODEL` maps onto the `email` field, or else by `email` and
-`emails`. Step-up compares an address without regard to the case of
-ASCII letters. Other letters must match exactly. For example, the Kelvin
-sign U+212A does not match `k`, because login's `email__iexact` on
-PostgreSQL does not match them. This applies to `email` and `emails`, and
-to any other claim that step-up reads into the `email` field, such as
-`upn`. As login does, step-up
-ignores the user model's `EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the claim must
-be the canonical text of the UUID: lower case, with hyphens, such as
-`0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
-as upper case, braces, a `urn:uuid:` prefix or no hyphens. `sub` and
-`oid` are opaque identifiers, so they must match exactly, also when they
-are read into the email field. Other claims, read into other fields, must
-match exactly too. A list
-value names the user only in `emails`. In any other claim, a list names
-nobody. When both `email` and `emails` map onto the
-field, step-up reads `email`, which falls back to `emails`. When another
-claim maps onto the field too, step-up reads the claim of the last such
-entry in `MAP_CLAIM_TO_MODEL`. Login instead keeps the value of the
-mapped claim that comes last in the token, so the two can differ. When
-more than one claim maps onto the field, set `SUBJECT_CLAIM` to choose
-the claim yourself. Do not map `emails` onto `email`. Login then puts the list in
-the `email` field and drops it, because it is not a string. Without a
-mapping, login and step-up read `email` and fall back to `emails`.
+`OPENID_CONNECT_VIEWSET_CONFIG["MAP_CLAIM_TO_MODEL"]` maps onto the `email`
+field, or else by `email` and `emails`. Step-up compares an address without
+regard to the case of ASCII letters. Other letters must match exactly. For
+example, the Kelvin sign U+212A does not match `k`, because login's
+`email__iexact` on PostgreSQL does not match them. This applies to `email`
+and `emails`, and to any other claim that step-up reads into the `email`
+field, such as `upn`. As login does, step-up ignores the user model's
+`EMAIL_FIELD`. Step-up does not trim an address. For a `UUIDField`, the
+claim must be the canonical text of the UUID: lower case, with hyphens, such
+as `0f8fad5b-d9cb-469f-a165-70867728950e`. Step-up refuses other forms, such
+as upper case, braces, a `urn:uuid:` prefix or no hyphens. `sub` and `oid`
+are opaque identifiers, so they must match exactly, also when they are read
+into the email field. Other claims, read into other fields, must match
+exactly too. A list value names the user only in `emails`. In any other
+claim, a list names nobody. Do not map `emails` onto `email` (see below). If
+both `email` and `emails` map onto the field, step-up reads `email`, which
+falls back to `emails`. When another claim maps onto the field too, step-up
+reads the claim of the last such entry in `MAP_CLAIM_TO_MODEL`, and leaves
+out `emails` when `email` is mapped. Login
+instead keeps the value of the mapped claim that comes last in the token, so
+the two can differ. When more than one claim maps onto the field, set
+`SUBJECT_CLAIM` to choose the claim yourself. A mapping of `emails` onto
+`email` makes login put the list in the `email` field and drop it, because
+it is not a string. Without a mapping, login and step-up read `email` and
+fall back to `emails`.
 
 Step-up reads only the ID token. When the ID token has no address, login
 reads the address from the UserInfo endpoint, but step-up does not. Thus
@@ -236,42 +247,40 @@ attacker holds at the provider then passes every step-up with the
 attacker's own factor. So a change to a user's email must itself require a
 step-up.
 
-When the claim is `email` or `emails`, step-up makes two checks, whatever
-the login settings are. The address that matched must be the `email`
-claim. And `email_verified` must be `true`, or the string `"true"` in any
-case, with or without spaces around it. Otherwise step-up refuses with
-`email_unverified`. `email_verified` covers only the `email` claim, so a
-match in the `emails` list is refused. Without this check, an attacker
-with the user's session could pass step-up as a provider account that
-holds the user's address, with their own factor. Providers that omit the
-claim, such as Microsoft Entra ID, and providers that send only `emails`,
-such as Azure AD B2C, fail this check. Set `REQUIRE_VERIFIED_EMAIL` to
-`False` in the server's `STEP_UP` block only for a provider that proves
-address ownership in a different way. Step-up then applies the server's
-`CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`. Both are off by
-default. With the defaults, the opt-out turns off all checks of the
-address, and an unverified address at the provider passes step-up. When
-the server checks, step-up refuses a token with an `email_verified` claim
-if the address that matched is not the `email` claim. The flag then covers
-a different address. Login does not make this check. A token with no
-`email_verified` claim passes with `CHECK_EMAIL_VERIFIED` alone, and fails
-with `REQUIRE_VERIFIED_EMAIL`. Thus only `REQUIRE_VERIFIED_EMAIL` makes
-sure that the address that matched is verified, for an `email` or an
-`emails` binding. With it, a provider that sends only `emails`, such as
-Azure AD B2C, fails step-up. The `oidc.W006` system check warns when the
-opt-out is set and the server does not set `REQUIRE_VERIFIED_EMAIL`.
-Build each step-up callback on `StepUpCallbackMixin`. Its
-`complete_step_up` makes this check, and it also checks the subject and
-the assurance level. A callback that calls only `verify_email_verified`
-does not make the other checks.
+When step-up compares an address, it makes two checks, whatever the login
+settings are. That is so for `email` and `emails`, and for another claim
+read into the `email` field, such as `upn`. The address that matched must be
+the `email` claim. And `email_verified` must be `true`, or the string
+`"true"` in any case, with or without spaces around it. Otherwise step-up
+refuses with `email_unverified`. `email_verified` covers only the `email`
+claim, so a match in the `emails` list or in `upn` is refused unless it is
+the `email` claim. Without this check, an attacker with the user's session
+could pass step-up as a provider account that holds the user's address, with
+their own factor. Providers that omit the claim, such as Microsoft Entra ID
+with a `upn` binding, and providers that send the address only in
+`emails` fail this check. Set `REQUIRE_VERIFIED_EMAIL` to `False` in the
+server's `STEP_UP` block only for a provider that assigns the address and
+proves that the user owns it in a different way, so that users cannot choose
+or change it. Step-up then applies the server's `CHECK_EMAIL_VERIFIED` and
+`REQUIRE_VERIFIED_EMAIL`. Both are off by default. With the defaults, the
+opt-out turns off all checks of the address, and an unverified address at
+the provider passes step-up. When the server checks, step-up refuses a token
+with an `email_verified` claim if the address that matched is not the
+`email` claim. The flag then covers a different address. Login does not make
+this check. A token with no `email_verified` claim passes with
+`CHECK_EMAIL_VERIFIED` alone, and fails with `REQUIRE_VERIFIED_EMAIL`. Thus
+only `REQUIRE_VERIFIED_EMAIL` makes sure that the address that matched is
+verified, for a binding that compares an address. With it, a provider that
+sends the address only in `emails` fails step-up. The `oidc.W006`
+system check warns when the binding compares an address, the opt-out is
+set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Build each step-up callback on
+`StepUpCallbackMixin`. Its `complete_step_up` makes this check, and it also
+checks the subject and the assurance level. A callback that calls only
+`verify_email_verified` does not make the other checks.
 
-When another claim maps onto the `email` field, such as `upn`, step-up
-applies the server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL`
-as login does. The `REQUIRE_VERIFIED_EMAIL` setting in the `STEP_UP`
-block has no effect on it. `email_verified` covers only the `email` claim,
-so it does not prove that the user holds the address in the other claim.
-Bind such a claim only when the provider assigns it and users cannot
-change it.
+When `sub` or `oid` is read into the `email` field, step-up always applies
+the server's settings, as login does, because these claims are not
+addresses.
 
 ### Step-up authentication
 
@@ -285,31 +294,34 @@ names on every step-up.
 tells how to do this for Keycloak, WSO2 Identity Server, Azure AD B2C and
 Microsoft Entra ID.
 
-Step-up always uses the authorization code flow with S256 PKCE, whatever
-the server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD`
-are. It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be
-an int or text of digits, such as `"64"`, from 43 to 128. For the default,
-leave the setting out. Step-up refuses `None`. The server needs an `AUTHORIZATION_ENDPOINT`, a
-`TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are absolute http or https
-URLs, and the provider client must allow the code flow. The server must
-also set `ISSUER` (see [ID token validation](#id-token-validation)). The
-callback gets the keys that verify the ID token from `JWKS_ENDPOINT`.
-Each URL must have a valid host, no user name or password, and no space
-or hidden character anywhere. The `oidc.E003` system check and
-`build_step_up_url` refuse a URL that does not obey these rules. A hidden
-character is one that shows as nothing, such as a control character, a
-zero-width space, a byte order mark, a variation selector or a Hangul
-filler. A host that ends with a dot, such as `kc.example.`, is not valid.
-The rules for a host apply also to `ISSUER`, to the step-up
+Step-up always uses the authorization code flow with S256 PKCE, whatever the
+server's `RESPONSE_TYPE`, `USE_PKCE` and `PKCE_CODE_CHALLENGE_METHOD` are.
+It uses the server's `PKCE_CODE_VERIFIER_LENGTH`, which must then be an int
+or text of digits, such as `"64"`, from 43 to 128. For the default, leave
+the setting out. Step-up refuses `None`. The server needs an
+`AUTHORIZATION_ENDPOINT`, a `TOKEN_ENDPOINT` and a `JWKS_ENDPOINT` that are
+absolute http or https URLs, and the provider client must allow the code
+flow. The server must also set `ISSUER` (see [ID token
+validation](#id-token-validation)). The callback gets the keys that verify
+the ID token from `JWKS_ENDPOINT`. Each URL must have a valid host, no user
+name or password, and no space or hidden character anywhere. The `oidc.E003`
+system check and `build_step_up_url` refuse a URL that does not obey these
+rules. A hidden character is one that shows as nothing, such as a control
+character, a zero-width space, a byte order mark, a variation selector or a
+Hangul filler. A host that ends with a dot, such as `kc.example.`, is not
+valid. The rules for a host apply also to `ISSUER`, to the step-up
 `REDIRECT_URI` and to the popup origin.
 
 Step-up accepts `http`. But the `oidc.W011` system check warns when an
-endpoint, an `ISSUER` entry or the step-up `REDIRECT_URI` uses `http` with
-a host other than `localhost`, an address in `127.0.0.0/8` or `::1`. Plain
-http sends the code, the PKCE verifier and the client secret in clear
-text. A network attacker can also change the keys from `JWKS_ENDPOINT`,
-and then sign an ID token. Silence `oidc.W011` only on a network that no
-attacker can reach.
+endpoint, an `ISSUER` entry, the step-up `REDIRECT_URI` or
+`STEP_UP_POPUP_ORIGIN` uses `http` with a host other than `localhost`, an
+address in `127.0.0.0/8` or `::1`. Plain http sends the code, the PKCE
+verifier and the client secret in clear text. A network attacker can also
+change the keys from `JWKS_ENDPOINT`, and then sign an ID token. The
+callback posts the grant to the popup origin, so an attacker can read the
+grant from an http opener. The check does not read the
+`step_up_popup_origin` of a view, so use https there too. Silence
+`oidc.W011` only on a network that no attacker can reach.
 
 The code exchange sends the login settings of the server, so step-up
 checks them too. `CLIENT_ID` must be text that is not empty. When
@@ -325,17 +337,40 @@ seconds. The name of a server with a `STEP_UP` block must be text that is
 not blank, because the state stores it.
 
 The query of `AUTHORIZATION_ENDPOINT` can keep other parameters, such as
-the Azure AD B2C user flow `p`, and step-up adds its own. Step-up merges a
+the Azure AD B2C user flow `p`, and step-up adds its own. Login sends
+this query too, as written, except for each parameter with the name of a
+login parameter. Login compares these names exactly. Login also keeps a
+fragment of the endpoint, after its parameters. Thus a `claims` query in
+the endpoint also applies to each sign-in. To ask for the claim only at
+step-up, give step-up an auth server of its own. Step-up merges a
 `claims` parameter. It must occur only once, in lower case, as a JSON
 object. Its `id_token` member, if any, must be an object. When it asks
-for a value of `CLAIM`, with `value` or `values`, `SATISFIED_BY` must hold
-each value. The provider sends the value that the query asks for, so
-another value would fail each step-up with `claim_unmatched`. For
-example, Microsoft Entra ID asks for an authentication context with
+for a value of `CLAIM`, with `value` or `values`, `SATISFIED_BY` must
+hold each value. The provider sends the value that the query asks for,
+so another value would fail each step-up with `claim_unmatched`. For
+example, a request for a Microsoft Entra ID authentication context in the
+ID token would be
 `{"id_token":{"acrs":{"essential":true,"value":"c1"}}}`, and
-`SATISFIED_BY` must then hold `"c1"`. The query must not set a
-parameter that step-up sends. It also must not set a parameter that makes
-the provider ignore the step-up parameters. Names are compared in any
+`SATISFIED_BY` must then hold `"c1"`. Microsoft lists `acrs` as an
+optional claim, and each token type is opted in on its own. Opt in to
+`acrs` and `auth_time` for the ID token. Entra ID can ignore the request
+for `auth_time`. Without the opt-in, step-up can then fail with
+`auth_time_absent`. Assign a Conditional Access policy
+to the authentication context. That policy must require the factor.
+Without such a policy, Entra ID can send `acrs` with `c1` and no new
+factor. Microsoft does not document `max_age` for Entra ID, so also set
+`PROMPT` to `login`. Microsoft says that `prompt=login` makes the user
+enter credentials. It does not say that the user must also prove a new
+factor. A policy that requires multifactor authentication can thus accept
+the factor of the current session. In that policy, also set sign-in
+frequency to Every time. Microsoft says that Every time allows five
+minutes of clock skew, so that it does not prompt more often than once in
+five minutes. Thus a step-up within five minutes of the last sign-in can
+pass with no new factor. Before a rollout, do one step-up against your
+tenant and decode its ID token. It must hold `acrs` with `c1` and a new
+`auth_time`. The query must not set a parameter that step-up sends. It
+also must not set a parameter that makes the provider ignore the step-up
+parameters. Names are compared in any
 case. These parameters are `client_id`, `redirect_uri`, `scope`,
 `response_type`, `response_mode`, `state`, `nonce`, `code_challenge`,
 `code_challenge_method`, `prompt`, `max_age`, `acr_values`,
@@ -350,9 +385,10 @@ step-up.
 
 In `oidc.stepup`, in each other `oidc.stepup_` module, in
 `oidc.error_reports` and in `oidc.error_report_redaction`, only the names
-that this README documents are public API. Other module-level names can change in any release. Thus
-`verify_subject` in `oidc.stepup_subject` is not public. Build each step-up
-callback on `StepUpCallbackMixin`, which calls it.
+that this README documents are public API. Other module-level names can
+change in any release. Thus `verify_subject` in `oidc.stepup_subject` is not
+public. Build each step-up callback on `StepUpCallbackMixin`, which calls
+it.
 
 `oidc.stepup.subject_binding(config)` is public. It returns the
 `(claim, field)` pair that step-up compares to identify the user, for the
@@ -372,9 +408,10 @@ These names are public too:
   dict. It does not raise, and it does not check the block.
 - `oidc.stepup.verify_email_verified(auth_server, claims, expected,
   config=None)` returns `(True, "")` when the address that matched can be
-  trusted. `config` is the `STEP_UP` block. `None` is the same as `{}`. Else it returns `(False, "email_unverified")`, or
+  trusted. Else it returns `(False, "email_unverified")`, or
   `(False, "client_unconfigured")` when `OpenIDClient` cannot read the
-  settings. It does not check the subject or the assurance level. See
+  settings. `config` is the `STEP_UP` block, and `None` is the same as
+  `{}`. It does not check the subject or the assurance level. See
   [Verified email addresses](#verified-email-addresses).
 - `oidc.utils.CacheWriteFailed`, which `oidc.stepup.CacheWriteFailed`
   also gives, is a `RuntimeError`. `build_step_up_url` and `issue_grant`
@@ -403,16 +440,16 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment and no space or hidden character. It must not go to the login callback. |
-| `CLAIM` | Required. The token claim that names the factor, such as `acr`, `amr` or `tfp`. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
-| `SATISFIED_BY` | Required. A list, tuple or set of the claim values that are enough. Each is an int or text with no space or hidden character. |
-| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. |
-| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C. One or more of `login`, `consent`, `select_account` and `create`, in lower case, with one space between each. It must not include `none` in any case. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment, no backslash and no space or hidden character. It must not go to the login callback of any server, also after `APPEND_SLASH` adds a slash. |
+| `CLAIM` | Required. The token claim that tells how the user signed in, such as `acr`, `amr`, or `tfp` for the Azure AD B2C user flow. B2C sends `acr` only for older policies. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
+| `SATISFIED_BY` | Required. A list, tuple, set or frozenset of the claim values that are enough, with at least one value. Each is an int or text with no space or hidden character. Values are compared exactly. Azure AD B2C sends the `tfp` user-flow name in lower case, such as `b2c_1_mfa` for the flow `B2C_1_mfa`. Decode one token from your tenant and copy the value from it. |
+| `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keycloak does so. WSO2 Identity Server and Azure AD B2C ignore `max_age`. Microsoft does not document `max_age` for Microsoft Entra ID. Thus set `PROMPT` to `login` for these three providers. On Entra ID, also set sign-in frequency to Every time in the Conditional Access policy, as [Step-up authentication](#step-up-authentication) tells. On WSO2, also use an adaptive script that refuses `prompt=none` on the step-up path. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. That token has the old `auth_time`, so step-up refuses it with `auth_time_stale`. With `REQUIRE_AUTH_TIME` set to `False`, such a token with no `auth_time` passes with no new factor. The `oidc.W001` system check warns about a value above `0`. |
+| `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C or Microsoft Entra ID. On Entra ID, `login` makes the user enter credentials. Microsoft does not say that it also asks for a new factor. See the `MAX_AGE` row. One or more of `login`, `consent` and `select_account`, in lower case, with one space between each. It must not include `none` in any case, or `create`, which opens self-registration. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
 | `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
-| `AUTH_TIME_SKEW_SECONDS` | How many seconds before the second in which the flow started `auth_time` may be, in whole seconds less than `MAX_AUTH_AGE_SECONDS`. Default `0`: `auth_time` must be after the second in which the flow started. Providers measure `max_age` in whole seconds, so in that second they can reuse the last session with no prompt. A person cannot sign in with a factor in the same second. |
-| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with a missing or null `auth_time`. For a numeric `auth_time`, it also removes the maximum-age check (`MAX_AUTH_AGE_SECONDS`) and the check for a time more than 60 seconds in the future. Step-up still refuses an `auth_time` that is not a finite number, with `auth_time_invalid`. It also refuses an `auth_time` that is not after the second in which the flow started, less `AUTH_TIME_SKEW_SECONDS`, with `auth_time_stale`. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. `True` or `False` only. Unlike the login settings, text such as `"False"` is refused. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. As for `CLAIM`, step-up refuses a known claim in another case, such as `Email`. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`, or when the field is `USERNAME_FIELD` and the claim is not `sub`, `oid`, `email` or `emails`. The provider assigns `sub`, and Microsoft Entra ID assigns `oid`. See [Verified email addresses](#verified-email-addresses). |
+| `AUTH_TIME_SKEW_SECONDS` | Step-up subtracts this number of seconds from the second in which the flow started. `auth_time`, rounded down to a whole second, must be after the result. Whole seconds, less than `MAX_AUTH_AGE_SECONDS`. Default `0`: `auth_time` must be after the second in which the flow started. Providers measure `max_age` in whole seconds, so in that second they can reuse the last session with no prompt. A person cannot sign in with a factor in the same second. Also set it to the most that the provider clock can run behind this server. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with a missing or null `auth_time`. For a numeric `auth_time`, it also removes the maximum-age check (`MAX_AUTH_AGE_SECONDS`) and the check for a time more than 60 seconds in the future. Step-up still refuses an `auth_time` that is not a finite number, with `auth_time_invalid`. It also refuses an `auth_time`, rounded down to a whole second, that is not after the second in which the flow started, less `AUTH_TIME_SKEW_SECONDS`, with `auth_time_stale`. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. `True` or `False` only. Unlike the login settings, text such as `"False"` is refused. |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. As for `CLAIM`, step-up refuses a known claim in another case, such as `Email`. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`. It also warns when the claim is not `sub`, `oid`, `email` or `emails`, and the field is `USERNAME_FIELD` or is not `email`. Step-up cannot tell if the provider assigns or verifies such a claim. The provider assigns `sub`, and Microsoft Entra ID assigns `oid`. In Azure AD B2C, set the "Subject (sub) claim" token setting of each user flow to `ObjectID`. In a custom policy, send `objectId` as `sub`, with `<OutputClaim ClaimTypeReferenceId="objectId" PartnerClaimType="sub" />`. With "Not supported", `sub` does not name the user. Before you bind `sub`, decode the tokens of two test users and check that their `sub` values differ. Login does not store `sub` or `oid`. To bind one, store it in a field of your user model at each login, and fill it for existing users. Then set `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to that field. Or set `SUBJECT_CLAIM`, and override `expected_subject` to return the stored value. The field is then found as above. If it is not an attribute of your user model, `oidc.W005` warns. Silence it for this setup. Without a `MAP_CLAIM_TO_MODEL` entry that maps `sub` or `oid` onto the field, `SUBJECT_FIELD` alone is not enough: the claim then has the name of the field, no token has that claim, and each step-up fails with `subject_unverifiable`. Until you bind `sub` or `oid`, a provider that sends no `email_verified`, such as Azure AD B2C or Microsoft Entra ID, fails each step-up with the default `email` binding. WSO2 Identity Server must release `email_verified` to the client. Its `email` scope holds that claim. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. `True` or `False` only, as for `REQUIRE_AUTH_TIME`. |
 
 Step-up reads only these keys. The `oidc.W010` system check warns about
@@ -420,28 +457,37 @@ any other key in a `STEP_UP` block. For a misspelled key, the default of
 the correct key applies with no error.
 
 `STEP_UP_GRANT_TTL` sets how long a grant from `oidc.stepup_grants` lasts,
-from 1 to 86400 seconds. The default is 300. A time setting may be an int
+from 1 to 86400 seconds. The default is 300. A grant is bound to the user,
+not to the session, so it stays usable after a logout until it expires.
+A time setting may be an int
 or text of digits, such as `"300"`. `None` or `""` means the default.
 The `oidc.E003` system check refuses a bad value in any of these settings.
 The cache must be shared by every process, and it must confirm each write
 and delete. When the cache refuses a write, `build_step_up_url` and
 `issue_grant` raise `CacheWriteFailed`. Step-up trusts a write that the
-cache confirms, and does not read it back. Thus the dummy cache and the
-`default_noreply` option are refused, because they confirm a write or a
-delete that they do not make. The `oidc.E003` system check reports them,
+cache confirms, and does not read it back. Thus the dummy cache, the
+pymemcache `default_noreply` option and the pylibmc `_noreply` behavior
+are refused, because they confirm a write or a delete that they do not
+make. The pylibmc `buffer_requests` behavior is refused too, because it
+confirms a `delete` before it sends it, so two requests could both spend
+one grant. The `oidc.E003` system check reports them,
 and `build_step_up_url` raises `ValueError` for them. `issue_grant` raises
 `CacheWriteFailed`, and `spend_grant` returns `False`, so a server that
-runs no system checks issues and spends no grant with them.
+runs no system checks issues and spends no grant with them. The step-up
+callback refuses with `storage_failed` before the code exchange.
 
-The system checks of the cache, `oidc.W002` and `oidc.E003`, run only when
-a server has a `STEP_UP` block. An app that uses `oidc.stepup_grants`
-with no `STEP_UP` block thus gets no check of its cache. It must use a
+The system checks of the cache, `oidc.W002`, `oidc.W012` and
+`oidc.E003`, run only when a server has a `STEP_UP` block. An app that
+uses `oidc.stepup_grants` with no `STEP_UP` block thus gets no check of
+its cache. It must use a
 cache that every process shares and that confirms each write.
 
-Django's `RedisCache` with more than one `LOCATION` reads from a replica.
+Django's `RedisCache`, and `django-redis` with its default client, read
+from a replica when they have more than one `LOCATION`.
 A grant that the app spends at once after it issues it can then be absent
 from the replica, and the spend fails. Use one `LOCATION`, or a cache
-client that reads from the primary.
+client that reads from the primary. For the same reason, do not send the
+reads of a database cache to a read replica.
 
 `build_step_up_url` refuses each setting that `oidc.E003` refuses, with
 `ValueError`, before it stores a state. A server such as gunicorn does not
@@ -483,6 +529,19 @@ user must do the step-up again. Size the cache as
    `request.user`. `config` is the `STEP_UP` block of the server. Read the
    value from the server side, such as the user record. Never read it from
    `claims`, because a value from the token always matches the token.
+   If an account can step up through more than one issuer, compare the
+   verified `claims["iss"]` with the issuer stored for that user. This
+   applies to an `ISSUER` list and to separate auth-server entries. You can
+   also select a single-issuer auth server from the account's stored issuer
+   when you start the flow. Here, `oidc_issuer` stands for a field of your
+   user model:
+
+   ```python
+   def expected_subject(self, request, claims, config):
+       if claims.get("iss") != getattr(request.user, "oidc_issuer", None):
+           return None
+       return super().expected_subject(request, claims, config)
+   ```
 3. In the view, read `code` and `state` from the callback, and return
    `step_up_popup_callback(request, code, state)`. It calls
    `complete_step_up` and answers with the popup page. An application
@@ -516,26 +575,37 @@ user must do the step-up again. Size the cache as
    - `step_up_auth_server(request)` returns the server to complete
      against when the caller and the state name none. The default is
      `find_step_up_auth_server()`, or `""` when it gives `None`. Override
-     it to use another server for one view, or to select a server from
-     `request`.
+     it to select a server from `request`. A state from
+     `build_step_up_url` names its server, and that server comes first.
+     To force a server, pass `auth_server` to `complete_step_up`.
 4. Send the grant with the gated request in a header whose name contains
    `TOKEN`, for example `X-Step-Up-Token`. The header arrives in `META` as
    `HTTP_X_STEP_UP_TOKEN`, and Django error reports hide a `META` value
    whose name contains `TOKEN`. They show a header such as
-   `X-Step-Up-Grant`. The reporter in
-   [Credentials in error reports](#credentials-in-error-reports) also
-   hides a header whose name contains `GRANT`. Do not send the grant in the query string. Access
-   logs and error reports show the URL. Read the grant with
+   `X-Step-Up-Grant`. The reporter in [Credentials in error
+   reports](#credentials-in-error-reports) also hides a header whose name
+   contains `GRANT`. Do not send the grant in the query string. Access logs
+   and error reports show the URL. Read the grant with
    `request.headers.get("X-Step-Up-Token")`, and call
-   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. The action
-   must be text that is not blank. `issue_grant` raises `ValueError` for
-   another action, and `spend_grant` returns `False`. The subject is text,
-   an int or a UUID. An int subject and its decimal text are the same
-   subject, so `7` and `"7"` share their grants. A grant can be
-   spent once. Spend it before other work in the gated view. An error
-   report can show the view's variables, but a spent grant cannot be used
-   again. If the view must do other work first, decorate it with
-   `sensitive_variables()`.
+   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. The action must
+   be text that is not blank. `issue_grant` raises `ValueError` for another
+   action, and `spend_grant` returns `False`. The subject is text, an int or
+   a UUID. An int subject and its decimal text are the same subject, so `7`
+   and `"7"` share their grants. A grant can be spent once. Spend it before
+   other work in the gated view. An error report can show the view's
+   variables, but a spent grant cannot be used again. If the view must do
+   other work first, decorate it with `sensitive_variables()`. With the
+   database cache, `spend_grant` returns `False` when the cache database is
+   not in autocommit mode. Examples are a view under `ATOMIC_REQUESTS`, an
+   `atomic()` block and a Django `TestCase`. A rollback would bring back the
+   spent grant. The step-up callback also refuses with `storage_failed` in
+   that case, before the code exchange, because a rollback would bring back
+   the spent state. For a view that runs in a transaction, use a cache
+   outside the database, such as Redis. The `oidc.W012` system check warns
+   when the default cache is the database cache and its database sets
+   `ATOMIC_REQUESTS`. It cannot see an `atomic()` block in your own code.
+   With a cache outside the database, a rollback does not bring back a
+   spent grant, so the user proves the factor again.
 
 ```python
 import secrets
@@ -559,6 +629,8 @@ def start_step_up(request, action):
 
 
 class StepUpCallback(StepUpCallbackMixin, View):
+    http_method_names = ["get"]
+
     @sensitive_variables()
     def get(self, request):
         code = request.GET.get("code", "")
@@ -582,6 +654,16 @@ class StepUpCallback(StepUpCallbackMixin, View):
 
 `start_step_up` hides the binding, the context, the URL and the state
 from error reports. The URL holds the state.
+
+Give `start_step_up` an action that is text and not blank, such as
+`"reveal-key"`. `issue_grant` raises `ValueError` for any other action, and
+it runs only after the user proves a factor.
+
+The callback accepts only GET. Django sends a HEAD request to `get` and
+drops the response body. A HEAD request would thus spend the state, and
+the user would never get the grant. A Django REST framework viewset also
+sends HEAD to a `get` action, so leave `head` out of its
+`http_method_names`.
 
 A new flow replaces the binding, so only the latest flow in a session can
 complete. `start_step_up` stores the binding only after
@@ -610,8 +692,9 @@ These reasons tell the user to start a new flow:
   this session replaced it.
 - `code_absent`: the user cancelled at the provider, or the provider
   refused. The callback has no code, or a blank code.
-- `storage_failed`: the cache could not be reached, or did not store the
-  result.
+- `storage_failed`: the cache could not be reached, did not store the
+  result, or cannot make the delete of the state final. See the cache
+  rules above.
 - `exchange_failed`, `nonce_mismatch`: the provider refused the code, or
   its token is not for this flow.
 - `auth_time_stale`: the authentication is not after the second in which
@@ -627,13 +710,21 @@ These reasons tell the user to start a new flow:
 These reasons show a configuration problem. A new flow fails in the same
 way until you change the settings or the provider:
 
-- `step_up_unavailable`: no auth server has a `STEP_UP` block.
+- `step_up_unavailable`: no auth server has a `STEP_UP` block, or an
+  override of `step_up_auth_server` returned a blank value.
 - `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
 - `client_unconfigured`: `OpenIDClient` cannot read the login settings of
   the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.
   The `oidc.E003` system check reports them.
 - `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
-  `auth_time` in the ID token.
+  `auth_time` in the ID token. The `oidc.stepup` warning lists the names
+  of the claims that the token has, but not their values. For
+  `claim_absent`, use them to set `CLAIM`. For `auth_time_absent`,
+  configure the provider to send `auth_time`. Set `REQUIRE_AUTH_TIME` to
+  `False` only for a provider that never sends it and that asks for the
+  factor at each step-up. Sentry gets a warning as an event
+  only if the deployment sets the `event_level` of its
+  `LoggingIntegration` to `logging.WARNING` or lower.
 - `auth_time_invalid`: the provider sends an `auth_time` that is not a
   finite number. Examples are text and a JSON number too large for a
   float.
@@ -642,10 +733,15 @@ way until you change the settings or the provider:
 
 A reason in the first list can also show a configuration problem when it
 occurs again on each new flow. For `exchange_failed` or `auth_time_stale`,
-examine the provider client and its `max_age` support. For
+examine the provider client, its `max_age` support and the clocks of both
+servers. For
 `email_unverified`, examine whether the provider sends `email_verified`
 (see [Verified email addresses](#verified-email-addresses)). For
-`subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`.
+`subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`. An
+email address is compared with only its ASCII letters folded to lower
+case. A database lookup at login can fold other letters too, so an
+address such as `JOSÉ@example.org` can sign in to `josé@example.org` and
+then fail step-up. Store the address as the provider sends it.
 `verify_step_up_context` can also return reasons of its own.
 
 `on_step_up_verified` cannot refuse. Step-up counts each value that it
@@ -664,9 +760,12 @@ that posts the result to the opener. The opener is the page that opens
 the popup. Set `STEP_UP_POPUP_ORIGIN` to the origin of the opener, or set
 `step_up_popup_origin` on the view to use a different origin for that view.
 Each is an http or https URL with a valid host, no user name or password
-and no space or hidden character, such as `https://app.example`. Only the
+and no space or hidden character, such as `https://app.example`. Use
+https for a host that is not on this machine, as `oidc.W011` says. Only the
 origin of the URL is used. When the view sets `step_up_popup_origin`,
-the setting is not read. When the origin that applies is not such a URL,
+the view does not read the setting. But `build_step_up_url` and the
+`oidc.E003` system check still refuse a `STEP_UP_POPUP_ORIGIN` that is
+set and is not such a URL. When the origin that applies is not such a URL,
 `step_up_popup_callback` answers with a 500 error before it reads the
 state. The state stays
 unused and no hook runs. The `oidc.W004` system check warns when step-up
@@ -677,38 +776,38 @@ The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
 
 The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
 or `{"type": "oidc-step-up", "error": "<reason>"}`. `grant` is present only
-when `on_step_up_verified` returns a string that is not empty. Any window can post a message
-of that shape, so the opener must check that `event.origin` is the
-callback's origin and that `event.source` is the popup it opened. A forged
-grant fails on the server, but a page that only shows "verified" could
-show it when it is not true.
+when `on_step_up_verified` returns a string that is not empty. Any window
+can post a message of that shape, so the opener must check that
+`event.origin` is the callback's origin and that `event.source` is the popup
+it opened. A forged grant fails on the server, but a page that only shows
+"verified" could show it when it is not true.
 
 The opener also needs a compatible `Cross-Origin-Opener-Policy`. Django
 sends `same-origin` by default (see `SECURE_CROSS_ORIGIN_OPENER_POLICY`).
-With that policy on the opener, the popup can lose its opener when it
-goes to the identity provider. The callback page cannot restore the
-connection, so the popup closes and the result does not arrive. Serve the
-opener with a policy that keeps the connection, for example `same-origin-allow-popups`
+With that policy on the opener, the popup can lose its opener when it goes
+to the identity provider. The callback page cannot restore the connection,
+so the popup closes and the result does not arrive. Serve the opener with a
+policy that keeps the connection, for example `same-origin-allow-popups`
 when the provider uses `unsafe-none`.
 
 The callback page runs one inline script. The script gets its
-Content-Security-Policy nonce from `request.csp_nonce`, the attribute
-that django-csp sets. With django-csp, put the nonce in the `script-src`
-directive. If the request has no `csp_nonce`, or one that is not text,
-the script has no nonce, and a policy such as `script-src 'self'` blocks
-it. The popup then shows "You can close this window", and the opener
-gets no message. In that case, set `request.csp_nonce` in a middleware to the nonce that your
-Content-Security-Policy header uses. Or serve the callback path with a
-policy that lets the script run. A hash does not work, because the script
-contains the result.
+Content-Security-Policy nonce from `request.csp_nonce`, the attribute that
+django-csp sets. With django-csp, put the nonce in the `script-src`
+directive. If the request has no `csp_nonce`, or one that is not text, the
+script has no nonce, and a policy such as `script-src 'self'` blocks it. The
+popup then shows "You can close this window", and the opener gets no
+message. In that case, set `request.csp_nonce` in a middleware to the nonce
+that your Content-Security-Policy header uses. Or serve the callback path
+with a policy that lets the script run. A hash does not work, because the
+script contains the result.
 
-This example is for the opener. Call `stepUp` in the click handler. It opens the window before it waits for anything, because
-a browser can block a popup that opens after an `await`. `startFlow`
-sends a POST request with the CSRF token to your start view, and gives
-the provider URL. Do not give `noopener` or `noreferrer` to
-`window.open`. With them, the popup has no opener. Each call opens a new
-window. A fixed window name lets two step-ups share one popup, and one
-message then settles both.
+This example is for the opener. Call `stepUp` in the click handler. It opens
+the window before it waits for anything, because a browser can block a popup
+that opens after an `await`. `startFlow` sends a POST request with the CSRF
+token to your start view, and gives the provider URL. Do not give `noopener`
+or `noreferrer` to `window.open`. With them, the popup has no opener. Each
+call opens a new window. A fixed window name lets two step-ups share one
+popup, and one message then settles both.
 
 ```js
 const CALLBACK_ORIGIN = "https://app.example"; // origin of the step-up REDIRECT_URI
@@ -738,9 +837,14 @@ function stepUp(startFlow) {
       setTimeout(() => finish(reject, new Error("popup_closed")), 1000);
     }, 500);
     window.addEventListener("message", onMessage);
-    startFlow().then(
+    Promise.resolve().then(startFlow).then(
       (url) => {
         if (done || popup.closed) return;
+        if (typeof url !== "string") {
+          popup.close();
+          finish(reject, new Error("start_failed"));
+          return;
+        }
         popup.location.href = url;
       },
       (error) => { popup.close(); finish(reject, error); },
@@ -797,7 +901,7 @@ against the browser that started it. The callback only honours an
 authorization response whose echoed `state` was recorded for the
 browser it arrives in, so an attacker cannot replay a response
 captured in one browser into another to log a victim into the
-attacker's account (RFC 9700 §4.4).
+attacker's account (RFC 9700 §4.7).
 
 The browser is identified by a random, `HttpOnly` session cookie
 (`oidc_login_browser_form_post` or `oidc_login_browser_query`, one per
@@ -903,6 +1007,23 @@ report show the sign-in data the form carries. Sentry reads frame locals
 itself and ignores these markers, so hosts that use Sentry need their own
 scrubbing.
 
+Sentry also sends the request URL, the query string and most request
+headers, also with `send_default_pii=False`. Thus a Sentry event from a
+step-up callback holds the `code` and the `state`, and a request with a
+step-up grant header, such as `X-Step-Up-Grant`, holds the grant. Remove
+them in a `before_send` hook: `request.url`, `request.query_string`, and
+the grant header in `request.headers`. `oidc.error_report_redaction`
+has `redact_uri` and `redact_text`, which you can use in that hook.
+Sentry's Redis integration records each cache command, with its key, in
+a breadcrumb and a span. It does so also with `send_default_pii=False`.
+The step-up cache key ends with the state. With `send_default_pii=True`, the
+breadcrumb also holds the cached value, and the step-up record holds the
+PKCE verifier and the nonce. Remove the state from the keys in
+`breadcrumbs` and in spans, and keep `send_default_pii` off.
+Sentry does not pass performance traces to `before_send`. If tracing is
+on, also give the hook as `before_send_transaction`, because a trace of
+the callback holds the same query string.
+
 A provider that returns to a callback with GET puts the authorization code
 and the state in the query. When an error escapes the callback, for example
 from a step-up hook, Django's report shows them in the request URL, the GET
@@ -926,7 +1047,7 @@ value holds a query with one of these names, such as
 a fragment or in an HTML URL, where `&` is `&amp;`. They also replace them
 in each `META` value and request header that holds the URL or the query,
 such as `REQUEST_URI`, `X-Original-URI` or `Referer`. They do this only
-when `DEBUG` is off, as Django's filter does. They also hide each cookie
+when `DEBUG` is off. They also hide each cookie
 value, the `SSO` header, which holds the library's bearer token, the
 `CSRF_COOKIE` value in `META` and each header whose name contains `GRANT`,
 such as `X-Step-Up-Grant`. The report shows only the cookie names. A local
@@ -941,7 +1062,7 @@ every page, for example `state` in `/orders?state=pending`. In the
 traceback variables, they hide each variable with one of these names,
 except `csrfmiddlewaretoken`, in every frame of the traceback. This
 includes the frames of Django and of each library. A local
-such as an HTTP status `code` or an order `state` thus shows hidden too.
+such as an HTTP status `code` or an order `state` is thus hidden too.
 They also hide the value of each key with one
 of these names, and of the session cookie, the CSRF cookie and `SSO`. They
 do this in a dict, in another mapping such as `request.headers`, in a
@@ -952,8 +1073,9 @@ credentials. They do this also in sets, in dict views such as
 redirect response, and in text or bytes that hold a URL or a query. A
 sequence of another type, such as a `deque` or a form's `ErrorList`, shows
 as a list of its redacted items with the type, such as
-`<ErrorList: [...]>`. These show only their type: a dict values view, a
-mapping that cannot be read, and a value that the filter cannot read.
+`<ErrorList: [...]>`. These show only their type: a DRF serializer, whose
+repr shows the request data, a dict values view, a mapping that cannot be
+read, and a value that the filter cannot read.
 
 When the first item of a pair, or a key, holds a secret, the filter also
 hides the value. Thus the result of `build_step_up_url` shows neither the
@@ -963,7 +1085,10 @@ state in a variable after `url, state = build_step_up_url(...)`. Decorate
 each function that keeps the state in a variable with
 `sensitive_variables`, as `start_step_up` in
 [Add a step-up callback](#add-a-step-up-callback) does. A variable
-with the name `state` is hidden, but a variable such as `flow` is not.
+with the name `state` is hidden, but a variable such as `flow` is not. In
+the same way, the filter hides a grant in a header whose name contains
+`GRANT`, but elsewhere only under the name `grant`, so a variable such as
+`step_up_grant` is not hidden.
 
 In the settings section, the filter looks into each mapping as Django
 looks into a dict. Thus a key such as `CLIENT_SECRET` is hidden also in a
@@ -977,11 +1102,13 @@ Django shows it.
 
 The filter also does not find a credential in these shapes:
 
+- a name in another case, such as `CODE` or `Code`. Names are compared
+  exactly.
+
 - the text of a cookie header in a variable, such as
   `"sessionid=...; csrftoken=..."`
 - JSON text, such as `{"code": "..."}` or the text of a token response
-- a pair in a list of two items, such as `["code", "..."]`. A pair in a
-  tuple is found.
+- a pair in a subclass of `tuple` that is not a namedtuple
 - a key that is a tuple, such as `("code",)`
 - text that is percent-encoded more than three times
 - a dataclass or another object, as the paragraph above says
@@ -1142,13 +1269,51 @@ login while `USE_NONCES` is on. While it is off, such a subclass loses the
 `next` redirect that it stores under the nonce. Make the nonce with
 `new_token()`.
 
+### The token, JWKS and userinfo requests follow no redirect
+
+A 3xx answer from the token endpoint now fails the login, as an error
+status does. Before, `requests` followed it, and a 307 or 308 sent the
+code, the PKCE verifier and the client secret again to the new location.
+The JWKS and userinfo requests also follow no redirect now. Set each
+endpoint to its final URL.
+
+### New system check warnings
+
+`oidc.W007` now also warns about a binding to a claim other than `sub`,
+`oid`, `email` or `emails` that is not read into the `email` field.
+`oidc.W013` is new. It warns when the step-up servers accept more than one
+issuer. A deployment that runs `manage.py check --fail-level WARNING` fails
+on these warnings. Fix the setting, or silence the warning after you read
+its hint.
+
+### A `STEP_UP` block checks some login settings
+
+When a server gets a `STEP_UP` block, `oidc.E003` also checks the login
+settings that step-up reads, and refuses a bad value at startup:
+- `ISSUER` must be set. Login without step-up only warns when it is not.
+- `CLIENT_ID`, `CLIENT_SECRET` and `SCOPE` must be valid text.
+- Each time in `REQUESTS_TIMEOUT` must be at most 300 seconds.
+- `TOKEN_ENDPOINT` and `JWKS_ENDPOINT` must be absolute URLs.
+- `PKCE_CODE_VERIFIER_LENGTH` must be from 43 to 128.
+- The `AUTHORIZATION_ENDPOINT` query must not hold a reserved name.
+
+Fix these settings before you add the block.
+
+### `login()` drops reserved names from the endpoint query
+
+`login()` keeps a query in `AUTHORIZATION_ENDPOINT`, but drops a parameter
+with the name of a login parameter, or of a reserved one such as
+`code_challenge` that login does not send. To send such a parameter, use
+the setting that controls it, such as `USE_PKCE`.
+
 ### The PKCE helpers are public
 
 `OpenIDClient._generate_pkce_code_verifier` and
 `_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
 `generate_pkce_code_challenge`. The old names still work for one release.
-Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only the new names, so an
-override of an old name is no longer called. Rename such overrides.
+Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only
+the new names, so an override of an old name is no longer called. Rename
+such overrides.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 

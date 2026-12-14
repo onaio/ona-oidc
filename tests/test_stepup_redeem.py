@@ -232,8 +232,10 @@ class TestRedeemStepUp(ClearsCache, TestCase):
 
     def test_only_none_accepts_the_context(self):
         """A hook that returns a failed comparison, such as ``False``, must
-        not let the callback go on to the exchange."""
-        for refusal in (False, "", 0, [], {}):
+        not let the callback go on to the exchange. A refusal that is not
+        text, such as ``True``, is no reason, so the reason is
+        ``state_unbound``."""
+        for refusal in (False, "", 0, [], {}, True, 1, ["no"]):
             with self.subTest(refusal=refusal):
                 _, state = build_step_up_url("kc", context={"user": 1})
                 with patch.object(
@@ -289,10 +291,36 @@ class TestRedeemStepUp(ClearsCache, TestCase):
                 self.assertIn(f"could not {verb} the state (ConnectionError)", logged)
                 self.assertNotIn(state, logged)
                 self.assertEqual({record.exc_info for record in logs.records}, {None})
-                self.assertNotIn("unknown or expired", logged)
-                self.assertNotIn("already consumed", logged)
+                self.assertNotIn("unknown, expired or malformed", logged)
+                self.assertNotIn("already spent", logged)
         claims, _, reason = _redeem_with({"acr": "gold"}, "kc", state)
         self.assertIsNotNone(claims)
+
+    def test_a_delete_that_the_cache_cannot_make_durable_is_refused(self):
+        """A cache that confirms a delete that it does not make, or a database
+        cache in a transaction that can roll the delete back, cannot prove
+        that the state is spent. The callback refuses before the code
+        exchange and keeps the state."""
+        for target, value, logged in (
+            ("cache_problems", ["no acks"], "no acks"),
+            ("cache_is_in_a_transaction", True, "not in autocommit mode"),
+        ):
+            with self.subTest(target=target):
+                _, state = build_step_up_url("kc")
+                with (
+                    patch(f"oidc.stepup.{target}", return_value=value),
+                    patch("oidc.stepup._exchange") as exchange,
+                    self.assertLogs("oidc.stepup", "ERROR") as logs,
+                ):
+                    claims, _, reason = _redeem_with(
+                        {"acr": "gold"}, "kc", state, echo_nonce=False
+                    )
+
+                self.assertIsNone(claims)
+                self.assertEqual(reason, "storage_failed")
+                exchange.assert_not_called()
+                self.assertIn(logged, "\n".join(logs.output))
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
 
     def test_a_state_that_expires_during_the_context_check_is_refused(self):
         """Database, file and local-memory caches acknowledge the delete of an
@@ -512,8 +540,8 @@ class TestRedeemStepUp(ClearsCache, TestCase):
 
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
 class TestRedeemStepUpLogs(ClearsCache, TestCase):
-    """Each refusal of redeem_step_up logs one line that names the auth
-    server, and holds no state."""
+    """Each refusal of redeem_step_up below logs one line that names the
+    auth server, and holds no state."""
 
     def _logged(self, auth_server, state, claims=None, code="code", context=None):
         """The reason and the log lines of one redeem."""

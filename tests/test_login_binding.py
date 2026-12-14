@@ -1,6 +1,5 @@
 """Tests for module oidc.login_binding"""
 
-import os
 import sys
 import threading
 import time
@@ -15,6 +14,9 @@ from django.test.utils import override_settings
 
 from oidc.login_binding import (
     LOGIN_BINDING_MAX_AGE,
+    LOGIN_BINDING_SLOTS,
+    _login_binding_namespace,
+    _state_digest,
     check_login_binding_cache,
     claim_login_binding,
     has_login_binding,
@@ -25,7 +27,7 @@ from oidc.login_binding import (
     set_login_binding_timeout,
     state_cache_key,
 )
-from tests.caches import needs_test_redis
+from tests.caches import needs_test_redis, use_test_redis
 
 
 class StateCacheKeyTestCase(TestCase):
@@ -43,6 +45,17 @@ class StateCacheKeyTestCase(TestCase):
     def test_distinct_states_get_distinct_keys(self):
         """Two different states never share a cache key."""
         self.assertNotEqual(state_cache_key("state-1"), state_cache_key("state-2"))
+
+
+class StateDigestTestCase(TestCase):
+    """A state comes from the request, so it can be any Python text."""
+
+    def test_a_lone_surrogate_has_a_digest(self):
+        """A JSON body can carry one. Without a digest the callback gives a
+        500, not a refusal."""
+        self.assertEqual(len(_state_digest("\ud800")), 64)
+        self.assertFalse(has_login_binding(mint_login_browser_id(), "\ud800"))
+        self.assertNotEqual(_state_digest("\ud800"), _state_digest("\ud801"))
 
 
 class LoginBrowserCookieNameTestCase(TestCase):
@@ -113,6 +126,15 @@ class ClaimLoginBindingTestCase(TestCase):
         self.assertTrue(claim_login_binding(self.browser, "state-a"))
 
         self.assertTrue(has_login_binding(self.browser, "state-a"))
+
+    def test_a_second_claim_of_one_state_is_refused(self):
+        """A state binds once. A repeat claim takes no second slot."""
+        self.assertTrue(claim_login_binding(self.browser, "state-a"))
+
+        self.assertFalse(claim_login_binding(self.browser, "state-a"))
+        for i in range(LOGIN_BINDING_SLOTS - 1):
+            self.assertTrue(claim_login_binding(self.browser, f"state-{i}"))
+        self.assertFalse(claim_login_binding(self.browser, "state-full"))
 
     def test_claim_beyond_six_pending_is_rejected(self):
         """A seventh pending login is refused and not bound."""
@@ -312,6 +334,30 @@ class SetLoginBindingTimeoutTestCase(TestCase):
         with patch("time.time", return_value=now + 61):
             self.assertTrue(claim_login_binding(self.browser, "state-new"))
 
+    def _slot_expiry(self, state):
+        namespace = _login_binding_namespace(self.browser)
+        digest = _state_digest(state)
+        for slot in range(LOGIN_BINDING_SLOTS):
+            key = f"{namespace}:slot:{slot}"
+            if cache.get(key) == digest:
+                return cache._expire_info[cache.make_key(key)]
+        self.fail(f"no slot holds {state}")
+
+    def test_only_the_slot_of_this_login_gets_the_new_timeout(self):
+        """With two pending logins, the call moves the expiry of the slot
+        that holds this login and leaves the other slot as it was. Depends
+        on the LocMem cache of tests/settings.py."""
+        before_a = self._slot_expiry("state-a")
+        before_b = self._slot_expiry("state-b")
+        now = time.time()
+
+        with patch("time.time", return_value=now):
+            set_login_binding_timeout(self.browser, "state-b", 5)
+
+        self.assertEqual(self._slot_expiry("state-a"), before_a)
+        self.assertNotEqual(self._slot_expiry("state-b"), before_b)
+        self.assertAlmostEqual(self._slot_expiry("state-b"), now + 5, places=3)
+
     def test_missing_or_malformed_input_is_ignored(self):
         """Nothing changes, and nothing raises, for bad input."""
         for browser, state in (
@@ -371,6 +417,11 @@ class _ConcurrentClaimsMixin:
         for state, won in results.items():
             self.assertEqual(has_login_binding(browser, state), won)
 
+    def _start_round(self):
+        """Rounds start empty so no backend culls entries mid-round once it
+        reaches its entry limit."""
+        cache.clear()
+
     def _fill_then_free(self, browser, freed):
         for i in range(6):
             claim_login_binding(browser, f"p{i}")
@@ -381,9 +432,7 @@ class _ConcurrentClaimsMixin:
         """Simultaneous starts win at most six slots, and each winner is bound."""
         for round_ in range(self.ROUNDS):
             with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
+                self._start_round()
                 browser = mint_login_browser_id()
                 results = self._race(browser, [f"s{i}" for i in range(12)])
 
@@ -393,9 +442,7 @@ class _ConcurrentClaimsMixin:
         """Starts racing for freed slots leave pending logins bound."""
         for round_ in range(self.ROUNDS):
             with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
+                self._start_round()
                 browser = mint_login_browser_id()
                 self._fill_then_free(browser, (0, 2, 4))
 
@@ -409,9 +456,7 @@ class _ConcurrentClaimsMixin:
         """Of twelve simultaneous starts, exactly six win."""
         for round_ in range(self.ROUNDS):
             with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
+                self._start_round()
                 browser = mint_login_browser_id()
                 results = self._race(browser, [f"s{i}" for i in range(12)])
 
@@ -421,9 +466,7 @@ class _ConcurrentClaimsMixin:
         """Three freed slots go to exactly three of six racing starts."""
         for round_ in range(self.ROUNDS):
             with self.subTest(round=round_):
-                # Rounds start empty so no backend culls entries
-                # mid-round once it reaches its entry limit.
-                cache.clear()
+                self._start_round()
                 browser = mint_login_browser_id()
                 self._fill_then_free(browser, (0, 2, 4))
 
@@ -463,17 +506,11 @@ class RedisConcurrentClaimLoginBindingTestCase(_ConcurrentClaimsMixin, TestCase)
     """Tests for method claim_login_binding"""
 
     def setUp(self):
-        settings_override = override_settings(
-            CACHES={
-                "default": {
-                    "BACKEND": "django.core.cache.backends.redis.RedisCache",
-                    "LOCATION": os.environ["OIDC_TEST_REDIS_URL"],
-                }
-            }
-        )
-        settings_override.enable()
-        self.addCleanup(settings_override.disable)
-        cache.clear()
+        use_test_redis(self)
+
+    def _start_round(self):
+        """Redis does not cull entries, and each round has a new browser.
+        A clear would flush the whole test database."""
 
 
 ENFORCING_SERVERS = {"default": {"CLIENT_ID": "client"}}

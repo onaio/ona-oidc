@@ -13,6 +13,7 @@ from django.utils.datastructures import MultiValueDict
 from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
 from rest_framework.request import Request
+from rest_framework.serializers import BaseSerializer
 
 from oidc.error_report_redaction import (
     HIDDEN_NAMES,
@@ -58,7 +59,8 @@ def _is_container(value) -> bool:
 
 
 class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
-    """Hides callback credentials in ``META`` and in traceback variables.
+    """Hides callback credentials in ``META``, POST parameters, cookies and
+    traceback variables.
 
     Set it as ``DEFAULT_EXCEPTION_REPORTER_FILTER``, together with
     :class:`CallbackExceptionReporter`.
@@ -146,6 +148,9 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         if isinstance(value, BaseException):
             # Its repr shows its text, which can quote the callback URL.
             return ExceptionSummary(value)
+        if isinstance(value, BaseSerializer):
+            # Its repr shows the request data, such as a grant not yet spent.
+            return _not_shown(value)
         if isinstance(value, ValuesView):
             # A value without its key cannot show which rule applies.
             return _not_shown(value)
@@ -173,7 +178,8 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
             return self._cleanse_mapping(request, value, depth)
         if is_named_pair(value):
             key, item = value
-            return (redact_key(key), self._cleanse_entry(request, key, item, depth))
+            pair = (redact_key(key), self._cleanse_entry(request, key, item, depth))
+            return type(value)(pair)
         if is_namedtuple(value):
             return value._replace(
                 **{

@@ -30,6 +30,7 @@ from oidc.client import (
     OpenIDClient,
     TokenVerificationFailed,
     UserInfoRequestFailed,
+    _nonce_matches,
     state_cache_key,
 )
 from oidc.stepup import _step_up_state_key, build_step_up_url
@@ -430,6 +431,163 @@ class OpenIDClientTestCase(TestCase):
         self.assertIsInstance(result, HttpResponseRedirect)
         self.assertEqual(result.url, expected_url)
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": "https://example.com/authorize?"
+                "code_challenge=x&code_challenge_method=S256&p=B2C_1_signin",
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+                "USE_PKCE": False,
+            }
+        }
+    )
+    def test_login_drops_reserved_names_that_it_does_not_send(self):
+        """Without PKCE the callback sends no verifier, so a challenge in the
+        endpoint query would fail the exchange."""
+        result = OpenIDClient("default").login()
+
+        query = parse_qs(urlparse(result.url).query)
+        self.assertNotIn("code_challenge", query)
+        self.assertNotIn("code_challenge_method", query)
+        self.assertEqual(query["p"], ["B2C_1_signin"])
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": "https://example.com/authorize?p=B2C_1_signin",
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    @patch.object(secrets, "token_urlsafe")
+    def test_login_keeps_the_query_of_the_authorization_endpoint(
+        self, mock_token_urlsafe
+    ):
+        """Such as the Azure AD B2C user flow ``p``. The login parameters
+        follow it, after one ``?``."""
+        mock_token_urlsafe.return_value = "123"
+
+        result = OpenIDClient("default").login()
+
+        self.assertEqual(
+            result.url,
+            "https://example.com/authorize?p=B2C_1_signin&"
+            "client_id=client&"
+            "redirect_uri=http://localhost:8000/oidc/msft/callback&"
+            "scope=openid&"
+            "response_type=code&"
+            "response_mode=form_post&"
+            "state=123&"
+            "nonce=123",
+        )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": "https://example.com/authorize#signin",
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    @patch.object(secrets, "token_urlsafe")
+    def test_login_puts_its_parameters_before_a_fragment(self, mock_token_urlsafe):
+        """A browser does not send the fragment. Parameters after ``#``
+        would not reach the provider."""
+        mock_token_urlsafe.return_value = "123"
+
+        result = OpenIDClient("default").login()
+
+        self.assertEqual(
+            result.url,
+            "https://example.com/authorize?"
+            "client_id=client&"
+            "redirect_uri=http://localhost:8000/oidc/msft/callback&"
+            "scope=openid&"
+            "response_type=code&"
+            "response_mode=form_post&"
+            "state=123&"
+            "nonce=123#signin",
+        )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://example.com/authorize?p=B2C_1+signin&bare&x=%FF&"
+                    "client_id=other&client%5Fid=encoded&Client_ID=kept&"
+                ),
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    @patch.object(secrets, "token_urlsafe")
+    def test_login_sends_each_parameter_once(self, mock_token_urlsafe):
+        """OpenID Connect Core forbids a parameter more than once. A login
+        parameter replaces the same name in the endpoint query, and a
+        trailing ``&`` adds no empty pair. A name is compared after it is
+        decoded, and in its own case. The other parameters of the endpoint
+        stay as written."""
+        mock_token_urlsafe.return_value = "123"
+
+        result = OpenIDClient("default").login()
+
+        self.assertEqual(
+            result.url,
+            "https://example.com/authorize?p=B2C_1+signin&bare&x=%FF&"
+            "Client_ID=kept&"
+            "client_id=client&"
+            "redirect_uri=http://localhost:8000/oidc/msft/callback&"
+            "scope=openid&"
+            "response_type=code&"
+            "response_mode=form_post&"
+            "state=123&"
+            "nonce=123",
+        )
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                "CLIENT_ID": "client",
+                "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
+                "SCOPE": "openid",
+                "TOKEN_ENDPOINT": "https://example.com/oauth2/v2.0/token",
+                "REDIRECT_URI": "http://localhost:8000/oidc/msft/callback",
+                "RESPONSE_TYPE": "code",
+                "RESPONSE_MODE": "form_post",
+            }
+        }
+    )
+    def test_login_without_an_authorization_endpoint_is_improperly_configured(
+        self,
+    ):
+        """The error names the setting, rather than an AttributeError."""
+        with self.assertRaisesMessage(ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"):
+            OpenIDClient("default").login()
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")
@@ -637,6 +795,7 @@ class OpenIDClientTestCase(TestCase):
             params=None,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     @override_settings(
@@ -684,6 +843,7 @@ class OpenIDClientTestCase(TestCase):
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     def test_unknown_request_mode_is_rejected(self):
@@ -716,6 +876,37 @@ class OpenIDClientTestCase(TestCase):
                         "auth_code", request_mode=mode
                     )
         mock_requests_post.assert_not_called()
+
+    def test_an_empty_expected_nonce_matches_nothing(self):
+        """A missing stored nonce must not match an empty token nonce."""
+        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
+        self.assertFalse(_nonce_matches("", ""))
+
+    @patch.object(requests, "post")
+    def test_the_request_mode_argument_overrides_the_setting(self, mock_post):
+        """A ``request_mode`` argument wins over the server's mode, in both
+        directions."""
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {}
+        for setting, argument in (("form_post", "query"), ("query", "form_post")):
+            server = {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "REQUEST_MODE": setting,
+            }
+            with (
+                self.subTest(setting=setting),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS={"default": server}),
+            ):
+                mock_post.reset_mock()
+                client = OpenIDClient("default")
+                self.assertEqual(client.request_mode, setting)
+                client.retrieve_tokens_using_auth_code(
+                    "auth_code", request_mode=argument
+                )
+
+                sent = mock_post.call_args.kwargs
+                self.assertEqual(sent["data"] is None, argument == "query")
+                self.assertEqual(sent["params"] is None, argument == "form_post")
 
     def test_requests_timeout_setting(self):
         """``REQUESTS_TIMEOUT`` defaults to ``(5, 30)``. It takes a positive
@@ -761,6 +952,28 @@ class OpenIDClientTestCase(TestCase):
                     ImproperlyConfigured, "NONCE_CACHE_TIMEOUT"
                 ):
                     client_with(timeout)
+
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_follows_no_redirect(self, mock_requests_post):
+        """Requests sends the POST body again on a 307 or 308, with the code,
+        the verifier and the secret. A 3xx is a failed exchange."""
+        for status in (300, 301, 307, 308):
+            mock_requests_post.reset_mock()
+            mock_requests_post.return_value = MagicMock(
+                status_code=status,
+                headers={"Location": "http://evil.example/token"},
+                **{"json.return_value": {"id_token": "id_token"}},
+            )
+            with self.subTest(status=status), self.assertLogs("oidc", "ERROR"):
+                with self.assertRaises(TokenVerificationFailed):
+                    OpenIDClient("default").retrieve_tokens_using_auth_code(
+                        "auth_code"
+                    )
+
+                mock_requests_post.assert_called_once()
+                self.assertIs(
+                    mock_requests_post.call_args.kwargs["allow_redirects"], False
+                )
 
     @patch.object(requests, "post")
     def test_retrieve_tokens_sends_the_redirect_uri_it_is_given(
@@ -813,6 +1026,7 @@ class OpenIDClientTestCase(TestCase):
             params=None,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     def _assert_secret_not_exposed(self, mock_requests_post, logs, raised):
@@ -1019,6 +1233,7 @@ class OpenIDClientTestCase(TestCase):
             "https://example.com/oauth2/userinfo",
             headers={"Authorization": "Bearer access_token_value"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     @override_settings(
@@ -1046,6 +1261,14 @@ class OpenIDClientTestCase(TestCase):
                 "return_value": MagicMock(status_code=401)
             },
             "Userinfo response is not JSON": {"return_value": not_json},
+            "Userinfo request failed: status 307": {
+                "return_value": MagicMock(status_code=307)
+            },
+            "Userinfo response is not a JSON object": {
+                "return_value": MagicMock(
+                    status_code=200, **{"json.return_value": ["email"]}
+                )
+            },
         }
         for reason, outcome in cases.items():
             with self.subTest(reason):
@@ -1055,6 +1278,9 @@ class OpenIDClientTestCase(TestCase):
                 with self.assertRaises(UserInfoRequestFailed) as ctx:
                     OpenIDClient("default").retrieve_user_info("access_token_value")
                 self.assertEqual(str(ctx.exception), reason)
+                self.assertIs(
+                    mock_requests_get.call_args.kwargs["allow_redirects"], False
+                )
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
@@ -1070,8 +1296,63 @@ class OpenIDClientTestCase(TestCase):
 
         self.assertEqual(str(ctx.exception), "JWKS request failed: Timeout")
         mock_requests_get.assert_called_once_with(
-            "https://example.com/discovery/v2.0/keys", timeout=(5, 30)
+            "https://example.com/discovery/v2.0/keys",
+            timeout=(5, 30),
+            allow_redirects=False,
         )
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch.object(requests, "get")
+    def test_a_jwks_body_that_is_not_a_key_set_is_a_signing_key_failure(
+        self, mock_requests_get
+    ):
+        """Not a 500 at the login callback, which catches NoJSONWebKeyFound."""
+        deep = MagicMock(status_code=200)
+        deep.json.side_effect = RecursionError("maximum recursion depth")
+        not_json = MagicMock(status_code=200)
+        not_json.json.side_effect = ValueError("Expecting value")
+        for response in (
+            MagicMock(status_code=200, **{"json.return_value": [1, 2]}),
+            MagicMock(status_code=200, **{"json.return_value": {"keys": None}}),
+            MagicMock(status_code=200, **{"json.return_value": {"keys": "x"}}),
+            deep,
+            not_json,
+        ):
+            mock_requests_get.return_value = response
+            with self.subTest(response=response):
+                with self.assertRaises(NoJSONWebKeyFound):
+                    OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    def test_a_malformed_key_with_the_kid_is_a_signing_key_failure(self):
+        """Not a 500 at the login callback, which catches NoJSONWebKeyFound."""
+        token = jwt.encode({}, "secret", algorithm="HS256", headers={"kid": "k"})
+        client = OpenIDClient("default")
+        for key in (
+            {"kid": "k", "kty": "RSA", "n": 5, "e": "AQAB"},
+            {"kid": "k", "kty": "RSA", "n": ["a"], "e": "AQAB"},
+            {"kid": "k", "kty": "RSA", "n": "!!", "e": "AQAB"},
+            {"kid": "k", "kty": "EC", "crv": "P-256", "x": "AA", "y": "AA"},
+        ):
+            with (
+                self.subTest(key=key),
+                patch.object(client, "_retrieve_jwks_related_to_kid", return_value=key),
+                self.assertRaises(NoJSONWebKeyFound),
+            ):
+                client.verify_and_decode_id_token(token)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch.object(requests, "get")
+    def test_a_jwks_with_the_kid_still_returns_its_key(self, mock_requests_get):
+        """A key without a kid, or a member that is not an object, is skipped."""
+        mock_requests_get.return_value = MagicMock(
+            status_code=200,
+            **{"json.return_value": {"keys": ["x", {"n": 1}, {"kid": "kid"}]}},
+        )
+
+        key = OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
+
+        self.assertEqual(key, {"kid": "kid"})
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     def test_get_hash_algorithm(self):

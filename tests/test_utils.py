@@ -12,7 +12,8 @@ from django.core.cache import cache
 from django.core.cache.backends.dummy import DummyCache
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.exceptions import ImproperlyConfigured
-from django.test import TestCase
+from django.db import transaction
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import override_settings
 
 import jwt
@@ -20,8 +21,10 @@ from rest_framework.test import APIRequestFactory
 
 from oidc.utils import (
     CacheWriteFailed,
+    add_query,
     add_to_cache,
     authenticate_sso,
+    cache_is_in_a_transaction,
     cache_problems,
     default_cache_is,
     email_claim_is_unverified,
@@ -130,6 +133,7 @@ class TestAuthenticateSSO(TestCase):
 
 class TestGetLoginQueryParamAllowlist(TestCase):
     """Tests for function get_login_query_param_allowlist"""
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
@@ -169,6 +173,7 @@ class TestGetLoginQueryParamAllowlist(TestCase):
 
 class TestIsSafeLoginRedirect(TestCase):
     """Tests for function is_safe_login_redirect"""
+
     def setUp(self):
         self.factory = APIRequestFactory()
 
@@ -257,6 +262,7 @@ class TestIsSafeLoginRedirect(TestCase):
 
 class TestStrToBool(TestCase):
     """Tests for function str_to_bool"""
+
     def test_false_spellings_are_false(self):
         """Each false spelling, in any case and with padding, gives False."""
         for val in ["False", "false", "FALSE", "0", "no", "off", " false "]:
@@ -417,6 +423,22 @@ class TestCacheProblems(TestCase):
                 ["CACHES['default'] must not set OPTIONS['default_noreply']"],
             )
 
+    def test_pylibmc_behaviors_without_replies_are_a_problem(self):
+        """pylibmc's ``_noreply`` reports success for a delete that the server
+        did not confirm, and ``buffer_requests`` reports one that it has not
+        sent. Both are refused."""
+        for name in ("_noreply", "buffer_requests"):
+            for value, expected in ((True, 1), (False, 0)):
+                options = {"behaviors": {name: value}}
+                caches = {"default": {"BACKEND": _LOCMEM, "OPTIONS": options}}
+                with self.subTest(name=name, value=value):
+                    with override_settings(CACHES=caches):
+                        problems = cache_problems()
+
+                    self.assertEqual(len(problems), expected, problems)
+                    if expected:
+                        self.assertIn(name, problems[0])
+
     def test_a_dummy_cache_is_a_problem(self):
         """The dummy cache reports success and stores nothing."""
         with override_settings(CACHES={"default": {"BACKEND": _DUMMY}}):
@@ -545,6 +567,15 @@ class TestHasPassed(TestCase):
             with self.subTest(deadline=deadline):
                 self.assertTrue(has_passed(deadline))
 
+    def test_a_deadline_equal_to_now_has_passed(self):
+        """An entry is valid only before its deadline, not at it."""
+        deadline = 1_700_000_000.0
+
+        with patch("oidc.utils.time.time", return_value=deadline):
+            passed = has_passed(deadline)
+
+        self.assertTrue(passed)
+
     def test_an_infinite_deadline_has_passed(self):
         """A deadline that never comes would make an entry valid forever."""
         for deadline in (math.inf, -math.inf):
@@ -587,3 +618,56 @@ class TestTokens(TestCase):
         for case, value in refused.items():
             with self.subTest(case):
                 self.assertFalse(is_token(value))
+
+
+class CacheIsInATransactionTestCase(TransactionTestCase):
+    """Tests for function cache_is_in_a_transaction"""
+
+    _DATABASE_CACHE = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "oidc_test_cache",
+        }
+    }
+
+    def test_the_database_cache_is_in_a_transaction_only_in_an_atomic_block(self):
+        """Outside a block, each write commits at once."""
+        with override_settings(CACHES=self._DATABASE_CACHE):
+            outside = cache_is_in_a_transaction()
+            with transaction.atomic():
+                inside = cache_is_in_a_transaction()
+
+        self.assertFalse(outside)
+        self.assertTrue(inside)
+
+    def test_another_cache_is_never_in_a_transaction(self):
+        """A rollback does not change the local-memory cache."""
+        with transaction.atomic():
+            self.assertFalse(cache_is_in_a_transaction())
+
+
+class AddQueryTestCase(TestCase):
+    """Tests for function add_query"""
+
+    def test_the_query_is_added_after_the_query_of_the_endpoint(self):
+        """The parameters of the endpoint stay as written, with no empty pair
+        for a trailing ``&``. A fragment stays at the end."""
+        cases = (
+            ("https://idp/auth", "https://idp/auth?a=1"),
+            ("https://idp/auth?", "https://idp/auth?a=1"),
+            (
+                "https://idp/auth?p=B+1&bare&x=%FF&",
+                "https://idp/auth?p=B+1&bare&x=%FF&a=1",
+            ),
+            ("https://idp/auth#f", "https://idp/auth?a=1#f"),
+            ("https://idp/auth?p=1#f", "https://idp/auth?p=1&a=1#f"),
+        )
+        for endpoint, expected in cases:
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(add_query(endpoint, ["a"], "a=1"), expected)
+
+    def test_a_parameter_of_the_endpoint_with_a_given_name_is_dropped(self):
+        """The name is compared after it is decoded, in its own case."""
+        url = add_query("https://idp/auth?a=old&%61=enc&A=kept", ["a"], "a=1")
+
+        self.assertEqual(url, "https://idp/auth?A=kept&a=1")

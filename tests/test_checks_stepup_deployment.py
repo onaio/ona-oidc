@@ -2,6 +2,7 @@
 
 import re
 
+from django.conf import settings
 from django.test import TestCase, override_settings
 from django.utils.module_loading import import_string
 
@@ -74,6 +75,13 @@ class TestFreshAuthenticationCheck(TestCase):
                 self.assertEqual(ids, ["oidc.W001"] if warned else [])
 
 
+class _CacheDatabaseRouter:
+    """Writes the cache table to ``cache_db``."""
+
+    def db_for_write(self, model, **hints):
+        return "cache_db" if model._meta.db_table == "oidc_test_cache" else None
+
+
 class TestGrantCacheCheck(TestCase):
     """A grant or state written by one process must be readable by the next."""
 
@@ -84,6 +92,58 @@ class TestGrantCacheCheck(TestCase):
 
         self.assertEqual([w.id for w in warnings], ["oidc.W002"])
         self.assertIn("the database cache", warnings[0].hint)
+
+    def test_the_database_cache_with_atomic_requests_is_reported(self):
+        """Each view then runs in a transaction, so ``spend_grant`` refuses
+        every grant after the user proves the factor."""
+        database_cache = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": "oidc_test_cache",
+            }
+        }
+        atomic = {
+            alias: {**config, "ATOMIC_REQUESTS": True}
+            for alias, config in settings.DATABASES.items()
+        }
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=database_cache
+        ):
+            without = check_step_up_grants_use_a_shared_cache()
+            with override_settings(DATABASES=atomic):
+                warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual(without, [])
+        self.assertEqual([w.id for w in warnings], ["oidc.W012"])
+        self.assertIn("complete a step-up callback", warnings[0].msg)
+
+    def test_atomic_requests_on_a_database_without_the_cache_is_not_reported(
+        self,
+    ):
+        """Only the database that the router picks for the cache table
+        matters. Here a router puts the cache on ``cache_db``, which does not
+        set ``ATOMIC_REQUESTS``."""
+        database_cache = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": "oidc_test_cache",
+            }
+        }
+        databases = {
+            "default": {**settings.DATABASES["default"], "ATOMIC_REQUESTS": True},
+            "cache_db": {**settings.DATABASES["default"], "ATOMIC_REQUESTS": False},
+        }
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=SERVERS,
+            CACHES=database_cache,
+            DATABASES=databases,
+        ):
+            on_default = check_step_up_grants_use_a_shared_cache()
+            with override_settings(DATABASE_ROUTERS=[_CacheDatabaseRouter()]):
+                on_cache_db = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual([w.id for w in on_default], ["oidc.W012"])
+        self.assertEqual(on_cache_db, [])
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS=SERVERS,
@@ -133,8 +193,8 @@ class TestGrantCacheCheck(TestCase):
 
 
 class TestPopupOriginCheck(TestCase):
-    """Without an origin, every step-up callback answers with a server
-    error. A view can set its own origin, so this is a warning."""
+    """Without an origin, every step-up popup callback answers with a
+    server error. A view can set its own origin, so this is a warning."""
 
     def test_an_unset_origin_is_reported(self):
         """The default views read the setting."""
@@ -329,6 +389,38 @@ class TestPlainHttpCheck(TestCase):
 
                 self.assertEqual([w.id for w in warnings], ["oidc.W011"])
                 self.assertIn(f"kc ({setting})", warnings[0].msg)
+
+    def test_a_plain_http_popup_origin_warns(self):
+        """The callback posts the grant to the opener, so an http opener on
+        another host lets a network attacker read the grant."""
+        for origin, expected in (
+            ("http://app.example", ["oidc.W011"]),
+            ("HTTP://10.0.0.5:3000", ["oidc.W011"]),
+            ("https://app.example", []),
+            ("http://localhost:3000", []),
+            ("http://127.0.0.1", []),
+        ):
+            with (
+                self.subTest(origin=origin),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN=origin
+                ),
+            ):
+                warnings = check_step_up_uses_https()
+
+                self.assertEqual([w.id for w in warnings], expected)
+                if expected:
+                    self.assertIn("STEP_UP_POPUP_ORIGIN", warnings[0].msg)
+                    self.assertIn("grant", warnings[0].msg)
+
+    def test_a_plain_http_popup_origin_without_step_up_is_silent(self):
+        """No step-up block, so no grant goes to the opener."""
+        login_only = {k: v for k, v in KEYCLOAK.items() if k != "STEP_UP"}
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={"login": login_only},
+            STEP_UP_POPUP_ORIGIN="http://app.example",
+        ):
+            self.assertEqual(check_step_up_uses_https(), [])
 
     def test_a_server_without_step_up_is_not_checked(self):
         """Only step-up sends its code exchange to these URLs. A URL that
