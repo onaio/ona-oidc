@@ -23,7 +23,11 @@ also sends these parameters:
   providers omit `auth_time` when `max_age` is `0`. The query of the
   configured `AUTHORIZATION_ENDPOINT` can have a `claims` parameter that
   holds a JSON object. Step-up then keeps the claims in it, and adds
-  `auth_time` to its `id_token` member.
+  `auth_time` to its `id_token` member. The `claims` parameter must occur
+  only once, in lower case. Its `id_token` member, if any, must be an object.
+  When it asks for a value of `CLAIM`, with `value` or `values`,
+  `SATISFIED_BY` must hold each value. The `oidc.E003` system check refuses
+  other forms.
 - `acr_values`, only when `CLAIM` is `acr`. It holds the `SATISFIED_BY`
   values, separated by spaces.
 - `prompt`, only when `PROMPT` is set.
@@ -58,17 +62,23 @@ The callback accepts the token only when all of these conditions are true:
   allows for a slow provider clock. The default is 0.
 - The subject claim matches the signed-in user. By default, it is the claim
   that `MAP_CLAIM_TO_MODEL` maps onto the `email` field, for example `upn`, or
-  else `email` and `emails`. `SUBJECT_CLAIM` sets a different claim.
+  else `email` and `emails`. `SUBJECT_CLAIM` and `SUBJECT_FIELD` set a
+  different claim and user field. With only one of them, step-up finds the
+  other through `MAP_CLAIM_TO_MODEL`, or else uses the same name. The README
+  row for these settings gives the rules.
 - When the user field is a UUID, the claim holds the canonical text of the
   UUID: lower case, with hyphens. Step-up refuses other forms, such as upper
   case.
-- For an `email` or `emails` subject, the `email` claim is the matched
+- For a subject that compares an address, the `email` claim is the matched
   address, and `email_verified` is `true` or the string `"true"`. The string
-  can be in any case, and can have spaces at the start or the end.
-- For another claim mapped onto the `email` field, such as `upn`, the
-  server's `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL` apply, as they
-  do for login. `email_verified` covers only the `email` claim, so it does not
-  prove the address in the other claim.
+  can be in any case, and can have spaces at the start or the end. A subject
+  compares an address when its claim is `email` or `emails`, or when another
+  claim, such as `upn`, is read into the `email` field. `email_verified`
+  covers only the `email` claim. Thus a match in `upn` passes only when the
+  `email` claim holds the same address.
+- When `sub` or `oid` is read into the `email` field, the server's
+  `CHECK_EMAIL_VERIFIED` and `REQUIRE_VERIFIED_EMAIL` apply, as they do for
+  login.
 
 Most wrong configurations block the user. Two opt-outs remove a condition:
 
@@ -106,14 +116,19 @@ Do these tasks for each provider:
 5. Set the auth server's `SCOPE` to get the subject claim, for example
    `openid email`. The default scope is `openid` only. For B2C, keep
    `openid`, as its section tells.
-6. Put `email_verified` in the ID token. If the provider cannot, read about
-   `REQUIRE_VERIFIED_EMAIL` in the README.
+6. Put `email_verified` in the ID token. If the provider cannot, bind `sub`
+   or `oid`, or read about `REQUIRE_VERIFIED_EMAIL` in the README.
 7. Set the auth server's `ISSUER` to the `issuer` value of the discovery
    document. Step-up refuses a server with no `ISSUER`. `ISSUER` can also be
-   a list. With more than one issuer, each listed tenant can issue a token
-   for any address that its administrators set. In that case, set
-   `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to the user field
-   that holds it. Or list only tenants that you trust as much as your own.
+   a list. Each issuer sets its own `sub`, `oid` and address. Thus with more
+   than one issuer, another issuer can give the user's value to an account
+   that it controls. A `sub` or `oid` binding alone does not stop this. This
+   also applies to separate step-up auth servers that each have one issuer.
+   List only issuers that you trust as much as your own. Or store the issuer
+   of each account, and override `expected_subject` to compare the token's
+   `iss` with it, as the README tells. The `oidc.W013` system check warns
+   when step-up accepts more than one issuer. Silence it when you have done
+   one of these.
 8. If the client is confidential, set `CLIENT_SECRET`. Step-up always
    exchanges the code at `TOKEN_ENDPOINT`. A login with `RESPONSE_TYPE`
    `id_token` never sends the secret. So a missing or wrong secret first
@@ -188,9 +203,9 @@ these methods:
   email configured for the realm.
 - On each identity provider that verifies addresses, turn on **Trust Email**.
   Keycloak then marks the address of a brokered user as verified. It does
-  this for a new user, and for an address that changes at a login with sync
-  mode `FORCE`. An existing user with an unchanged address keeps the old
-  value. An OIDC identity provider that sends `email_verified` sets the value
+  this for a new user, and at each later login when the sync mode is
+  `FORCE`. With another sync mode, an existing user keeps the old value. An
+  OIDC identity provider that sends `email_verified` sets the value
   that it sends, which can be `false`.
 
 Then try a step-up as a user whose address is not verified. The step-up must
@@ -285,13 +300,19 @@ The script must run step 2 each time it selects `gold`. It must not select
 `gold` in other cases. A normal sign-in gets `silver` and a password prompt
 only. Relying-party values: `CLAIM: "acr"` and `SATISFIED_BY: ["gold"]`.
 
+For both options, also set `PROMPT: "login"`. WSO2 ignores `max_age`, as the
+README tells. The browser can remove `prompt` from the request, so the
+script is still necessary.
+
 Script notes:
 
 - A callback cannot read the variables of the outer function. Thus the
   callback calls `selectAcrFrom` again.
 - Call `fail()` only in a callback. At the top level of the script, `fail()`
   is not defined.
-- WSO2 refuses each `prompt` value other than the exact value `none`.
+- WSO2 makes a silent request only for the exact value `none`. It refuses
+  `none` together with other values, and values that it does not know, such
+  as `NONE`. Thus the script checks only the exact value.
 
 **TOTP code reuse:** in our test, WSO2 Identity Server 7.3.0 accepted the
 same TOTP code twice in one 30-second window. Keycloak refused the reuse.
@@ -401,14 +422,22 @@ step-up test before you set this opt-out.
 B2C sends the address only in the `emails` list, from the **Email
 Addresses** application claim of the user flow. The user flow, not the
 scope, selects this claim. Thus keep the auth server's `SCOPE` at `openid`.
-The default email check
-refuses this token with `email_unverified`. Set
-`REQUIRE_VERIFIED_EMAIL: False` only when each B2C flow proves that the user
-owns the address. B2C sends no `email_verified` claim, so the server's
-`CHECK_EMAIL_VERIFIED` does not check the address, and `REQUIRE_VERIFIED_EMAIL`
-on the server refuses every B2C token. Thus with this opt-out, step-up does not
-check the address. If a flow lets a person add an address without proof, that
-person can pass step-up as the user who owns the address.
+B2C sends no `email_verified` claim. Thus the default email check refuses
+this token with `email_unverified`. Use one of these options:
+
+- Bind `sub`. This is the better option. By default, B2C sets `sub` to the
+  object ID of the user, which does not change. Set `SUBJECT_CLAIM: "sub"`,
+  and set `SUBJECT_FIELD` to the user field that stores it. Login does not
+  store `sub`. Store it in that field at each login, and fill it for
+  existing users. Decode a token, and make sure that it has `sub`.
+- Set `REQUIRE_VERIFIED_EMAIL: False`. Do this only when you cannot bind
+  `sub`, and only when each B2C flow proves that the user owns the address.
+  The server's `CHECK_EMAIL_VERIFIED` does not check the address of a token
+  with no `email_verified`, and `REQUIRE_VERIFIED_EMAIL` on the server
+  refuses every B2C token. Thus with this opt-out, step-up does not check the
+  address. If a flow lets a person add an address without proof, that person
+  can pass step-up as the user who owns the address. The `oidc.W006` system
+  check warns about this opt-out.
 
 **Stop enrolment during step-up:** with phone or authenticator-app MFA, B2C
 lets a user with no method register one during the flow. A user flow cannot
@@ -446,9 +475,11 @@ authentication contexts:
      passes step-up with no factor.
 3. The client asks for `c1` in the `acrs` claim, through the `claims` request
    parameter.
-4. Microsoft documents `acrs` mainly as a claim of the access token. Step-up
-   reads only the ID token. Decode an ID token, and make sure that it has
-   `acrs` as an array.
+4. Microsoft lists `acrs` as an optional claim, and you opt in each token
+   type on its own. Step-up reads only the ID token. Thus, in the app
+   registration, add `acrs` as an optional claim of the ID token. Without
+   it, each step-up fails with `claim_absent`. Decode an ID token, and make
+   sure that it has `acrs` as an array.
 
 To ask for `c1`, add an auth server only for step-up. Put a `claims`
 parameter in the query of its `AUTHORIZATION_ENDPOINT`, URL-encoded, with this
@@ -490,10 +521,9 @@ The value is `https://login.microsoftonline.com/<tenant ID>/v2.0`. Do not use
 the URL of the document itself. Do not use the `common` or `organizations`
 document. Its `issuer` holds a
 `{tenantid}` template. Single-tenant Entra ID, the setup in this section,
-needs one issuer. With more than one tenant in `ISSUER`, each listed tenant
-can issue a token for any address that its administrators set. In that
-case, bind `oid` or `sub`, or list only tenants that you trust as much as
-your own. Task 7 tells how.
+needs one issuer. With more than one tenant in `ISSUER`, another tenant can
+give the user's `oid`, `sub` or address to an account that it controls. A
+binding to `oid` or `sub` does not stop this. Task 7 tells what to do.
 
 Choose the claim that identifies the user. By default, step-up reads
 `email`. Do not use it with Entra ID. Microsoft says that the `email` claim
@@ -501,11 +531,18 @@ can change, and that an app must not use it for authorization. Entra ID can
 also leave it out, or send it for a guest account.
 
 - Bind `oid` with `SUBJECT_CLAIM`, and set `SUBJECT_FIELD` to the user
-  field that stores it. `oid` is the same for all apps of the tenant.
+  field that stores it. `oid` is the same for all apps of the tenant. Entra
+  ID sends `oid` only with the `profile` scope. Thus set the auth server's
+  `SCOPE` to include `profile`, for example `openid profile`. Without it,
+  each step-up fails with `subject_unverifiable`.
 - Bind `sub` only when the step-up auth server uses the app registration of
   login. Entra ID gives each app registration a different `sub` for the same
   user. With another app registration, each step-up fails with
   `subject_mismatch`.
+
+Login does not store `oid` or `sub`. Store the value in the user field at
+each login, and fill it for existing users. A user with no value fails each
+step-up with `subject_unverifiable`.
 
 Do not bind `preferred_username`. A user or an administrator can change it,
 and the `oidc.W007` system check warns about it.
@@ -550,7 +587,8 @@ these items:
 
 - The expected `CLAIM` value.
 - A recent `auth_time`.
-- The subject claim, and `email_verified` for an email subject.
+- The subject claim, and `email_verified` for a subject that compares an
+  address.
 
 Then try a step-up as a test user with no second factor. The step-up must
 fail.
