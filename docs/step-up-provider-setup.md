@@ -500,8 +500,8 @@ does not merge a query in the endpoint.
 Step-up adds `auth_time` to this `claims` request. Entra ID can ignore
 the request for `auth_time`. Thus, in the app registration, add
 `auth_time` as an optional claim of the ID token, and decode a token to make
-sure that it has `auth_time`. Without it, each step-up fails with
-`auth_time_absent`.
+sure that it has `auth_time`. Without `auth_time` in the token, each
+step-up fails with `auth_time_absent`.
 
 Set `PROMPT: "login"`. Without a new sign-in, the token has the `auth_time`
 of the earlier sign-in, and step-up fails with `auth_time_stale`. Do not set
