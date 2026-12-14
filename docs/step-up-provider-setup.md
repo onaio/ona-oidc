@@ -425,11 +425,15 @@ scope, selects this claim. Thus keep the auth server's `SCOPE` at `openid`.
 B2C sends no `email_verified` claim. Thus the default email check refuses
 this token with `email_unverified`. Use one of these options:
 
-- Bind `sub`. This is the better option. By default, B2C sets `sub` to the
-  object ID of the user, which does not change. Set `SUBJECT_CLAIM: "sub"`,
-  and set `SUBJECT_FIELD` to the user field that stores it. Login does not
-  store `sub`. Store it in that field at each login, and fill it for
-  existing users. Decode a token, and make sure that it has `sub`.
+- Bind `sub`. This is the better option. Set the "Subject (sub) claim"
+  token setting of each user flow, the login flow and the step-up flow, to
+  `ObjectID`. Go to **User flows** > the flow > **Properties** > **Token
+  compatibility settings**. B2C then sets `sub` to the object ID of the
+  user, which does not change. With "Not supported", `sub` does not name
+  the user. Set `SUBJECT_CLAIM: "sub"`, and set `SUBJECT_FIELD` to the user
+  field that stores it. Login does not store `sub`. Store it in that field
+  at each login, and fill it for existing users. Before you bind `sub`,
+  decode the tokens of two users and check that their `sub` values differ.
 - Set `REQUIRE_VERIFIED_EMAIL: False`. Do this only when you cannot bind
   `sub`, and only when each B2C flow proves that the user owns the address.
   The server's `CHECK_EMAIL_VERIFIED` does not check the address of a token
@@ -477,9 +481,8 @@ authentication contexts:
    parameter.
 4. Microsoft lists `acrs` as an optional claim, and you opt in each token
    type on its own. Step-up reads only the ID token. Thus, in the app
-   registration, add `acrs` as an optional claim of the ID token. Without
-   it, each step-up fails with `claim_absent`. Decode an ID token, and make
-   sure that it has `acrs` as an array.
+   registration, add `acrs` as an optional claim of the ID token. Decode an
+   ID token, and make sure that it has `acrs` as an array.
 
 To ask for `c1`, add an auth server only for step-up. Put a `claims`
 parameter in the query of its `AUTHORIZATION_ENDPOINT`, URL-encoded, with this
