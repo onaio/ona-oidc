@@ -215,7 +215,7 @@ against the browser that started it. The callback only honours an
 authorization response whose echoed `state` was recorded for the
 browser it arrives in, so an attacker cannot replay a response
 captured in one browser into another to log a victim into the
-attacker's account (RFC 9700 §4.4).
+attacker's account (RFC 9700 §4.7).
 
 The browser is identified by a random, `HttpOnly` session cookie
 (`oidc_login_browser_form_post` or `oidc_login_browser_query`, one per
@@ -443,6 +443,39 @@ OPENID_IMPORT_USER = {
 4. **Complete Import**: Fill in any additional required fields and save the user
 
 ## Upgrading
+
+### Login nonces have one shape
+
+`login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
+check looks up only a nonce of that shape. A subclass that overrides
+`login()` and makes a nonce of another shape, such as a UUID, fails every
+login while `USE_NONCES` is on. While it is off, such a subclass loses the
+`next` redirect that it stores under the nonce. Make the nonce with
+`new_token()`.
+
+### The token, JWKS and userinfo requests follow no redirect
+
+A 3xx answer from the token endpoint now fails the login, as an error
+status does. Before, `requests` followed it, and a 307 or 308 sent the
+code, the PKCE verifier and the client secret again to the new location.
+The JWKS and userinfo requests also follow no redirect now. Set each
+endpoint to its final URL.
+
+### `login()` drops reserved names from the endpoint query
+
+`login()` keeps a query in `AUTHORIZATION_ENDPOINT`, but drops a parameter
+with the name of a login parameter, or of a reserved one such as
+`code_challenge` that login does not send. To send such a parameter, use
+the setting that controls it, such as `USE_PKCE`.
+
+### The PKCE helpers are public
+
+`OpenIDClient._generate_pkce_code_verifier` and
+`_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
+`generate_pkce_code_challenge`. The old names still work for one release.
+Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only
+the new names, so an override of an old name is no longer called. Rename
+such overrides.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 

@@ -23,7 +23,7 @@ class oidcConfig(AppConfig):
         bindings.
         """
         from oidc.checks import check_request_mode
-        from oidc.client import check_login_binding_cache
+        from oidc.login_binding import check_login_binding_cache
 
         register(check_request_mode, Tags.security)
         check_login_binding_cache()

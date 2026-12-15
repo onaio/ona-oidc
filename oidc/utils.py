@@ -1,4 +1,9 @@
-from typing import Iterable, Optional
+import logging
+import math
+import re
+import secrets
+from typing import Any, Iterable, Optional
+from urllib.parse import unquote_plus
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -11,6 +16,8 @@ import jwt
 from jwt.exceptions import InvalidTokenError
 
 import oidc.settings as default
+
+logger = logging.getLogger(__name__)
 
 
 @sensitive_variables()
@@ -109,6 +116,58 @@ def without_blank_emails(claims: dict) -> dict:
 def has_email_address(claims: dict) -> bool:
     cleaned = without_blank_emails(claims)
     return "email" in cleaned or "emails" in cleaned
+
+
+def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
+    """Whether ``claims`` fail to mark their address verified.
+
+    A missing ``email_verified`` claim counts as unverified only when
+    ``require_claim`` is set. Some providers send the claim as a string.
+    """
+    if "email_verified" not in claims:
+        return bool(require_claim)
+    verified = claims["email_verified"]
+    return not (
+        verified is True
+        or (isinstance(verified, str) and verified.strip().lower() == "true")
+    )
+
+
+def add_query(endpoint: str, names: Iterable[str], query: str) -> str:
+    """``endpoint`` with the encoded ``query`` added to the query that it has.
+
+    RFC 6749 section 3.1 forbids a parameter more than once, so a parameter of
+    the endpoint whose decoded name is in ``names`` is dropped. The other
+    parameters of the endpoint stay as written, and a fragment stays at the
+    end.
+    """
+    names = set(names)
+    head, hash_mark, fragment = endpoint.partition("#")
+    path, _, endpoint_query = head.partition("?")
+    kept = [
+        segment
+        for segment in endpoint_query.split("&")
+        if segment and unquote_plus(segment.partition("=")[0]) not in names
+    ]
+    return f"{path}?{'&'.join([*kept, query])}{hash_mark}{fragment}"
+
+
+_TOKEN_BYTES = 32
+_TOKEN_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{math.ceil(_TOKEN_BYTES * 4 / 3)}}}")
+
+
+def new_token() -> str:
+    """A random token that :func:`is_token` accepts."""
+    return secrets.token_urlsafe(_TOKEN_BYTES)
+
+
+def is_token(value: object) -> bool:
+    """Whether ``value`` has the shape of a :func:`new_token` result.
+
+    Use it before a value from a request goes into a cache key. Memcached
+    refuses long keys and keys with spaces or control characters.
+    """
+    return isinstance(value, str) and _TOKEN_PATTERN.fullmatch(value) is not None
 
 
 def email_usename_to_url_safe(email_username):
