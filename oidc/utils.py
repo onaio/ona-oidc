@@ -2,14 +2,21 @@ import logging
 import math
 import re
 import secrets
-from typing import Any, Iterable, Optional
+import time
+from collections.abc import Mapping
+from typing import Any, Iterable, List, Optional
 from urllib.parse import unquote_plus
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.cache.backends.db import DatabaseCache
+from django.core.cache.backends.dummy import DummyCache
 from django.core.exceptions import ImproperlyConfigured
+from django.db import connections, router
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.module_loading import import_string
 from django.views.decorators.debug import sensitive_variables
 
 import jwt
@@ -149,6 +156,10 @@ def plain_text(value: Any) -> str:
     return str(value)
 
 
+class CacheWriteFailed(RuntimeError):
+    """The cache did not store a new entry, so a flow that needs it fails."""
+
+
 def parse_bounded_int(value: Any, maximum: int, minimum: int = 1) -> Optional[int]:
     """``value`` as a whole number from ``minimum`` to ``maximum``, or None.
     It reads the time settings and the PKCE verifier length.
@@ -171,6 +182,46 @@ def parse_bounded_int(value: Any, maximum: int, minimum: int = 1) -> Optional[in
     return int(value) if minimum <= value <= maximum else None
 
 
+def default_cache_is(backend_class) -> bool:
+    """Whether the backend of ``CACHES['default']`` is ``backend_class`` or
+    a subclass of it. ``backend_class`` can be a tuple of classes. A backend
+    path that cannot be imported gives False."""
+    caches = getattr(settings, "CACHES", {}) or {}
+    path = caches.get("default", {}).get("BACKEND", "")
+    try:
+        return issubclass(import_string(path), backend_class)
+    except (ImportError, TypeError):
+        return False
+
+
+def cache_problems() -> List[str]:
+    """The problems with a default cache that confirms a write or a delete
+    that it does not make.
+
+    With ``default_noreply``, pymemcache reports success for an ``add`` or a
+    ``delete`` without waiting for the server, and so does pylibmc with the
+    ``_noreply`` behavior. pylibmc's ``buffer_requests`` confirms a
+    ``delete`` before it sends it. Two requests could then both spend one
+    grant or redeem one state. The dummy cache reports success and stores
+    nothing, so every step-up fails after the user proves a factor.
+    """
+    caches = getattr(settings, "CACHES", {}) or {}
+    options = caches.get("default", {}).get("OPTIONS") or {}
+    problems = []
+    if isinstance(options, Mapping) and options.get("default_noreply"):
+        problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")
+    behaviors = options.get("behaviors") if isinstance(options, Mapping) else None
+    if isinstance(behaviors, Mapping):
+        problems.extend(
+            f"CACHES['default'] must not set OPTIONS['behaviors'][{name!r}]"
+            for name in ("_noreply", "buffer_requests")
+            if behaviors.get(name)
+        )
+    if default_cache_is(DummyCache):
+        problems.append("CACHES['default'] must store entries, not be a DummyCache")
+    return problems
+
+
 def add_query(endpoint: str, names: Iterable[str], query: str) -> str:
     """``endpoint`` with the encoded ``query`` added to the query that it has.
 
@@ -188,6 +239,58 @@ def add_query(endpoint: str, names: Iterable[str], query: str) -> str:
         if segment and unquote_plus(segment.partition("=")[0]) not in names
     ]
     return f"{path}?{'&'.join([*kept, query])}{hash_mark}{fragment}"
+
+
+def cache_is_in_a_transaction() -> bool:
+    """Whether the default cache is Django's database cache and its write
+    database is not in autocommit mode, such as in a transaction. A rollback
+    brings back each entry that the cache deleted since the last commit."""
+    if not default_cache_is(DatabaseCache):
+        return False
+    alias = router.db_for_write(cache.cache_model_class)
+    return not connections[alias].get_autocommit()
+
+
+def add_to_cache(key: str, value: Any, timeout: int, what: str) -> None:
+    """Store a new cache entry, or raise :class:`CacheWriteFailed`.
+
+    The result of ``add`` is trusted, and the entry is not read back. A read
+    can go to a replica that does not have the entry yet. So a cache that
+    :func:`cache_problems` refuses, such as the dummy cache or one with
+    ``default_noreply``, raises :class:`CacheWriteFailed` before the write.
+
+    An error from the backend, such as a lost connection, raises
+    :class:`CacheWriteFailed` too. Callers then handle an unreachable cache
+    as they handle a refused write. The log gives only the error type,
+    because the message can contain the key.
+    """
+    problems = cache_problems()
+    if problems:
+        logger.error("could not store the %s: %s", what, problems[0])
+        raise CacheWriteFailed(f"the cache did not store the {what}")
+    try:
+        stored = cache.add(key, value, timeout)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.error("could not store the %s (%s)", what, type(error).__name__)
+        raise CacheWriteFailed(f"the cache did not store the {what}") from None
+    if not stored:
+        raise CacheWriteFailed(f"the cache did not store the {what}")
+
+
+def has_passed(deadline: Any) -> bool:
+    """Whether ``deadline``, a time stored in a cache entry, has passed.
+
+    Django's database, file and local-memory caches acknowledge the delete of
+    an expired entry. A caller that spends an entry with a delete checks this
+    after the delete. A missing or unusable deadline counts as passed.
+    """
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        return True
+    try:
+        return not math.isfinite(deadline) or time.time() >= deadline
+    except OverflowError:
+        # An int too large for a float.
+        return True
 
 
 _TOKEN_BYTES = 32

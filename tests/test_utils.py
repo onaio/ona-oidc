@@ -1,22 +1,35 @@
 """Tests for module oidc.utils"""
 
 import enum
+import math
 import time
+import traceback
 import uuid
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.cache.backends.dummy import DummyCache
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.exceptions import ImproperlyConfigured
-from django.test import TestCase
+from django.db import transaction
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import override_settings
 
 import jwt
 from rest_framework.test import APIRequestFactory
 
 from oidc.utils import (
+    CacheWriteFailed,
     add_query,
+    add_to_cache,
     authenticate_sso,
+    cache_is_in_a_transaction,
+    cache_problems,
+    default_cache_is,
     email_claim_is_unverified,
     get_login_query_param_allowlist,
+    has_passed,
     is_safe_login_redirect,
     is_token,
     new_token,
@@ -42,7 +55,9 @@ class TestAuthenticateSSO(TestCase):
             request.COOKIES["SSO"] = sso
         return request
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"})
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"}
+    )
     def test_invalid_tokens_return_none_instead_of_raising(self):
         """Malformed or expired tokens are an authentication miss, not a 500."""
         tokens = {
@@ -55,7 +70,9 @@ class TestAuthenticateSSO(TestCase):
             with self.subTest(name):
                 self.assertIsNone(authenticate_sso(self._request(token)))
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"})
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"JWT_SECRET_KEY": "abc"}
+    )
     def test_token_without_exp_is_rejected(self):
         """A token with no expiry is a forever-credential; refuse it."""
         token = jwt.encode({"email": "jdoe@example.com"}, "abc", algorithm="HS256")
@@ -71,9 +88,7 @@ class TestAuthenticateSSO(TestCase):
         exp = int(time.time()) + 60
         for value in ["", "  "]:
             with self.subTest(value=value):
-                token = jwt.encode(
-                    {"email": value, "exp": exp}, "abc", algorithm="HS256"
-                )
+                token = jwt.encode({"email": value, "exp": exp}, "abc", algorithm="HS256")
                 self.assertIsNone(authenticate_sso(self._request(token)))
         token = jwt.encode(
             {"email": "jdoe@example.com", "exp": exp}, "abc", algorithm="HS256"
@@ -133,7 +148,9 @@ class TestGetLoginQueryParamAllowlist(TestCase):
             frozenset({"prompt", "ui_locales"}),
         )
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS={"default": {"CLIENT_ID": "client"}})
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"default": {"CLIENT_ID": "client"}}
+    )
     def test_returns_empty_when_key_missing(self):
         """A server with no allowlist forwards no parameter."""
         self.assertEqual(get_login_query_param_allowlist("default"), frozenset())
@@ -217,7 +234,9 @@ class TestIsSafeLoginRedirect(TestCase):
     def test_javascript_scheme_is_unsafe(self):
         """A javascript URL is not safe."""
         self.assertFalse(
-            is_safe_login_redirect("javascript:alert(1)", "default", self._request())
+            is_safe_login_redirect(
+                "javascript:alert(1)", "default", self._request()
+            )
         )
 
     def test_protocol_relative_url_is_unsafe(self):
@@ -353,6 +372,152 @@ class TestParseBoundedInt(TestCase):
         self.assertIs(type(seconds), int)
 
 
+_DUMMY = "django.core.cache.backends.dummy.DummyCache"
+_LOCMEM = "django.core.cache.backends.locmem.LocMemCache"
+
+
+class TestDefaultCacheIs(TestCase):
+    """Tests for function default_cache_is"""
+
+    def test_the_backend_class_or_a_subclass_matches(self):
+        """A subclass of the backend, such as a project's own cache, is
+        that backend."""
+        for backend in (_LOCMEM, "tests.caches.RefusedWriteCache"):
+            with (
+                self.subTest(backend=backend),
+                override_settings(CACHES={"default": {"BACKEND": backend}}),
+            ):
+                self.assertTrue(default_cache_is(LocMemCache))
+                self.assertTrue(default_cache_is((DummyCache, LocMemCache)))
+                self.assertFalse(default_cache_is(DummyCache))
+
+    def test_a_backend_that_cannot_be_imported_matches_nothing(self):
+        """A missing, blank or wrong path is not a cache of any class."""
+        for caches in (
+            {},
+            {"default": {}},
+            {"default": {"BACKEND": ""}},
+            {"default": {"BACKEND": "no.such.Backend"}},
+        ):
+            with self.subTest(caches=caches), override_settings(CACHES=caches):
+                self.assertFalse(default_cache_is(LocMemCache))
+
+
+class TestCacheProblems(TestCase):
+    """Tests for function cache_problems"""
+
+    def test_a_cache_that_stores_and_waits_has_no_problem(self):
+        """The local-memory cache stores each entry and confirms it."""
+        for options in (None, {}, {"default_noreply": False}, ["default_noreply"]):
+            caches = {"default": {"BACKEND": _LOCMEM, "OPTIONS": options}}
+            with self.subTest(options=options), override_settings(CACHES=caches):
+                self.assertEqual(cache_problems(), [])
+
+    def test_a_cache_that_does_not_wait_for_replies_is_a_problem(self):
+        """pymemcache reports success with ``default_noreply`` and does not
+        wait for the server."""
+        caches = {"default": {"BACKEND": _LOCMEM, "OPTIONS": {"default_noreply": 1}}}
+        with override_settings(CACHES=caches):
+            self.assertEqual(
+                cache_problems(),
+                ["CACHES['default'] must not set OPTIONS['default_noreply']"],
+            )
+
+    def test_pylibmc_behaviors_without_replies_are_a_problem(self):
+        """pylibmc's ``_noreply`` reports success for a delete that the server
+        did not confirm, and ``buffer_requests`` reports one that it has not
+        sent. Both are refused."""
+        for name in ("_noreply", "buffer_requests"):
+            for value, expected in ((True, 1), (False, 0)):
+                options = {"behaviors": {name: value}}
+                caches = {"default": {"BACKEND": _LOCMEM, "OPTIONS": options}}
+                with self.subTest(name=name, value=value):
+                    with override_settings(CACHES=caches):
+                        problems = cache_problems()
+
+                    self.assertEqual(len(problems), expected, problems)
+                    if expected:
+                        self.assertIn(name, problems[0])
+
+    def test_a_dummy_cache_is_a_problem(self):
+        """The dummy cache reports success and stores nothing."""
+        with override_settings(CACHES={"default": {"BACKEND": _DUMMY}}):
+            self.assertEqual(
+                cache_problems(),
+                ["CACHES['default'] must store entries, not be a DummyCache"],
+            )
+
+    def test_each_problem_is_reported(self):
+        """A dummy cache with ``default_noreply`` has two problems."""
+        caches = {"default": {"BACKEND": _DUMMY, "OPTIONS": {"default_noreply": True}}}
+        with override_settings(CACHES=caches):
+            self.assertEqual(len(cache_problems()), 2)
+
+
+class TestAddToCache(TestCase):
+    """Every way a write can fail reaches the caller as CacheWriteFailed."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_a_new_entry_is_stored(self):
+        """The success case, so the failure cases below are not the only
+        outcome."""
+        add_to_cache("new-key", "value", 60, "step-up grant")
+
+        self.assertEqual(cache.get("new-key"), "value")
+
+    def test_an_entry_that_exists_is_a_failed_write(self):
+        """add stores only a new key, so the caller's entry was not stored."""
+        cache.set("taken-key", "first", 60)
+
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("taken-key", "second", 60, "step-up grant")
+        self.assertEqual(cache.get("taken-key"), "first")
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "tests.caches.RefusedWriteCache"}}
+    )
+    def test_a_refused_write_is_a_failed_write(self):
+        """Redis and Memcached report a refused write as False."""
+        with self.assertRaises(CacheWriteFailed):
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+    def test_a_confirmed_write_is_not_read_back(self):
+        """A read can go to a replica that does not have the entry yet, as
+        with a database cache behind a primary and replica router. So the
+        result of add is trusted, and a read that fails does not refuse the
+        write."""
+        with patch(
+            "oidc.utils.cache.get", side_effect=ConnectionError("replica")
+        ) as read:
+            add_to_cache("new-key", "value", 60, "step-up grant")
+
+        read.assert_not_called()
+        self.assertEqual(cache.get("new-key"), "value")
+
+    @override_settings(CACHES={"default": {"BACKEND": "tests.caches.UnreachableCache"}})
+    def test_a_backend_error_is_logged_without_its_message(self):
+        """The message names the key, and a step-up state key contains the
+        state."""
+        with self.assertLogs("oidc.utils", "ERROR") as logs:
+            with self.assertRaises(CacheWriteFailed) as raised:
+                add_to_cache("secret-key", True, 60, "step-up state")
+
+        self.assertEqual(
+            logs.output,
+            ["ERROR:oidc.utils:could not store the step-up state (ConnectionError)"],
+        )
+        self.assertEqual([record.exc_info for record in logs.records], [None])
+        self.assertNotIn("secret-key", str(raised.exception))
+        # Python always keeps the backend error as the context. Only
+        # "from None" stops a traceback from printing it.
+        self.assertIsInstance(raised.exception.__context__, ConnectionError)
+        self.assertTrue(raised.exception.__suppress_context__)
+        printed = "".join(traceback.format_exception(raised.exception))
+        self.assertNotIn("secret-key", printed)
+
+
 class TestPlainText(TestCase):
     """Tests for function plain_text"""
 
@@ -388,6 +553,43 @@ class TestPlainText(TestCase):
                 plain_text(value)
 
 
+class TestHasPassed(TestCase):
+    """Tests for function has_passed"""
+
+    def test_a_future_deadline_has_not_passed(self):
+        """The positive half of the checks below. An entry with time left
+        stays valid."""
+        self.assertFalse(has_passed(time.time() + 60))
+
+    def test_a_past_or_unusable_deadline_has_passed(self):
+        """An unusable deadline cannot show that an entry is still valid."""
+        for deadline in (time.time() - 1, None, True, "9999999999", float("nan")):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+    def test_a_deadline_equal_to_now_has_passed(self):
+        """An entry is valid only before its deadline, not at it."""
+        deadline = 1_700_000_000.0
+
+        with patch("oidc.utils.time.time", return_value=deadline):
+            passed = has_passed(deadline)
+
+        self.assertTrue(passed)
+
+    def test_an_infinite_deadline_has_passed(self):
+        """A deadline that never comes would make an entry valid forever."""
+        for deadline in (math.inf, -math.inf):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+    def test_an_int_too_large_for_a_float_has_passed(self):
+        """JSON decodes a 400-digit number as an int, and isfinite() raises
+        for it. Such a deadline is as unusable as an infinite one."""
+        for deadline in (10**400, -(10**400)):
+            with self.subTest(deadline=deadline):
+                self.assertTrue(has_passed(deadline))
+
+
 class TestTokens(TestCase):
     """``is_token`` decides whether a value from a request reaches a cache key."""
 
@@ -416,6 +618,32 @@ class TestTokens(TestCase):
         for case, value in refused.items():
             with self.subTest(case):
                 self.assertFalse(is_token(value))
+
+
+class CacheIsInATransactionTestCase(TransactionTestCase):
+    """Tests for function cache_is_in_a_transaction"""
+
+    _DATABASE_CACHE = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "oidc_test_cache",
+        }
+    }
+
+    def test_the_database_cache_is_in_a_transaction_only_in_an_atomic_block(self):
+        """Outside a block, each write commits at once."""
+        with override_settings(CACHES=self._DATABASE_CACHE):
+            outside = cache_is_in_a_transaction()
+            with transaction.atomic():
+                inside = cache_is_in_a_transaction()
+
+        self.assertFalse(outside)
+        self.assertTrue(inside)
+
+    def test_another_cache_is_never_in_a_transaction(self):
+        """A rollback does not change the local-memory cache."""
+        with transaction.atomic():
+            self.assertFalse(cache_is_in_a_transaction())
 
 
 class AddQueryTestCase(TestCase):
