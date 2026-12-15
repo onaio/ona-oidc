@@ -321,6 +321,136 @@ report show the sign-in data the form carries. Sentry reads frame locals
 itself and ignores these markers, so hosts that use Sentry need their own
 scrubbing.
 
+Sentry also sends the request URL, the query string and most request
+headers, also with `send_default_pii=False`. Thus a Sentry event from a
+step-up callback holds the `code` and the `state`, and a request with a
+step-up grant header, such as `X-Step-Up-Grant`, holds the grant. Remove
+them in a `before_send` hook: `request.url`, `request.query_string`, and
+the grant header in `request.headers`. `oidc.error_report_redaction`
+has `redact_uri` and `redact_text`, which you can use in that hook.
+Sentry's Redis integration records each cache command, with its key, in
+a breadcrumb and a span. It does so also with `send_default_pii=False`.
+The step-up cache key ends with the state. With `send_default_pii=True`, the
+breadcrumb also holds the cached value, and the step-up record holds the
+PKCE verifier and the nonce. Remove the state from the keys in
+`breadcrumbs` and in spans, and keep `send_default_pii` off.
+Sentry does not pass performance traces to `before_send`. If tracing is
+on, also give the hook as `before_send_transaction`, because a trace of
+the callback holds the same query string.
+
+A provider that returns to a callback with GET puts the authorization code
+and the state in the query. When an error escapes the callback, for example
+from a step-up hook, Django's report shows them in the request URL, the GET
+parameters, `QUERY_STRING` and every request in the traceback. Set both of
+these to hide them:
+
+```python
+DEFAULT_EXCEPTION_REPORTER = "oidc.error_reports.CallbackExceptionReporter"
+DEFAULT_EXCEPTION_REPORTER_FILTER = (
+    "oidc.error_reports.CallbackExceptionReporterFilter"
+)
+```
+
+They replace the values of `code`, `state`, `id_token`, `access_token`,
+`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret`,
+`session_state`, `sid` and `id_token_hint` in those fields and in the POST
+parameters. They also replace the CSRF form field `csrfmiddlewaretoken`
+there, because it gives the CSRF secret. They also hide a parameter whose
+value holds a query with one of these names, such as
+`next=%2Fcb%3Fcode%3D...`. A name after `#` or `;` also counts, such as in
+a fragment or in an HTML URL, where `&` is `&amp;`. They also replace them
+in each `META` value and request header that holds the URL or the query,
+such as `REQUEST_URI`, `X-Original-URI` or `Referer`. They do this only
+when `DEBUG` is off. They also hide each cookie
+value, the `SSO` header, which holds the library's bearer token, the
+`CSRF_COOKIE` value in `META` and each header whose name contains `GRANT`,
+such as `X-Step-Up-Grant`. The report shows only the cookie names. A local
+that holds `request.COOKIES` also shows only the names. An error message
+can quote the callback URL. Thus they also apply these rules to the text of
+the error, of its notes and of each cause. A local that holds an error
+shows as its type and its redacted text, such as `RuntimeError('...')`.
+
+The settings apply to every error report of the application, not only to
+the callback. Each report thus hides the values of these parameters on
+every page, for example `state` in `/orders?state=pending`. In the
+traceback variables, they hide each variable with one of these names,
+except `csrfmiddlewaretoken`, in every frame of the traceback. This
+includes the frames of Django and of each library. A local
+such as an HTTP status `code` or an order `state` is thus hidden too.
+They also hide the value of each key with one
+of these names, and of the session cookie, the CSRF cookie and `SSO`. They
+do this in a dict, in another mapping such as `request.headers`, in a
+`QueryDict`, or in a `(name, value)` pair. A key or a first item that is
+text or bytes gets the rule for text, so a URL there shows without its
+credentials. They do this also in sets, in dict views such as
+`request.META.items()`, in named tuples such as a `urlsplit` result, in a
+redirect response, and in text or bytes that hold a URL or a query. A
+sequence of another type, such as a `deque` or a form's `ErrorList`, shows
+as a list of its redacted items with the type, such as
+`<ErrorList: [...]>`. These show only their type: a DRF serializer, whose
+repr shows the request data, a dict values view, a mapping that cannot be
+read, and a value that the filter cannot read.
+
+When the first item of a pair, or a key, holds a secret, the filter also
+hides the value. Thus the result of `build_step_up_url` shows neither the
+state in the URL nor the state that follows it. The filter cannot find a
+bare token, which is a value with no name and no query. An example is the
+state in a variable after `url, state = build_step_up_url(...)`. Decorate
+each function that keeps the state in a variable with
+`sensitive_variables`, as `start_step_up` in
+[Add a step-up callback](#add-a-step-up-callback) does. A variable
+with the name `state` is hidden, but a variable such as `flow` is not. In
+the same way, the filter hides a grant in a header whose name contains
+`GRANT`, but elsewhere only under the name `grant`, so a variable such as
+`step_up_grant` is not hidden.
+
+In the settings section, the filter looks into each mapping as Django
+looks into a dict. Thus a key such as `CLIENT_SECRET` is hidden also in a
+`MappingProxyType`.
+
+The filter looks three levels deep into dicts, other mappings, lists,
+tuples, pairs and other sequences. A deeper container shows only its type.
+The filter does not look into other objects, such as a template `Context`
+or an instance of an application class. The report shows their repr as
+Django shows it.
+
+The filter also does not find a credential in these shapes:
+
+- a name in another case, such as `CODE` or `Code`. Names are compared
+  exactly.
+
+- the text of a cookie header in a variable, such as
+  `"sessionid=...; csrftoken=..."`
+- JSON text, such as `{"code": "..."}` or the text of a token response
+- a pair in a subclass of `tuple` that is not a namedtuple
+- a key that is a tuple, such as `("code",)`
+- text that is percent-encoded more than three times
+- a dataclass or another object, as the paragraph above says
+
+Decorate each function that keeps such a value with
+`sensitive_variables`.
+
+They also hide the value of a request header there, if Django hides its
+`META` name. The key can be the `META` name, such as
+`HTTP_X_STEP_UP_TOKEN`, or the `request.headers` name, such as
+`X-Step-Up-Token`, `Authorization` or `Cookie`. A `request.headers` name
+has this case: each part starts with a capital letter or a digit, and parts
+are joined with `-`. Thus a key such as `Author` or `Keys` is also a header
+name, and Django's rule hides its value. The filter hides these headers in
+any case, also when a project changes Django's rule: `Authorization`,
+`Proxy-Authorization`, `Cookie`, `SSO`, `X-Step-Up-Token` and each header
+whose name contains `GRANT`. Thus `authorization` and `cookie` are hidden,
+but `author` and `keycloak` are not. They also hide the value of an
+upper-case key that Django hides in its settings table, such as
+`CLIENT_SECRET` in a server's settings. Other keys show their values, such
+as `auth_server`, `author`, `keycloak`, `page`, `scope`, `CLIENT_ID` or
+`ISSUER`.
+
+The `oidc.W008` system check warns when step-up is configured and a
+setting does not name one of these classes or a subclass of it. A
+`reporter_class` that you set on `AdminEmailHandler` in `LOGGING` replaces
+`DEFAULT_EXCEPTION_REPORTER` for that handler.
+
 ### Forwarding query parameters to the authorization endpoint
 
 The login viewset forwards browser query parameters to the configured
