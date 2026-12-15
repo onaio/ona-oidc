@@ -3,12 +3,15 @@
 import math
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from django.core.cache import cache
 
 from oidc.client import OpenIDClient
 from oidc.stepup import _step_up_state_key, build_step_up_url, redeem_step_up
+
+README_PATH = Path(__file__).resolve().parent.parent / "README.md"
 
 
 def _any_session(context):
