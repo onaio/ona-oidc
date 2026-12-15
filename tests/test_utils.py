@@ -1,6 +1,8 @@
 """Tests for module oidc.utils"""
 
+import enum
 import time
+import uuid
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
@@ -18,6 +20,8 @@ from oidc.utils import (
     is_safe_login_redirect,
     is_token,
     new_token,
+    parse_bounded_int,
+    plain_text,
     str_to_bool,
 )
 from tests.error_reports import escaped_frames, reported_locals
@@ -297,6 +301,91 @@ class TestEmailClaimIsUnverified(TestCase):
         """str_to_bool passes None and ints through unchanged."""
         self.assertIs(email_claim_is_unverified({}, None), False)
         self.assertIs(email_claim_is_unverified({}, 1), True)
+
+
+class TestParseBoundedInt(TestCase):
+    """The one reading of every step-up time setting and of the PKCE
+    verifier length."""
+
+    def test_the_range_is_inclusive(self):
+        """Both ends are valid values."""
+        self.assertEqual(parse_bounded_int(1, 60), 1)
+        self.assertEqual(parse_bounded_int(60, 60), 60)
+        self.assertEqual(parse_bounded_int(0, 60, minimum=0), 0)
+        self.assertIsNone(parse_bounded_int(0, 60))
+        self.assertIsNone(parse_bounded_int(61, 60))
+
+    def test_text_of_ascii_digits_is_read_as_the_int(self):
+        """Settings often come from the environment."""
+        self.assertEqual(parse_bounded_int("60", 60), 60)
+        self.assertEqual(parse_bounded_int("000300", 600), 300)
+        self.assertEqual(parse_bounded_int("0" * 5000 + "60", 600), 60)
+
+    def test_anything_else_is_not_a_whole_number(self):
+        """``int()`` accepts padding, underscores and other scripts' digits,
+        and raises for text of more than 4300 digits."""
+        for value in (
+            " 60",
+            "6_0",
+            "\uff16\uff10",
+            "\u00b2",
+            "-1",
+            "9" * 5000,
+            True,
+            1.5,
+            None,
+            [60],
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_bounded_int(value, 86400))
+
+    def test_an_enum_member_is_read_as_a_plain_int(self):
+        """urlencode sends str() of the value, and str() gives "Seconds.TEN"
+        for a member of an enum that mixes in int."""
+
+        class Seconds(int, enum.Enum):
+            TEN = 10
+
+        seconds = parse_bounded_int(Seconds.TEN, 60)
+
+        self.assertEqual(str(Seconds.TEN), "Seconds.TEN")
+        self.assertEqual(seconds, 10)
+        self.assertIs(type(seconds), int)
+
+
+class TestPlainText(TestCase):
+    """Tests for function plain_text"""
+
+    def test_an_enum_member_gives_its_value(self):
+        """str() gives "Level.GOLD" for a member of an enum that mixes in
+        str, though the member equals "gold"."""
+
+        class Level(str, enum.Enum):
+            GOLD = "gold"
+
+        class Rank(int, enum.Enum):
+            TWO = 2
+
+        self.assertEqual(str(Level.GOLD), "Level.GOLD")
+        self.assertEqual(plain_text(Level.GOLD), "gold")
+        self.assertIs(type(plain_text(Level.GOLD)), str)
+        self.assertEqual(plain_text(Rank.TWO), "2")
+
+    def test_other_values_give_their_text(self):
+        """The positive half: text, ints and UUIDs keep the text that str()
+        gives."""
+        value = uuid.uuid4()
+        for item, expected in (("gold", "gold"), (2, "2"), (value, str(value))):
+            with self.subTest(item=item):
+                self.assertEqual(plain_text(item), expected)
+
+    def test_a_bool_is_refused(self):
+        """Python treats True as 1, so a bool would read as the text "1"
+        and could stand for a level or a user id by accident."""
+        self.assertEqual(plain_text(1), "1")
+        for value in (True, False):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                plain_text(value)
 
 
 class TestTokens(TestCase):
