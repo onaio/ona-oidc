@@ -46,6 +46,20 @@ KEYCLOAK = {
 
 SERVERS = {"login-only": {**KEYCLOAK, "STEP_UP": {}}, "kc": KEYCLOAK}
 
+# The STEP_UP block that README.md shows, with its three keys only. The
+# other keys take their defaults.
+README_STEP_UP = {
+    "REDIRECT_URI": "https://app.example/stepup/callback",
+    "CLAIM": "acr",
+    "SATISFIED_BY": ["gold"],
+}
+
+# A second step-up server that identifies people by username, not email.
+BY_USERNAME = {
+    **KEYCLOAK,
+    "STEP_UP": {**KEYCLOAK["STEP_UP"], "SUBJECT_CLAIM": "preferred_username"},
+}
+
 
 def next_second():
     """An auth_time in the second after now. The callback refuses an

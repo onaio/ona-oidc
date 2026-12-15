@@ -503,6 +503,367 @@ callback answers with `state_unknown`, or the grant does not spend, and the
 user must do the step-up again. Size the cache as
 [Browser binding](#browser-binding-login-csrf) tells you.
 
+### Add a step-up callback
+
+1. Start the flow with `oidc.stepup.build_step_up_url(auth_server,
+   context)`. It returns the provider URL to open in a popup, and the
+   state. Put what the callback needs to check in `context`: the user's
+   id, the action and a random binding that you also store in the session
+   that starts the flow. The id and the action alone also match another
+   session of the same user. `context` must be a dict or another mapping
+   that the cache can pickle. `None` or an empty context gives `{}`. It
+   raises `ValueError` for a `context` that is not such a mapping, and for
+   each setting that the `oidc.E003` system check refuses. It raises
+   `CacheWriteFailed` when the cache does not store the state.
+2. Serve the step-up `REDIRECT_URI` with a view that uses
+   `oidc.stepup_viewsets.StepUpCallbackMixin`. Override
+   `verify_step_up_context` to compare the stored `context` with the
+   request. The default refuses every callback with `state_unbound`.
+   Override `on_step_up_verified` to return what the proven factor gives,
+   for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
+   Override `expected_subject(request, claims, config)` when the value
+   that identifies the user is not the `SUBJECT_FIELD` attribute of
+   `request.user`. `config` is the `STEP_UP` block of the server. Read the
+   value from the server side, such as the user record. Never read it from
+   `claims`, because a value from the token always matches the token.
+   If an account can step up through more than one issuer, compare the
+   verified `claims["iss"]` with the issuer stored for that user. This
+   applies to an `ISSUER` list and to separate auth-server entries. You can
+   also select a single-issuer auth server from the account's stored issuer
+   when you start the flow. Here, `oidc_issuer` stands for a field of your
+   user model:
+
+   ```python
+   def expected_subject(self, request, claims, config):
+       if claims.get("iss") != getattr(request.user, "oidc_issuer", None):
+           return None
+       return super().expected_subject(request, claims, config)
+   ```
+3. In the view, read `code` and `state` from the callback, and return
+   `step_up_popup_callback(request, code, state)`. It calls
+   `complete_step_up` and answers with the popup page. An application
+   without the popup calls `complete_step_up(request, code, state)`, which
+   returns `(result, reason)`. When the provider sends `error` and no
+   code, or a blank code, the result is `None` and the reason is
+   `code_absent`. The code and the state arrive in the query, so set the
+   reporter in [Credentials in error reports](#credentials-in-error-reports).
+   Decorate the view method with `sensitive_variables()`, with no names.
+   An error in `verify_step_up_context` occurs before the code exchange,
+   and the report would otherwise show both values from the view's
+   variables. A list of names hides only those variables, in the view and
+   in each function it calls that has no decorator of its own. The
+   decorator with no names also hides a `result` that holds the grant.
+
+   These methods of `StepUpCallbackMixin` are public:
+
+   - `complete_step_up(request, code, state, auth_server=None)` returns
+     `(result, reason)`. With `auth_server`, the flow completes against
+     that server. Without it, the server that the state names is used,
+     else `step_up_auth_server(request)`. The step-up is a success when
+     `reason` is `None`. Do not examine `result` for success, because
+     `result` is `None` when `on_step_up_verified` returns `None`.
+   - `step_up_popup_callback(request, code, state, auth_server=None)`
+     calls `complete_step_up` with `auth_server`, and returns the popup
+     page as an `HttpResponse`.
+   - `step_up_popup_response(result, reason=None, request=None)` returns
+     the popup page for a result that you have, as an `HttpResponse`.
+     When the popup origin is not usable, it returns a response with
+     status 500.
+   - `step_up_auth_server(request)` returns the server to complete
+     against when the caller and the state name none. The default is
+     `find_step_up_auth_server()`, or `""` when it gives `None`. Override
+     it to select a server from `request`. A state from
+     `build_step_up_url` names its server, and that server comes first.
+     To force a server, pass `auth_server` to `complete_step_up`.
+4. Send the grant with the gated request in a header whose name contains
+   `TOKEN`, for example `X-Step-Up-Token`. The header arrives in `META` as
+   `HTTP_X_STEP_UP_TOKEN`, and Django error reports hide a `META` value
+   whose name contains `TOKEN`. They show a header such as
+   `X-Step-Up-Grant`. The reporter in [Credentials in error
+   reports](#credentials-in-error-reports) also hides a header whose name
+   contains `GRANT`. Do not send the grant in the query string. Access logs
+   and error reports show the URL. Read the grant with
+   `request.headers.get("X-Step-Up-Token")`, and call
+   `oidc.stepup_grants.spend_grant(user.pk, action, grant)`. The action must
+   be text that is not blank. `issue_grant` raises `ValueError` for another
+   action, and `spend_grant` returns `False`. The subject is text, an int or
+   a UUID. An int subject and its decimal text are the same subject, so `7`
+   and `"7"` share their grants. A grant can be spent once. Spend it before
+   other work in the gated view. An error report can show the view's
+   variables, but a spent grant cannot be used again. If the view must do
+   other work first, decorate it with `sensitive_variables()`. With the
+   database cache, `spend_grant` returns `False` when the cache database is
+   not in autocommit mode. Examples are a view under `ATOMIC_REQUESTS`, an
+   `atomic()` block and a Django `TestCase`. A rollback would bring back the
+   spent grant. The step-up callback also refuses with `storage_failed` in
+   that case, before the code exchange, because a rollback would bring back
+   the spent state. For a view that runs in a transaction, use a cache
+   outside the database, such as Redis. The `oidc.W012` system check warns
+   when the default cache is the database cache and its database sets
+   `ATOMIC_REQUESTS`. It cannot see an `atomic()` block in your own code.
+   With a cache outside the database, a rollback does not bring back a
+   spent grant, so the user proves the factor again.
+
+```python
+import secrets
+
+from django.utils.crypto import constant_time_compare
+from django.views import View
+from django.views.decorators.debug import sensitive_variables
+
+from oidc.stepup import build_step_up_url
+from oidc.stepup_grants import issue_grant
+from oidc.stepup_viewsets import StepUpCallbackMixin
+
+
+@sensitive_variables("binding", "context", "url", "state")
+def start_step_up(request, action):
+    binding = secrets.token_urlsafe(32)
+    context = {"user": request.user.pk, "action": action, "binding": binding}
+    url, state = build_step_up_url("keycloak", context)
+    request.session["step_up_binding"] = binding
+    return url, state
+
+
+class StepUpCallback(StepUpCallbackMixin, View):
+    http_method_names = ["get"]
+
+    @sensitive_variables()
+    def get(self, request):
+        code = request.GET.get("code", "")
+        state = request.GET.get("state", "")
+        return self.step_up_popup_callback(request, code, state)
+
+    def verify_step_up_context(self, request, context):
+        expected = request.session.get("step_up_binding")
+        presented = context.get("binding")
+        if not isinstance(expected, str) or not isinstance(presented, str):
+            return "state_unbound"
+        if not constant_time_compare(expected, presented):
+            return "state_unbound"
+        if context.get("user") != request.user.pk:
+            return "state_unbound"
+        return None
+
+    def on_step_up_verified(self, request, claims, context):
+        return issue_grant(request.user.pk, context["action"])
+```
+
+`start_step_up` hides the binding, the context, the URL and the state
+from error reports. The URL holds the state.
+
+Give `start_step_up` an action that is text and not blank, such as
+`"reveal-key"`. `issue_grant` raises `ValueError` for any other action, and
+it runs only after the user proves a factor.
+
+The callback accepts only GET. Django sends a HEAD request to `get` and
+drops the response body. A HEAD request would thus spend the state, and
+the user would never get the grant. A Django REST framework viewset also
+sends HEAD to a `get` action, so leave `head` out of its
+`http_method_names`.
+
+A new flow replaces the binding, so only the latest flow in a session can
+complete. `start_step_up` stores the binding only after
+`build_step_up_url` returns. A start that fails thus leaves the open flow
+able to complete.
+
+Call `start_step_up` only from a POST view with CSRF protection. Do not
+call it from a GET view. Another site can send a GET request in the
+user's browser. That request replaces the binding, and the open flow
+then fails with `state_unbound`.
+
+The provider sends the user back to the callback with a cross-site,
+top-level GET. The callback reads the binding from the session, so the
+browser must send the session cookie with that request.
+`SESSION_COOKIE_SAMESITE = "Lax"`, which is Django's default, sends it.
+With `"Strict"`, the browser does not send it, and every callback fails
+with `state_unbound`.
+
+#### Callback refusal reasons
+
+These reasons tell the user to start a new flow:
+
+- `state_unknown`: the state expired (see `STATE_TTL_SECONDS`), was
+  already used, or did not come from this server.
+- `state_unbound`: another session started the flow, or a newer flow in
+  this session replaced it.
+- `code_absent`: the user cancelled at the provider, or the provider
+  refused. The callback has no code, or a blank code.
+- `storage_failed`: the cache could not be reached, did not store the
+  result, or cannot make the delete of the state final. See the cache
+  rules above.
+- `exchange_failed`, `nonce_mismatch`: the provider refused the code, or
+  its token is not for this flow.
+- `auth_time_stale`: the authentication is not after the second in which
+  the flow started, is older than `MAX_AUTH_AGE_SECONDS`, or is more than
+  60 seconds after the time of this server. A provider clock that runs
+  ahead by more than 60 seconds thus fails each step-up. With
+  `REQUIRE_AUTH_TIME` set to `False`, only the check of the start second
+  applies.
+- `subject_mismatch`, `email_unverified`, `claim_unmatched`: the user
+  signed in as another account, with an address that is not verified, or
+  with a weaker factor.
+
+These reasons show a configuration problem. A new flow fails in the same
+way until you change the settings or the provider:
+
+- `step_up_unavailable`: no auth server has a `STEP_UP` block, or an
+  override of `step_up_auth_server` returned a blank value.
+- `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
+- `client_unconfigured`: `OpenIDClient` cannot read the login settings of
+  the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.
+  The `oidc.E003` system check reports them.
+- `claim_absent`, `auth_time_absent`: the provider does not put `CLAIM` or
+  `auth_time` in the ID token. The `oidc.stepup` warning lists the names
+  of the claims that the token has, but not their values. For
+  `claim_absent`, use them to set `CLAIM`. For `auth_time_absent`,
+  configure the provider to send `auth_time`. Set `REQUIRE_AUTH_TIME` to
+  `False` only for a provider that never sends it and that asks for the
+  factor at each step-up. Sentry gets a warning as an event
+  only if the deployment sets the `event_level` of its
+  `LoggingIntegration` to `logging.WARNING` or lower.
+- `auth_time_invalid`: the provider sends an `auth_time` that is not a
+  finite number. Examples are text and a JSON number too large for a
+  float.
+- `subject_unverifiable`: the token has no subject claim, or the user
+  record has no value to compare.
+
+A reason in the first list can also show a configuration problem when it
+occurs again on each new flow. For `exchange_failed` or `auth_time_stale`,
+examine the provider client, its `max_age` support and the clocks of both
+servers. For
+`email_unverified`, examine whether the provider sends `email_verified`
+(see [Verified email addresses](#verified-email-addresses)). For
+`subject_mismatch`, examine `SUBJECT_CLAIM` and `SUBJECT_FIELD`. An
+email address is compared with only its ASCII letters folded to lower
+case. A database lookup at login can fold other letters too, so an
+address such as `JOSÉ@example.org` can sign in to `josé@example.org` and
+then fail step-up. Store the address as the provider sends it.
+`verify_step_up_context` can also return reasons of its own.
+
+`on_step_up_verified` cannot refuse. Step-up counts each value that it
+returns as a success. An error that `expected_subject` or
+`on_step_up_verified` raises is not a refusal. These hooks run after the
+state is spent. Django then answers
+with a server error, the popup posts no message, and the user must start
+a new flow. Only `CacheWriteFailed` from `on_step_up_verified` becomes a
+reason, `storage_failed`. `verify_step_up_context` runs before the state
+is spent, so after an error there, the flow stays open.
+
+### Step-up popup
+
+A step-up callback built on `StepUpCallbackMixin` answers with a page
+that posts the result to the opener. The opener is the page that opens
+the popup. Set `STEP_UP_POPUP_ORIGIN` to the origin of the opener, or set
+`step_up_popup_origin` on the view to use a different origin for that view.
+Each is an http or https URL with a valid host, no user name or password
+and no space or hidden character, such as `https://app.example`. Use
+https for a host that is not on this machine, as `oidc.W011` says. Only the
+origin of the URL is used. When the view sets `step_up_popup_origin`,
+the view does not read the setting. But `build_step_up_url` and the
+`oidc.E003` system check still refuse a `STEP_UP_POPUP_ORIGIN` that is
+set and is not such a URL. When the origin that applies is not such a URL,
+`step_up_popup_callback` answers with a 500 error before it reads the
+state. The state stays
+unused and no hook runs. The `oidc.W004` system check warns when step-up
+is configured and `STEP_UP_POPUP_ORIGIN` is not set. Only the popup
+needs the origin. If no view uses the popup, or each step-up view sets
+`step_up_popup_origin`, add `"oidc.W004"` to `SILENCED_SYSTEM_CHECKS`.
+The callback page is sent with `Cross-Origin-Opener-Policy: unsafe-none`.
+
+The message is `{"type": "oidc-step-up", "verified": true, "grant": "..."}`,
+or `{"type": "oidc-step-up", "error": "<reason>"}`. `grant` is present only
+when `on_step_up_verified` returns a string that is not empty. Any window
+can post a message of that shape, so the opener must check that
+`event.origin` is the callback's origin and that `event.source` is the popup
+it opened. A forged grant fails on the server, but a page that only shows
+"verified" could show it when it is not true.
+
+The opener also needs a compatible `Cross-Origin-Opener-Policy`. Django
+sends `same-origin` by default (see `SECURE_CROSS_ORIGIN_OPENER_POLICY`).
+With that policy on the opener, the popup can lose its opener when it goes
+to the identity provider. The callback page cannot restore the connection,
+so the popup closes and the result does not arrive. Serve the opener with a
+policy that keeps the connection, for example `same-origin-allow-popups`
+when the provider uses `unsafe-none`.
+
+The callback page runs one inline script. The script gets its
+Content-Security-Policy nonce from `request.csp_nonce`, the attribute that
+django-csp sets. With django-csp, put the nonce in the `script-src`
+directive. If the request has no `csp_nonce`, or one that is not text, the
+script has no nonce, and a policy such as `script-src 'self'` blocks it. The
+popup then shows "You can close this window", and the opener gets no
+message. In that case, set `request.csp_nonce` in a middleware to the nonce
+that your Content-Security-Policy header uses. Or serve the callback path
+with a policy that lets the script run. A hash does not work, because the
+script contains the result.
+
+This example is for the opener. Call `stepUp` in the click handler. It opens
+the window before it waits for anything, because a browser can block a popup
+that opens after an `await`. `startFlow` sends a POST request with the CSRF
+token to your start view, and gives the provider URL. Do not give `noopener`
+or `noreferrer` to `window.open`. With them, the popup has no opener. Each
+call opens a new window. A fixed window name lets two step-ups share one
+popup, and one message then settles both.
+
+```js
+const CALLBACK_ORIGIN = "https://app.example"; // origin of the step-up REDIRECT_URI
+
+function stepUp(startFlow) {
+  const popup = window.open("", "_blank", "popup,width=480,height=640");
+  if (!popup) return Promise.reject(new Error("popup_blocked"));
+  return new Promise((resolve, reject) => {
+    let done = false;
+    function finish(settle, value) {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      window.removeEventListener("message", onMessage);
+      settle(value);
+    }
+    function onMessage(event) {
+      if (event.origin !== CALLBACK_ORIGIN || event.source !== popup) return;
+      const data = event.data;
+      if (!data || data.type !== "oidc-step-up") return;
+      if (typeof data.error === "string") finish(reject, new Error(data.error));
+      else if (data.verified === true) finish(resolve, data.grant ?? null);
+    }
+    const poll = setInterval(() => {
+      if (!popup.closed) return;
+      clearInterval(poll);
+      setTimeout(() => finish(reject, new Error("popup_closed")), 1000);
+    }, 500);
+    window.addEventListener("message", onMessage);
+    Promise.resolve().then(startFlow).then(
+      (url) => {
+        if (done || popup.closed) return;
+        if (typeof url !== "string") {
+          popup.close();
+          finish(reject, new Error("start_failed"));
+          return;
+        }
+        popup.location.href = url;
+      },
+    ).catch((error) => { popup.close(); finish(reject, error); });
+  });
+}
+```
+
+A resolved promise means that the step-up is verified. Its value is the
+grant, or `null` when `on_step_up_verified` did not return a string. A
+rejection gives the refusal reason, `popup_blocked`, `popup_closed`,
+the error from `startFlow`, or the error when the popup cannot go to the
+provider URL.
+
+The popup does not always post a message. A server error, an error in a
+hook, a Content-Security-Policy that blocks the script, or a lost opener
+can stop it. The user can also close the window. Thus the example
+examines `popup.closed`, and fails when the window closes with no
+message. It waits one second after the close, because a message that the
+popup sent just before it closed can arrive later. A popup that stays
+open, for example on a server error, does not settle the promise until
+the user closes it.
+
 ### The username form
 
 When a new user needs to choose a username, the callback renders
