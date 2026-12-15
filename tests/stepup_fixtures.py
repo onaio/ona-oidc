@@ -24,3 +24,5 @@ KEYCLOAK = {
         "REDIRECT_URI": "https://app.example/stepup/callback",
     },
 }
+
+SERVERS = {"login-only": {**KEYCLOAK, "STEP_UP": {}}, "kc": KEYCLOAK}
