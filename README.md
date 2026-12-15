@@ -440,7 +440,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 
 | Key | Meaning |
 | --- | --- |
-| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment, no backslash and no space or hidden character. It must not go to the login callback of any server, also after `APPEND_SLASH` adds a slash. |
+| `REDIRECT_URI` | Required. The step-up callback, an absolute http or https URL with a valid host, no user name or password, no fragment, no `.` or `..` path segment, no backslash and no space or hidden character. Its query must not use a name that the provider adds to the response, such as `code`, `state`, `error` or `iss`. It must not go to the login callback of any server, also after `APPEND_SLASH` adds a slash. |
 | `CLAIM` | Required. The token claim that tells how the user signed in, such as `acr`, `amr`, or `tfp` for the Azure AD B2C user flow. B2C sends `acr` only for older policies. Text with no space or hidden character. Claim names are compared exactly. Thus step-up refuses `acr`, `amr`, `acrs`, `tfp`, `sub`, `oid`, `email`, `emails` or `upn` in another case, such as `ACR`. |
 | `SATISFIED_BY` | Required. A list, tuple, set or frozenset of the claim values that are enough, with at least one value. Each is an int or text with no space or hidden character. Values are compared exactly. Azure AD B2C sends the `tfp` user-flow name in lower case, such as `b2c_1_mfa` for the flow `B2C_1_mfa`. Decode one token from your tenant and copy the value from it. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keycloak does so. WSO2 Identity Server and Azure AD B2C ignore `max_age`. Microsoft does not document `max_age` for Microsoft Entra ID. Thus set `PROMPT` to `login` for these three providers. On Entra ID, also set sign-in frequency to Every time in the Conditional Access policy, as [Step-up authentication](#step-up-authentication) tells. On WSO2, also use an adaptive script that refuses `prompt=none` on the step-up path. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. That token has the old `auth_time`, so step-up refuses it with `auth_time_stale`. With `REQUIRE_AUTH_TIME` set to `False`, such a token with no `auth_time` passes with no new factor. The `oidc.W001` system check warns about a value above `0`. |
@@ -847,16 +847,16 @@ function stepUp(startFlow) {
         }
         popup.location.href = url;
       },
-      (error) => { popup.close(); finish(reject, error); },
-    );
+    ).catch((error) => { popup.close(); finish(reject, error); });
   });
 }
 ```
 
 A resolved promise means that the step-up is verified. Its value is the
 grant, or `null` when `on_step_up_verified` did not return a string. A
-rejection gives the refusal reason, `popup_blocked`, `popup_closed` or
-the error from `startFlow`.
+rejection gives the refusal reason, `popup_blocked`, `popup_closed`,
+the error from `startFlow`, or the error when the popup cannot go to the
+provider URL.
 
 The popup does not always post a message. A server error, an error in a
 hook, a Content-Security-Policy that blocks the script, or a lost opener

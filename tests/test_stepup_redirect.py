@@ -52,8 +52,9 @@ class TestRedirectUriProblem(SimpleTestCase):
         servers = {"kc": KEYCLOAK, "other": other}
         for path in ("/oidc/cb", "/oidc/%63b", "/oidc//cb", "//oidc/cb"):
             step_up = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://login.example{path}"}
-            with self.subTest(path=path), override_settings(
-                OPENID_CONNECT_AUTH_SERVERS=servers
+            with (
+                self.subTest(path=path),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
             ):
                 self.assertIn(
                     "login callback", redirect_uri_problem(step_up, KEYCLOAK) or ""
@@ -73,8 +74,9 @@ class TestRedirectUriProblem(SimpleTestCase):
             ("/oidc/kc/%63allback/step-up", None),
         ):
             block = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://app.example{path}"}
-            with self.subTest(path=path, prefix=prefix), override_settings(
-                FORCE_SCRIPT_NAME=prefix
+            with (
+                self.subTest(path=path, prefix=prefix),
+                override_settings(FORCE_SCRIPT_NAME=prefix),
             ):
                 self.assertIn(
                     "login callback", redirect_uri_problem(block, KEYCLOAK) or ""
@@ -112,6 +114,29 @@ class TestRedirectUriProblem(SimpleTestCase):
 
                 if refused:
                     self.assertIn("dot segment", problem or "")
+                else:
+                    self.assertIsNone(problem)
+
+    def test_a_query_with_an_oauth_response_name_is_refused(self):
+        """A provider adds its response to the callback query. A configured
+        query with the same name gives the callback two values. Other names
+        are allowed."""
+        for query, refused in (
+            ("code=1", True),
+            ("state=x", True),
+            ("lang=sw&error=x", True),
+            ("iss", True),
+            ("session_state=x", True),
+            ("lang=sw", False),
+            ("tenant=a&code_hint=b", False),
+        ):
+            uri = f"https://app.example/step-up?{query}"
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": uri}
+            with self.subTest(query=query):
+                problem = redirect_uri_problem(block, KEYCLOAK)
+
+                if refused:
+                    self.assertIn("OAuth response", problem or "")
                 else:
                     self.assertIsNone(problem)
 

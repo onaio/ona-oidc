@@ -48,10 +48,11 @@ _HIDDEN_META_KEYS = frozenset(
         "HTTP_X_STEP_UP_TOKEN",
     }
 )
-# A hidden name at the start of a query or after a separator. A fragment
-# starts with "#". HTML writes "&" as "&amp;", which ends with ";".
+# A hidden name after any character that cannot be part of a name: the
+# start of a query, a separator, or a quote mark when an error quotes a raw
+# query.
 _ASSIGNMENT = re.compile(
-    "(?:^|[?&#;])(?:%s)=" % "|".join(map(re.escape, sorted(PARAMETER_NAMES)))
+    "(?<![A-Za-z0-9_.~-])(?:%s)=" % "|".join(map(re.escape, sorted(PARAMETER_NAMES)))
 )
 # How many times text can be percent-encoded and still be found.
 _DECODE_LIMIT = 3

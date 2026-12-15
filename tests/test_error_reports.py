@@ -770,3 +770,27 @@ class TestExceptionTextInErrorReports(SimpleTestCase):
                 if not implicit:
                     # Django shows only the notes of the error that escapes.
                     self.assertIn("the provider sent https://app.example", report)
+
+    def test_a_quoted_query_with_the_code_first_is_redacted(self):
+        """An error can quote a raw callback query. The quote mark before the
+        first name does not stop the redaction of the code."""
+        code = f"code-{uuid.uuid4().hex}"
+        state = f"state-{uuid.uuid4().hex}"
+        request = RequestFactory().get("/gated")
+        request.exception_reporter_filter = CallbackExceptionReporterFilter()
+        for quote_mark in ("'", '"'):
+            with self.subTest(quote_mark=quote_mark):
+                query = f"{quote_mark}code={code}&state={state}{quote_mark}"
+                try:
+                    raise ValueError(f"bad callback query {query}")
+                except ValueError as raised:
+                    self.assertIn(code, str(raised))
+                    reporter = CallbackExceptionReporter(request, *sys.exc_info())
+                    text = reporter.get_traceback_text()
+                    page = html.unescape(reporter.get_traceback_html())
+
+                self.assertIn("bad callback query", text)
+                self.assertNotIn(code, text)
+                self.assertNotIn(state, text)
+                self.assertNotIn(code, page)
+                self.assertNotIn(state, page)

@@ -115,6 +115,20 @@ class TestIsHttpUrl(SimpleTestCase):
 
                 self.assertFalse(accepted)
 
+    def test_text_around_a_bracketed_host_is_refused(self):
+        """Some Python versions, such as 3.11.6, give a valid IPv6 host for
+        an authority with text after ``]``, but Requests refuses the URL.
+        Only an optional port may follow the bracket."""
+        for url, accepted in (
+            ("https://[::1]/token", True),
+            ("https://[::1]:8443/token", True),
+            ("https://[::1]x/token", False),
+            ("https://[::1]x:8443/token", False),
+            ("https://x[::1]/token", False),
+        ):
+            with self.subTest(url=url):
+                self.assertIs(is_http_url(url), accepted)
+
     def test_an_enum_member_is_refused(self):
         """str() and urlencode give "Url.KC" for a member of an enum that
         mixes in str, so the provider would not get the URL."""

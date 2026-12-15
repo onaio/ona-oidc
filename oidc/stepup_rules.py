@@ -475,7 +475,13 @@ def is_http_url(value: Any) -> bool:
         return False
     if "@" in parts.netloc or port == 0:
         return False
-    return host_is_usable(parts.hostname, "[" in parts.netloc)
+    bracketed = "[" in parts.netloc
+    if bracketed:
+        # Some Python versions give a host for text after "]".
+        suffix = parts.netloc.partition("]")[2]
+        if not parts.netloc.startswith("[") or (suffix and not suffix.startswith(":")):
+            return False
+    return host_is_usable(parts.hostname, bracketed)
 
 
 def seconds_setting(

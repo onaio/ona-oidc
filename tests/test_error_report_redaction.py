@@ -112,9 +112,23 @@ class TestRedactText(SimpleTestCase):
 
     def test_text_with_no_secret_is_returned_unchanged(self):
         """Such as a path or a user agent."""
-        for text in ("/orders?state_filter=open", "Mozilla/5.0", ""):
+        for text in (
+            "/orders?state_filter=open",
+            "Mozilla/5.0",
+            "",
+            "zipcode=12345&x_state=open",
+        ):
             with self.subTest(text=text):
                 self.assertEqual(redact_text(text), text)
+
+    def test_a_quoted_query_hides_its_first_value(self):
+        """An error can quote a raw query. The quote mark is not part of the
+        first name, so that value is hidden too."""
+        for quote_mark in ("'", '"', "%27"):
+            with self.subTest(quote_mark=quote_mark):
+                redacted = redact_text(f"{quote_mark}code=abc&lang=sw")
+                self.assertNotIn("abc", redacted)
+                self.assertIn("lang=sw", redacted)
 
 
 class TestRedactKey(SimpleTestCase):

@@ -4,7 +4,7 @@ URL builder."""
 import re
 from collections.abc import Mapping
 from typing import Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from django.conf import settings
 from django.urls import Resolver404, resolve
@@ -12,6 +12,24 @@ from django.urls import Resolver404, resolve
 from oidc.stepup_rules import has_space_or_hidden, is_http_url, is_text
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# The names a provider adds to the callback query: RFC 6749 section 4.1.2,
+# its error response, RFC 9207 ``iss`` and the OIDC response parameters.
+_RESPONSE_NAMES = frozenset(
+    {
+        "code",
+        "state",
+        "error",
+        "error_description",
+        "error_uri",
+        "iss",
+        "id_token",
+        "access_token",
+        "token_type",
+        "expires_in",
+        "scope",
+        "session_state",
+    }
+)
 
 
 def _comparable_uri(uri: str) -> tuple:
@@ -108,6 +126,12 @@ def redirect_uri_problem(block, server) -> Optional[str]:
         return (
             "STEP_UP['REDIRECT_URI'] must have no dot segment or backslash "
             "in its path"
+        )
+    query_names = {name for name, _ in parse_qsl(urlsplit(uri).query, True)}
+    if query_names & _RESPONSE_NAMES:
+        return (
+            "STEP_UP['REDIRECT_URI'] must have no OAuth response name, such as "
+            "code or state, in its query"
         )
     servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
     others = servers.values() if isinstance(servers, Mapping) else ()

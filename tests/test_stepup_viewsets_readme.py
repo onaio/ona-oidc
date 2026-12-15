@@ -1,15 +1,21 @@
 """Tests for module oidc.stepup_viewsets: the README example"""
 
 import ast
+import json
 import re
 import textwrap
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase
 from django.test.utils import override_settings
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 
 from oidc.stepup import step_up_state_auth_server
 from oidc.stepup_grants import spend_grant
@@ -180,6 +186,59 @@ class TestReadmeCallback(TestCase):
         self.assertFalse(spend_grant(1, "disable-2fa", grant))
         self.assertFalse(spend_grant(2, "reveal-key", grant))
         self.assertTrue(spend_grant(1, "reveal-key", grant))
+
+    def test_a_token_signed_by_the_provider_key_issues_a_grant(self):
+        """Only the token and JWKS HTTP responses are mocked. The client
+        parses the token response, fetches the key and checks the signature,
+        so the callback must verify the ID token that the provider sent."""
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = {**json.loads(RSAAlgorithm.to_jwk(key.public_key())), "kid": "k1"}
+        session = {}
+        state = self._start(session)
+        now = int(time.time())
+        id_token = jwt.encode(
+            {
+                "iss": KEYCLOAK["ISSUER"],
+                "aud": KEYCLOAK["CLIENT_ID"],
+                "sub": "ana",
+                "iat": now,
+                "exp": now + 300,
+                "nonce": flow_nonce(state),
+                "acr": "gold",
+                "auth_time": next_second(),
+                "email": "ana@example.org",
+                "email_verified": True,
+            },
+            key,
+            algorithm="RS256",
+            headers={"kid": "k1"},
+        )
+        token_response = Mock(status_code=200)
+        token_response.json.return_value = {
+            "access_token": "not-an-id-token",
+            "id_token": id_token,
+            "token_type": "Bearer",
+        }
+        jwks_response = Mock(status_code=200)
+        jwks_response.json.return_value = {"keys": [jwk]}
+        request = RequestFactory().get(
+            "/stepup/callback", {"code": "code", "state": state}
+        )
+        request.user = SimpleNamespace(pk=1, email="ana@example.org")
+        request.session = session
+        with (
+            patch("oidc.client.requests.post", return_value=token_response) as post,
+            patch("oidc.client.requests.get", return_value=jwks_response) as get,
+        ):
+            response = StepUpCallback.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        grant = self._grant(response)
+        self.assertIsNotNone(grant, response.content)
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
+        post.assert_called_once()
+        get.assert_called_once()
+        self.assertEqual(get.call_args.args[0], KEYCLOAK["JWKS_ENDPOINT"])
 
     def test_a_head_request_leaves_the_flow_open(self):
         """Django sends HEAD to ``get`` and drops the body. A HEAD request
