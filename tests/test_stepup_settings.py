@@ -1,8 +1,12 @@
 """Tests for module oidc.stepup_settings"""
 
+import json
+from urllib.parse import parse_qs, urlparse
+
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
+from oidc.stepup import _step_up_state_key, build_step_up_url
 from oidc.stepup_settings import step_up_problems
 from tests.check_fixtures import _LOCMEM, _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
@@ -20,6 +24,9 @@ def _case(servers=None, **other):
         "CACHES": _LOCMEM,
         **other,
     }
+
+
+_KC_AUTH = KEYCLOAK["AUTHORIZATION_ENDPOINT"]
 
 
 class TestServerSettings(TestCase):
@@ -43,6 +50,31 @@ class TestOneRuleList(TestCase):
     def setUp(self):
         cache.clear()
 
+    def test_unset_client_secret_and_scope_are_accepted(self):
+        """A public client with PKCE has no secret. Without SCOPE the client
+        sends the default, openid."""
+        without_scope = {k: v for k, v in KEYCLOAK.items() if k != "SCOPE"}
+        for case, server in (
+            ("no CLIENT_SECRET", {**KEYCLOAK, "CLIENT_SECRET": None}),
+            ("an empty CLIENT_SECRET", {**KEYCLOAK, "CLIENT_SECRET": ""}),
+            ("no SCOPE", without_scope),
+        ):
+            with self.subTest(case), override_settings(**_case({"kc": server})):
+                self.assertEqual(step_up_problems("kc"), [])
+                _, state = build_step_up_url("kc")
+
+                self.assertIsNotNone(cache.get(_step_up_state_key(state)))
+
+    def test_a_client_id_with_a_space_inside_is_accepted(self):
+        """RFC 6749 allows a space in a client ID, and the aud check
+        compares the text exactly. The positive half of the CLIENT_ID
+        rows."""
+        with override_settings(**_case(_with_server(CLIENT_ID="my app"))):
+            self.assertEqual(step_up_problems("kc"), [])
+            url, _ = build_step_up_url("kc")
+
+        self.assertEqual(parse_qs(urlparse(url).query)["client_id"], ["my app"])
+
     def test_the_client_secret_is_not_in_the_problem(self):
         """The check prints its errors, and the builder raises with them."""
         secret = "s3cr3t-value"
@@ -64,6 +96,34 @@ class TestOneRuleList(TestCase):
         with override_settings(**_case(_with_server(CLIENT_SECRET=secret))):
             self.assertEqual(step_up_problems("kc"), [])
 
+    def test_each_defined_prompt_value_is_accepted(self):
+        """OpenID Connect defines login, consent and select_account. The
+        positive half of the PROMPT rows."""
+        for prompt in (
+            "login",
+            "consent",
+            "select_account",
+            "login consent",
+        ):
+            with (
+                self.subTest(prompt=prompt),
+                override_settings(**_case(_with_step_up(PROMPT=prompt))),
+            ):
+                self.assertEqual(step_up_problems("kc"), [])
+                url, _ = build_step_up_url("kc")
+
+                self.assertEqual(parse_qs(urlparse(url).query)["prompt"], [prompt])
+
+    def test_a_pkce_verifier_length_of_digit_text_is_accepted(self):
+        """Login reads the length with int(), and settings often come from
+        the environment. The flow stores a verifier of that length."""
+        with override_settings(**_case(_with_server(PKCE_CODE_VERIFIER_LENGTH="96"))):
+            self.assertEqual(step_up_problems("kc"), [])
+            _, state = build_step_up_url("kc")
+
+        verifier = cache.get(_step_up_state_key(state))["code_verifier"]
+        self.assertEqual(len(verifier), 96)
+
     def test_a_requests_timeout_up_to_five_minutes_is_accepted(self):
         """The positive half of the REQUESTS_TIMEOUT rows."""
         for timeout in (300, 2.5, (5, 300)):
@@ -72,3 +132,31 @@ class TestOneRuleList(TestCase):
                 override_settings(**_case(_with_server(REQUESTS_TIMEOUT=timeout))),
             ):
                 self.assertEqual(step_up_problems("kc"), [])
+
+    def test_an_endpoint_claims_query_without_id_token_is_accepted(self):
+        """Step-up adds the id_token member. The positive half of the claims
+        rows."""
+        endpoint = f"{_KC_AUTH}?claims=%7B%22userinfo%22%3A%7B%22email%22%3Anull%7D%7D"
+        with override_settings(**_case(_with_server(AUTHORIZATION_ENDPOINT=endpoint))):
+            self.assertEqual(step_up_problems("kc"), [])
+            url, _ = build_step_up_url("kc")
+
+        claims = parse_qs(urlparse(url).query)["claims"]
+        self.assertEqual(
+            json.loads(claims[0]),
+            {
+                "userinfo": {"email": None},
+                "id_token": {"auth_time": {"essential": True}},
+            },
+        )
+
+    def test_a_server_without_step_up_has_one_problem(self):
+        """The builder names it. The check skips such a server."""
+        for name in ("unknown", None, ["kc"]):
+            with (
+                self.subTest(name=name),
+                override_settings(**_case()),
+            ):
+                self.assertEqual(step_up_problems(name), ["there is no STEP_UP block"])
+                with self.assertRaisesMessage(ValueError, "no STEP_UP block"):
+                    build_step_up_url(name)

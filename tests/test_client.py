@@ -6,6 +6,7 @@ import json
 import secrets
 import time
 import traceback
+import warnings
 from itertools import product
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, quote, urlencode, urlparse
@@ -32,7 +33,9 @@ from oidc.client import (
     _nonce_matches,
     state_cache_key,
 )
+from oidc.stepup import _step_up_state_key, build_step_up_url
 from tests.error_reports import escaped_frames, reported_locals
+from tests.stepup_fixtures import KEYCLOAK
 
 #: A nonce with the shape that ``login()`` generates.
 LOGIN_NONCE = "n" * 43
@@ -282,12 +285,16 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")
-    def test_login_non_ascii_extra_params(self, mock_token_urlsafe, _mock_cache_set):
+    def test_login_non_ascii_extra_params(
+        self, mock_token_urlsafe, _mock_cache_set
+    ):
         """A non-ASCII extra parameter is sent as percent-encoded UTF-8."""
         mock_token_urlsafe.return_value = "123"
         client = OpenIDClient("default")
 
-        result_url = client.login(extra_params={"login_hint": "ümlaut@example.com"}).url
+        result_url = client.login(
+            extra_params={"login_hint": "ümlaut@example.com"}
+        ).url
 
         # UTF-8 bytes for ``ü`` percent-encoded as ``%C3%BC``
         self.assertIn("login_hint=%C3%BCmlaut%40example.com", result_url)
@@ -333,7 +340,9 @@ class OpenIDClientTestCase(TestCase):
         separator switches from ``?`` to ``&`` so the URL stays valid."""
         client = OpenIDClient("default")
 
-        result_url = client.logout(extra_params={"id_token_hint": "ey.signed.jwt"}).url
+        result_url = client.logout(
+            extra_params={"id_token_hint": "ey.signed.jwt"}
+        ).url
 
         self.assertEqual(
             result_url,
@@ -957,7 +966,9 @@ class OpenIDClientTestCase(TestCase):
             )
             with self.subTest(status=status), self.assertLogs("oidc", "ERROR"):
                 with self.assertRaises(TokenVerificationFailed):
-                    OpenIDClient("default").retrieve_tokens_using_auth_code("auth_code")
+                    OpenIDClient("default").retrieve_tokens_using_auth_code(
+                        "auth_code"
+                    )
 
                 mock_requests_post.assert_called_once()
                 self.assertIs(
@@ -1642,7 +1653,9 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
-                "AUTHORIZATION_ENDPOINT": ("https://example.com/oauth2/v2.0/authorize"),
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://example.com/oauth2/v2.0/authorize"
+                ),
                 "CLIENT_ID": "client",
                 "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
                 "SCOPE": "openid profile",
@@ -1696,7 +1709,9 @@ class OpenIDClientTestCase(TestCase):
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
-                "AUTHORIZATION_ENDPOINT": ("https://example.com/oauth2/v2.0/authorize"),
+                "AUTHORIZATION_ENDPOINT": (
+                    "https://example.com/oauth2/v2.0/authorize"
+                ),
                 "CLIENT_ID": "client",
                 "JWKS_ENDPOINT": "https://example.com/discovery/v2.0/keys",
                 "SCOPE": "openid profile",
@@ -1940,7 +1955,9 @@ class IDTokenValidationTestCase(TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.private_key = rsa.generate_private_key(
+            public_exponent=65537, key_size=2048
+        )
         jwk = json.loads(RSAAlgorithm.to_jwk(cls.private_key.public_key()))
         jwk["kid"] = "test-kid"
         cls.jwks = {"keys": [jwk]}
@@ -1957,7 +1974,9 @@ class IDTokenValidationTestCase(TestCase):
         )
 
     def _verify(self, token):
-        jwks_response = MagicMock(status_code=200, **{"json.return_value": self.jwks})
+        jwks_response = MagicMock(
+            status_code=200, **{"json.return_value": self.jwks}
+        )
         with patch.object(requests, "get", return_value=jwks_response):
             return OpenIDClient("default").verify_and_decode_id_token(token)
 
@@ -2050,7 +2069,9 @@ class IDTokenValidationTestCase(TestCase):
             with self.subTest(name):
                 with self.assertRaises(jwt.InvalidTokenError):
                     self._verify(self._sign(self._claims(iss=iss)))
-        decoded = self._verify(self._sign(self._claims(iss="https://idp.example.com")))
+        decoded = self._verify(
+            self._sign(self._claims(iss="https://idp.example.com"))
+        )
         self.assertEqual(decoded["sub"], "user-1")
 
     @override_settings(
@@ -2224,6 +2245,16 @@ class GeneratePkceCodeChallengeTestCase(TestCase):
         self.assertEqual(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
 
 
+class FixedPkceClient(OpenIDClient):
+    """A client that makes its PKCE values under the public names."""
+
+    def generate_pkce_code_verifier(self):
+        return "v" * 43
+
+    def generate_pkce_code_challenge(self, code_verifier):
+        return f"challenge-of-{code_verifier}"
+
+
 @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
 class DeprecatedPkceNamesTestCase(TestCase):
     """The PKCE helpers were renamed. The old names stay for one release."""
@@ -2242,3 +2273,28 @@ class DeprecatedPkceNamesTestCase(TestCase):
 
         self.assertEqual(len(verifier), client.pkce_code_verifier_length)
         self.assertEqual(challenge, client.generate_pkce_code_challenge(verifier))
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={**OPENID_CONNECT_AUTH_SERVERS, "kc": KEYCLOAK}
+    )
+    def test_login_and_step_up_call_the_public_names(self):
+        """An override of a public name sets the challenge in both URLs and
+        the verifier in both cache entries. A call to an old name raises
+        here, because its warning is an error."""
+        verifier = "v" * 43
+        challenge = f"challenge-of-{verifier}"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            login_url = FixedPkceClient("pkce").login().url
+            with patch("oidc.stepup.OpenIDClient", FixedPkceClient):
+                step_up_url, state = build_step_up_url("kc")
+
+        login_query = parse_qs(urlparse(login_url).query)
+        self.assertEqual(login_query["code_challenge"], [challenge])
+        self.assertEqual(cache.get(state_cache_key(login_query["state"][0])), verifier)
+        step_up_query = parse_qs(urlparse(step_up_url).query)
+        self.assertEqual(step_up_query["code_challenge"], [challenge])
+        self.assertEqual(
+            cache.get(_step_up_state_key(state))["code_verifier"], verifier
+        )

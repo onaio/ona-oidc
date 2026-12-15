@@ -39,7 +39,9 @@ class TestVerifySubject(TestCase):
         """A token value or a stored value of only spaces matches nothing,
         not even the same spaces."""
         config = {"SUBJECT_CLAIM": "sub", "SUBJECT_FIELD": "username"}
-        self.assertEqual(verify_subject({"sub": "ana"}, "ana", config), (True, ""))
+        self.assertEqual(
+            verify_subject({"sub": "ana"}, "ana", config), (True, "")
+        )
         for token, stored in (("  ", "  "), ("  ", "ana"), ("ana", "  ")):
             with self.subTest(token=token, stored=stored):
                 satisfied, _reason = verify_subject({"sub": token}, stored, config)
@@ -376,6 +378,17 @@ class TestSubjectBinding(TestCase):
         """Not the username: the default USER_UNIQUE_FILTER_FIELDS starts with
         it, but login never looks a user up by it."""
         self.assertEqual(subject_binding({}), ("email", "email"))
+
+    def test_it_is_public_in_oidc_stepup(self):
+        """The README documents ``oidc.stepup.subject_binding`` for apps that
+        gate a change to the bound field."""
+        import oidc.stepup
+
+        self.assertIs(oidc.stepup.subject_binding, subject_binding)
+        self.assertIn("subject_binding", oidc.stepup.__all__)
+        self.assertEqual(
+            oidc.stepup.subject_binding({"SUBJECT_CLAIM": "sub"}), ("sub", "sub")
+        )
 
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"upn": "email"}}
