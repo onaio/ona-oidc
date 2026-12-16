@@ -1415,6 +1415,20 @@ class OpenIDClientTestCase(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
+    def test_a_jwks_error_status_names_the_status(self, mock_requests_get):
+        """A redirect or an error status is a signing-key failure whose
+        reason names the status, as the token and userinfo failures do."""
+        for status in (301, 404, 500):
+            mock_requests_get.return_value = MagicMock(status_code=status)
+            with self.subTest(status=status):
+                with self.assertRaises(NoJSONWebKeyFound) as ctx:
+                    OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
+                self.assertEqual(
+                    str(ctx.exception), f"JWKS request failed: status {status}"
+                )
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch.object(requests, "get")
     def test_a_jwks_body_that_is_not_a_key_set_is_a_signing_key_failure(
         self, mock_requests_get
     ):

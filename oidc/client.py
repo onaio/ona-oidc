@@ -295,7 +295,7 @@ class OpenIDClient:
             )
         )
 
-    def _retrieve_jwks_related_to_kid(self, kid: str) -> Optional[str]:
+    def _retrieve_jwks_related_to_kid(self, kid: str) -> Optional[dict]:
         """
         Retrieves a JSON Web Key Set that can be used to verify a
         JSON web token issued by an authentication server.
@@ -311,7 +311,9 @@ class OpenIDClient:
                 f"JWKS request failed: {type(exc).__name__}"
             ) from exc
         if response.status_code != 200:
-            return None
+            raise NoJSONWebKeyFound(
+                f"JWKS request failed: status {response.status_code}"
+            )
         try:
             jwks = response.json()
         except (ValueError, RecursionError) as exc:
