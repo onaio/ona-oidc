@@ -10,6 +10,7 @@ from django.conf import settings
 from django.urls import Resolver404, resolve
 
 from oidc.stepup_rules import has_space_or_hidden, is_http_url, is_text
+from oidc.viewsets import BaseOpenIDConnectViewset
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 # The names a provider adds to the callback query: RFC 6749 section 4.1.2,
@@ -73,8 +74,23 @@ def _routes_to_login_callback(path: str) -> bool:
             match = resolve(candidate)
         except Resolver404:
             continue
-        return match.url_name == "openid_connect_callback"
+        return match.url_name == "openid_connect_callback" or _is_login_callback_view(
+            match.func
+        )
     return False
+
+
+def _is_login_callback_view(view) -> bool:
+    """Whether ``view`` is an action of the login viewset that runs its
+    ``callback``, on a route of any name."""
+    view_class = getattr(view, "cls", None)
+    actions = getattr(view, "actions", None)
+    return (
+        isinstance(view_class, type)
+        and issubclass(view_class, BaseOpenIDConnectViewset)
+        and isinstance(actions, Mapping)
+        and "callback" in actions.values()
+    )
 
 
 def _same_path(uri: tuple) -> tuple:

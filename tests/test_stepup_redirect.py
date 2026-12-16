@@ -91,6 +91,17 @@ class TestRedirectUriProblem(SimpleTestCase):
         with override_settings(APPEND_SLASH=False):
             self.assertIsNone(redirect_uri_problem(step_up, KEYCLOAK))
 
+    @override_settings(ROOT_URLCONF="tests.urls_renamed")
+    def test_the_login_callback_view_on_a_route_of_another_name_is_refused(self):
+        """A project can mount the login callback under its own route name
+        and set no login REDIRECT_URI. The view and its action decide."""
+        server = {k: v for k, v in KEYCLOAK.items() if k != "REDIRECT_URI"}
+        callback = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/sso/kc/done"}
+        login = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/sso/kc/start"}
+
+        self.assertIn("login callback", redirect_uri_problem(callback, server) or "")
+        self.assertIsNone(redirect_uri_problem(login, server))
+
     def test_a_dot_segment_in_the_path_is_refused(self):
         """A browser removes ``.`` and ``..`` segments, also when encoded, so
         the provider's redirect would reach another path, such as the login
