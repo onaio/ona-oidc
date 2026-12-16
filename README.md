@@ -376,10 +376,10 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 )
 ```
 
-They replace the values of `code`, `state`, `id_token`, `access_token`,
-`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret`,
-`session_state`, `sid` and `id_token_hint` in those fields and in the POST
-parameters. They also replace the CSRF form field `csrfmiddlewaretoken`
+They replace the values of `code`, `state`, `id_token`, `oidc_id_token`,
+`access_token`, `refresh_token`, `code_verifier`, `nonce`, `grant`,
+`client_secret`, `session_state`, `sid`, `id_token_hint` and
+`login_continuation` in those fields and in the POST parameters. They also replace the CSRF form field `csrfmiddlewaretoken`
 there, because it gives the CSRF secret. They also hide a parameter whose
 value holds a query with one of these names, such as
 `next=%2Fcb%3Fcode%3D...`. A name after `#` or `;` also counts, such as in
