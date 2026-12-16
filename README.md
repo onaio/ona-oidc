@@ -484,6 +484,10 @@ the deleted entry back. The `oidc.W012` system check warns when the database tha
 cache writes to sets `ATOMIC_REQUESTS`, or sets `AUTOCOMMIT` to a false
 value, such as `False`, `0` or `None`.
 
+The `oidc.W002` system check warns when `CACHES['default']` is a
+local-memory or file-based cache, or a subclass of one. Other processes or
+hosts do not share such a cache.
+
 The system checks of the cache, `oidc.W002`, `oidc.W012` and
 `oidc.E003`, run only when a server has a `STEP_UP` block. An app that
 uses `oidc.stepup_grants` with no `STEP_UP` block thus gets no check of
