@@ -1,6 +1,7 @@
 """Validation of the step-up callback URI, shared by the system check and the
 URL builder."""
 
+import ipaddress
 import re
 from collections.abc import Mapping
 from typing import Optional
@@ -33,8 +34,24 @@ _RESPONSE_NAMES = frozenset(
 )
 
 
+def _canonical_host(host: str) -> Optional[str]:
+    """``host`` as a browser sends it: an IPv6 address in its compressed
+    form, a name in its lower-case IDNA A-label form. None when the name
+    cannot be encoded."""
+    if ":" in host:
+        try:
+            return ipaddress.IPv6Address(host).compressed
+        except ValueError:
+            return None
+    try:
+        return host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+
+
 def _comparable_uri(uri: str) -> tuple:
-    """``(scheme, host, port, path)``.
+    """``(scheme, host, port, path)``. The host is None when it cannot be
+    put in its canonical form.
 
     :raises ValueError: when ``uri`` cannot be parsed, for example for an
         unclosed IPv6 bracket or a port out of range.
@@ -42,7 +59,7 @@ def _comparable_uri(uri: str) -> tuple:
     parts = urlsplit(uri)
     scheme = parts.scheme
     port = parts.port or _DEFAULT_PORTS.get(scheme)
-    return scheme, (parts.hostname or ""), port, parts.path or "/"
+    return scheme, _canonical_host(parts.hostname or ""), port, parts.path or "/"
 
 
 def _routes_to_login_callback(path: str) -> bool:
@@ -102,13 +119,17 @@ def _same_path(uri: tuple) -> tuple:
 
 def _is_uri(candidate, target: tuple) -> bool:
     """Whether ``candidate`` is the URI ``target`` came from. A login URI that
-    cannot be parsed is not the step-up one."""
+    cannot be parsed, or a host with no canonical form, is not the step-up
+    one."""
     if not isinstance(candidate, str):
         return False
     try:
-        return _same_path(_comparable_uri(candidate.strip())) == _same_path(target)
+        uri = _comparable_uri(candidate.strip())
     except ValueError:
         return False
+    if uri[1] is None or target[1] is None:
+        return False
+    return _same_path(uri) == _same_path(target)
 
 
 def redirect_uri_problem(block, server) -> Optional[str]:

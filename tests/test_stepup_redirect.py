@@ -62,6 +62,37 @@ class TestRedirectUriProblem(SimpleTestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertIsNone(redirect_uri_problem(unrelated, KEYCLOAK))
 
+    def test_another_spelling_of_a_login_redirect_uri_host_is_refused(self):
+        """A browser sends a Unicode host as its Punycode form, and reads
+        each spelling of an IPv6 address as one address."""
+        for login, step_up in (
+            ("https://bücher.example/cb", "https://xn--bcher-kva.example/cb"),
+            ("https://xn--bcher-kva.example/cb", "https://BÜCHER.example/cb"),
+            ("https://[2001:db8::1]/cb", "https://[2001:DB8:0:0:0:0:0:1]/cb"),
+            ("https://[2001:db8:0::0:1]/cb", "https://[2001:db8::1]:443/cb"),
+        ):
+            servers = {"kc": KEYCLOAK, "other": {**KEYCLOAK, "REDIRECT_URI": login}}
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": step_up}
+            with (
+                self.subTest(login=login, step_up=step_up),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertIn(
+                    "login callback", redirect_uri_problem(block, KEYCLOAK) or ""
+                )
+
+    def test_a_host_that_cannot_be_encoded_is_not_a_login_redirect_uri(self):
+        """The idna codec refuses a label longer than 63 characters. Such a
+        step-up host is refused as a host that is not valid, and such a
+        login host matches no step-up URI."""
+        long_host = f"https://{'a' * 64}.example/cb"
+        servers = {"kc": KEYCLOAK, "other": {**KEYCLOAK, "REDIRECT_URI": long_host}}
+        refused = {**LOGIN_ROUTE, "REDIRECT_URI": long_host}
+        accepted = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/cb"}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertIn("valid host", redirect_uri_problem(refused, KEYCLOAK))
+            self.assertIsNone(redirect_uri_problem(accepted, KEYCLOAK))
+
     def test_a_run_of_slashes_to_the_login_route_is_refused(self):
         """A proxy such as nginx joins runs of slashes, so these paths
         reach the login callback."""
