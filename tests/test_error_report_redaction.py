@@ -9,6 +9,7 @@ from django.utils.datastructures import MultiValueDict
 
 from oidc.error_report_redaction import (
     SUBSTITUTE,
+    ExceptionSummary,
     holds_secret,
     is_hidden_cookie,
     is_hidden_meta_name,
@@ -16,6 +17,7 @@ from oidc.error_report_redaction import (
     is_other_sequence,
     is_request_header_name,
     meta_header_name,
+    redact_cause,
     redact_key,
     redact_parameters,
     redact_query,
@@ -28,6 +30,13 @@ _Pair = namedtuple("_Pair", "name value")
 
 class _TupleSubclass(tuple):
     """A tuple subclass that is not a namedtuple."""
+
+
+class _UnprintableError(Exception):
+    """An error whose text cannot be made."""
+
+    def __str__(self):
+        raise ValueError("no text")
 
 
 def _encoded(text: str, times: int) -> str:
@@ -347,3 +356,35 @@ class TestIsOtherSequence(SimpleTestCase):
         for value in (deque([1, 2]), _TupleSubclass((1, 2))):
             with self.subTest(shape=type(value).__name__):
                 self.assertTrue(is_other_sequence(value))
+
+
+class TestExceptionSummary(SimpleTestCase):
+    """Tests for class ExceptionSummary"""
+
+    def test_the_text_of_an_error_is_redacted(self):
+        """The repr keeps the type name."""
+        summary = ExceptionSummary(ValueError("/cb?code=secret"))
+
+        self.assertEqual(repr(summary), f"ValueError('/cb?code={SUBSTITUTE}')")
+
+    def test_an_error_with_no_text_gives_its_type_name(self):
+        """An error whose ``__str__`` raises must not stop the report."""
+        self.assertEqual(
+            repr(ExceptionSummary(_UnprintableError())), "_UnprintableError"
+        )
+
+
+class TestRedactCause(SimpleTestCase):
+    """Tests for function redact_cause"""
+
+    def test_a_cause_with_a_credential_gives_its_redacted_text(self):
+        """A cause with no credential stays as it is."""
+        plain = ValueError("lang=sw")
+
+        self.assertEqual(redact_cause(ValueError("code=secret")), f"code={SUBSTITUTE}")
+        self.assertIs(redact_cause(plain), plain)
+        self.assertIsNone(redact_cause(None))
+
+    def test_a_cause_with_no_text_gives_its_type_name(self):
+        """A cause whose ``__str__`` raises must not stop the report."""
+        self.assertEqual(redact_cause(_UnprintableError()), "_UnprintableError")

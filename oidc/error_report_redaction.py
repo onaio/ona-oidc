@@ -266,12 +266,23 @@ class TypedList(list):
         return f"<{self.type_name}: {super().__repr__()}>"
 
 
+def _error_text(error: BaseException) -> Optional[str]:
+    """``str(error)``, or None when its ``__str__`` raises."""
+    try:
+        return str(error)
+    except Exception:
+        return None
+
+
 class ExceptionSummary:
     """An error as its type and its redacted text. Its repr is
-    ``TypeName('text')``, as the repr of an error with one argument is."""
+    ``TypeName('text')``, as the repr of an error with one argument is, or
+    the type name alone when the error has no text."""
 
     def __init__(self, error: BaseException):
-        self.text = f"{type(error).__name__}({redact_text(str(error))!r})"
+        text = _error_text(error)
+        name = type(error).__name__
+        self.text = name if text is None else f"{name}({redact_text(text)!r})"
 
     def __repr__(self):
         return self.text
@@ -280,10 +291,12 @@ class ExceptionSummary:
 def redact_cause(cause):
     """``cause`` as its redacted text, or ``cause`` itself when its text
     holds no credential. A report shows the text of each cause in a
-    chain."""
+    chain. A cause with no text gives its type name."""
     if cause is None:
         return None
-    text = str(cause)
+    text = _error_text(cause)
+    if text is None:
+        return type(cause).__name__
     redacted = redact_text(text)
     return cause if redacted == text else redacted
 
