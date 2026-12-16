@@ -2556,8 +2556,9 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
     def test_a_cache_outage_does_not_turn_a_login_response_into_a_500(self):
-        """When the cache cannot delete, a failed callback still gets 401 and
-        a good one still signs in. The log names the error, not the state."""
+        """With browser binding off, when the cache cannot delete, a failed
+        callback still gets 401 and a good one still signs in. The log names
+        the error, not the state."""
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         cases = {
             ("default", "token request fails"): 401,
@@ -2606,9 +2607,10 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
     def test_a_failed_callback_does_not_end_a_login_at_the_username_form(self):
-        """A failing callback for the same state, sent while the username
-        form is open (a duplicate POST, or the back button in query mode),
-        does not stop the form's re-submit from signing in."""
+        """With browser binding off, a failing callback for the same state,
+        sent while the username form is open (a duplicate POST, or the back
+        button in query mode), does not stop the form's re-submit from
+        signing in."""
         view = UserModelOpenIDConnectViewset.as_view(
             {"get": "callback", "post": "callback"}
         )
@@ -2673,8 +2675,9 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
     def test_username_form_on_a_pkce_server_keeps_the_verifier(self):
-        """Showing the username form keeps the PKCE verifier, so the re-submit
-        signs in; the sign-in then removes the verifier."""
+        """Showing the username form keeps the PKCE verifier. The re-submit
+        does not read the verifier, and the continuation is single use; the
+        sign-in then removes the verifier."""
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         state = "pkce_username_form"
         cache.set(state_cache_key(state), "123")
