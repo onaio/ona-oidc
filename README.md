@@ -205,9 +205,9 @@ rendering of that response carries the same key.
   warning.
 - The form lasts `NONCE_CACHE_TIMEOUT` seconds at most, and never longer
   than the ID token would still verify. `NONCE_CACHE_TIMEOUT` must be
-  positive. With `USE_PKCE`, the re-submit
-  also needs the PKCE verifier, which expires `PKCE_CODE_CHALLENGE_TIMEOUT`
-  seconds after the login started.
+  positive. With `USE_PKCE`, the callback removes the PKCE verifier when
+  it shows the form. The re-submit does not read the verifier, so
+  `PKCE_CODE_CHALLENGE_TIMEOUT` does not limit the form.
 ### Browser binding (login CSRF)
 
 Every login carries a `state` value, and the login start records it
