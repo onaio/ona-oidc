@@ -321,22 +321,47 @@ report show the sign-in data the form carries. Sentry reads frame locals
 itself and ignores these markers, so hosts that use Sentry need their own
 scrubbing.
 
-Sentry also sends the request URL, the query string and most request
-headers, also with `send_default_pii=False`. Thus a Sentry event from a
-step-up callback holds the `code` and the `state`, and a request with a
-step-up grant header, such as `X-Step-Up-Grant`, holds the grant. Remove
-them in a `before_send` hook: `request.url`, `request.query_string`, and
-the grant header in `request.headers`. `oidc.error_report_redaction`
+Sentry also sends the request URL, the query string, most request
+headers and the POST body. Both SDK lines do this by default. Thus a
+Sentry event from a step-up callback holds the `code` and the `state`, a
+`form_post` callback holds them in the body, and a request with a step-up
+grant header, such as `X-Step-Up-Grant`, holds the grant. Remove them in a
+`before_send` hook: `request.url`, `request.query_string`, `request.data`
+and the grant header in `request.headers`. `oidc.error_report_redaction`
 has `redact_uri` and `redact_text`, which you can use in that hook.
 Sentry's Redis integration records each cache command, with its key, in
-a breadcrumb and a span. It does so also with `send_default_pii=False`.
-The step-up cache key ends with the state. With `send_default_pii=True`, the
-breadcrumb also holds the cached value, and the step-up record holds the
-PKCE verifier and the nonce. Remove the state from the keys in
-`breadcrumbs` and in spans, and keep `send_default_pii` off.
-Sentry does not pass performance traces to `before_send`. If tracing is
-on, also give the hook as `before_send_transaction`, because a trace of
-the callback holds the same query string.
+a breadcrumb and a span. The step-up cache key ends with the state. Remove
+the state from the keys in `breadcrumbs` and in spans.
+
+On sentry-sdk 2.x, keep `send_default_pii` off. With
+`send_default_pii=True`, the Redis breadcrumb also holds the cached value,
+and the step-up record holds the PKCE verifier and the nonce. To stop the
+POST body, you can also set `max_request_body_size="never"`. Sentry 2.x
+does not pass performance traces to `before_send`. If tracing is on, also
+give the hook as `before_send_transaction`, because a trace of the callback
+holds the same query string.
+
+sentry-sdk 3.x removes `send_default_pii`. The `data_collection` option
+replaces it. Its defaults collect more than `send_default_pii=False` did:
+they record each cached value and the HTTP request bodies, and they do not
+scrub the local variables of a frame. Set these `data_collection` keys:
+
+```python
+sentry_sdk.init(
+    ...,
+    data_collection={
+        # No HTTP request or response bodies.
+        "http_bodies": [],
+        # No cache values and no SQL parameters.
+        "database_query_data": False,
+        # No local variables in stack frames.
+        "stack_frame_variables": False,
+    },
+)
+```
+
+Sentry 3.x removes `before_send_transaction`. If tracing is on, remove the
+query string and the state from span data in a `before_send_span` hook.
 
 A provider that returns to a callback with GET puts the authorization code
 and the state in the query. When an error escapes the callback, for example
