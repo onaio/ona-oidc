@@ -763,7 +763,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 self._expire_login_binding(
                     bound["client"], request.COOKIES, bound["state"]
                 )
-                # A finished login must not leave its verifier: with binding
+                # A finished login must not leave its verifier. With binding
                 # off, nothing else stops a replay of the same code and state.
                 self._clear_login_states(bound["client"], {"state": bound["state"]})
 
@@ -842,7 +842,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 )
             bound.update(client=client, state=state_value)
             # The username form re-submit exchanges no code, so it needs no
-            # verifier; its single-use continuation already ties it to the login.
+            # verifier. Its single-use continuation ties it to the login.
             if client.use_pkce and state_value and continuation is None:
                 # Get the original code verifier for PKCE flow. We only
                 # consult the namespaced key — never the raw state value
