@@ -9,6 +9,8 @@ from django.conf import settings
 from django.utils.datastructures import MultiValueDict
 from django.views.debug import SafeExceptionReporterFilter
 
+from oidc.login_binding import login_browser_cookie_name
+
 #: Names whose values a report replaces: in a query, in the GET and POST
 #: parameters, in a dict key and in a traceback variable.
 HIDDEN_NAMES = frozenset(
@@ -65,6 +67,9 @@ _HEADER_NAME = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 #: ``X-Step-Up-Token``. ``str.title()`` puts a capital after a digit, as in
 #: ``X-2Fa-Token``.
 _REQUEST_HEADER_NAME = re.compile(r"[A-Z0-9][A-Za-z0-9]*(?:-[A-Z0-9][A-Za-z0-9]*)*")
+_LOGIN_BROWSER_COOKIES = frozenset(
+    login_browser_cookie_name(mode) for mode in ("query", "form_post")
+)
 
 
 def holds_secret(text: str) -> bool:
@@ -194,13 +199,12 @@ def is_request_header_name(key) -> bool:
 
 
 def is_hidden_cookie(key) -> bool:
-    """The session cookie, the CSRF cookie or the library's ``SSO`` cookie,
-    such as in a copy of ``request.COOKIES``."""
-    return isinstance(key, str) and key in {
-        settings.SESSION_COOKIE_NAME,
-        settings.CSRF_COOKIE_NAME,
-        "SSO",
-    }
+    """The session cookie, the CSRF cookie, the library's ``SSO`` cookie or
+    a login browser cookie, such as in a copy of ``request.COOKIES``."""
+    return isinstance(key, str) and (
+        key in {settings.SESSION_COOKIE_NAME, settings.CSRF_COOKIE_NAME, "SSO"}
+        or key in _LOGIN_BROWSER_COOKIES
+    )
 
 
 def redact_meta_value(key, value):

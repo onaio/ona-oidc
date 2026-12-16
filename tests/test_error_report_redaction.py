@@ -233,6 +233,13 @@ class TestIsHiddenCookie(SimpleTestCase):
             with self.subTest(key=key):
                 self.assertTrue(is_hidden_cookie(key))
 
+    def test_the_login_browser_cookies_are_hidden(self):
+        """The callback checks these values to find the browser that started
+        a login."""
+        for key in ("oidc_login_browser_query", "oidc_login_browser_form_post"):
+            with self.subTest(key=key):
+                self.assertTrue(is_hidden_cookie(key))
+
     def test_other_cookies_and_keys_that_are_not_text_are_shown(self):
         """Such as a language cookie, or the cookie name as bytes."""
         for key in ("lang", "sso", b"sessionid", None):
