@@ -127,6 +127,17 @@ class ClaimLoginBindingTestCase(TestCase):
 
         self.assertTrue(has_login_binding(self.browser, "state-a"))
 
+    def test_a_pending_login_expires_thirty_minutes_after_it_starts(self):
+        """The README gives this limit."""
+        now = time.time()
+        with patch("time.time", return_value=now):
+            self.assertTrue(claim_login_binding(self.browser, "state-a"))
+
+        with patch("time.time", return_value=now + 30 * 60 - 1):
+            self.assertTrue(has_login_binding(self.browser, "state-a"))
+        with patch("time.time", return_value=now + 30 * 60 + 1):
+            self.assertFalse(has_login_binding(self.browser, "state-a"))
+
     def test_a_second_claim_of_one_state_is_refused(self):
         """A state binds once. A repeat claim takes no second slot."""
         self.assertTrue(claim_login_binding(self.browser, "state-a"))
@@ -333,6 +344,18 @@ class SetLoginBindingTimeoutTestCase(TestCase):
 
         with patch("time.time", return_value=now + 61):
             self.assertTrue(claim_login_binding(self.browser, "state-new"))
+
+    def test_a_non_positive_timeout_ends_the_binding(self):
+        """The other pending login keeps its binding."""
+        for timeout in (0, -5):
+            with self.subTest(timeout=timeout):
+                claim_login_binding(self.browser, "state-a")
+                self.assertTrue(has_login_binding(self.browser, "state-a"))
+
+                set_login_binding_timeout(self.browser, "state-a", timeout)
+
+                self.assertFalse(has_login_binding(self.browser, "state-a"))
+                self.assertTrue(has_login_binding(self.browser, "state-b"))
 
     def _slot_expiry(self, state):
         namespace = _login_binding_namespace(self.browser)
