@@ -341,9 +341,10 @@ class OpenIDClient:
                 allow_redirects=False,
             )
         except (requests.RequestException, UnicodeError) as exc:
+            # The cause can quote the Authorization header.
             raise UserInfoRequestFailed(
                 f"Userinfo request failed: {type(exc).__name__}"
-            ) from exc
+            ) from None
         if not 200 <= response.status_code < 300:
             raise UserInfoRequestFailed(
                 f"Userinfo request failed: status {response.status_code}"

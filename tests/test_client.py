@@ -1359,6 +1359,29 @@ class OpenIDClientTestCase(TestCase):
                     mock_requests_get.call_args.kwargs["allow_redirects"], False
                 )
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_failed_user_info_request_keeps_no_cause(self, mock_requests_get):
+        """The cause can hold the Authorization header, which carries the
+        access token. An error report shows the cause."""
+        mock_requests_get.side_effect = requests.exceptions.InvalidHeader(
+            "Invalid header value: 'Bearer access_token_value\\n'"
+        )
+
+        with self.assertRaises(UserInfoRequestFailed) as ctx:
+            OpenIDClient("default").retrieve_user_info("access_token_value\n")
+
+        self.assertEqual(str(ctx.exception), "Userinfo request failed: InvalidHeader")
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
     def test_failed_jwks_request_raises_no_jwk_found(self, mock_requests_get):
