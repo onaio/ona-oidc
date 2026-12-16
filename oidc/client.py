@@ -638,7 +638,9 @@ class OpenIDClient:
             "code": code,
             "client_id": self.client_id,
             "client_secret": self.client_secret,
-            "redirect_uri": redirect_uri or self.redirect_uri,
+            "redirect_uri": (
+                self.redirect_uri if redirect_uri is None else redirect_uri
+            ),
         }
 
         if code_verifier is not None:

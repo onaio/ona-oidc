@@ -1050,6 +1050,25 @@ class OpenIDClientTestCase(TestCase):
         sent = mock_requests_post.call_args.kwargs["data"]
         self.assertEqual(sent["redirect_uri"], "https://app.example/stepup/callback")
 
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_sends_an_empty_redirect_uri_as_given(
+        self, mock_requests_post
+    ):
+        """Only None means the configured value, as for ``request_mode``. An
+        empty value is not silently swapped for the login callback."""
+        mock_requests_post.return_value = MagicMock(
+            status_code=200, **{"json.return_value": {"id_token": "id_token"}}
+        )
+        client = OpenIDClient("default")
+
+        client.retrieve_tokens_using_auth_code("auth_code", redirect_uri=None)
+        sent = mock_requests_post.call_args.kwargs["data"]
+        self.assertEqual(sent["redirect_uri"], client.redirect_uri)
+
+        client.retrieve_tokens_using_auth_code("auth_code", redirect_uri="")
+        sent = mock_requests_post.call_args.kwargs["data"]
+        self.assertEqual(sent["redirect_uri"], "")
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
