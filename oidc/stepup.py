@@ -191,10 +191,10 @@ def build_step_up_url(
     It must be a mapping that the cache can pickle. ``None`` is stored as
     ``{}``.
 
-    :raises ValueError: when ``context`` is not a mapping, or the cache
-        cannot pickle it. Also for each setting that the ``oidc.E003``
-        system check refuses. The message names the first problem.
-        :mod:`oidc.stepup_settings` holds the rules. No state is stored.
+    :raises ValueError: when ``context`` is invalid or cannot be pickled,
+        or when the server or deployment has invalid step-up settings.
+        The message names the first problem. :mod:`oidc.stepup_settings`
+        holds the rules. No state is stored.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
