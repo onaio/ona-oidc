@@ -22,6 +22,7 @@ from oidc.error_report_redaction import (
     redact_parameters,
     redact_query,
     redact_text,
+    redact_uri,
     redirect_summary,
 )
 
@@ -197,6 +198,34 @@ class TestRedactText(SimpleTestCase):
 
         self.assertNotIn("abc", redacted)
         self.assertIn("lang=sw", redacted)
+
+
+class TestRedactUri(SimpleTestCase):
+    """Tests for function redact_uri"""
+
+    def test_a_credential_in_the_fragment_is_hidden(self):
+        """An implicit flow sends the token in the fragment."""
+        for uri in (
+            "https://app.example/cb#code=secret",
+            "https://app.example/cb#id%5Ftoken=secret",
+            "https://app.example/cb?lang=en#access_token=secret",
+        ):
+            with self.subTest(uri=uri):
+                self.assertNotIn("secret", redact_uri(uri))
+
+    def test_the_query_and_the_fragment_keep_their_other_values(self):
+        """Each part is redacted apart and keeps the values with no
+        credential."""
+        self.assertEqual(
+            redact_uri("/cb?code=one&lang=en#nonce=two&tab=info"),
+            f"/cb?code={SUBSTITUTE}&lang=en#nonce={SUBSTITUTE}&tab=info",
+        )
+
+    def test_a_uri_with_no_credential_is_returned_unchanged(self):
+        """Such as a page anchor."""
+        for uri in ("/docs?page=2#section-3", "/docs#top", "/docs"):
+            with self.subTest(uri=uri):
+                self.assertEqual(redact_uri(uri), uri)
 
 
 class TestRedactKey(SimpleTestCase):
