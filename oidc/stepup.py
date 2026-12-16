@@ -27,6 +27,7 @@ Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -89,9 +90,11 @@ def _step_up_state_key(state: str) -> str:
     """Namespaced away from the login flow's own state.
 
     A step-up state redeemable at the login callback, or the reverse, would
-    let one flow's authorization be spent by the other.
+    let one flow's authorization be spent by the other. The key holds a hash
+    of the state, because cache keys reach logs that values do not.
     """
-    return f"{_STEP_UP_STATE_PREFIX}{state}"
+    digest = hashlib.sha256(state.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{_STEP_UP_STATE_PREFIX}{digest}"
 
 
 def step_up_config(auth_server: str) -> Mapping:
