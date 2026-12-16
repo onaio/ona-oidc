@@ -599,6 +599,29 @@ class OpenIDClientTestCase(TestCase):
             ):
                 OpenIDClient("default").login()
 
+    @patch.object(cache, "set")
+    def test_login_with_whitespace_around_the_authorization_endpoint_is_refused(
+        self, mock_cache_set
+    ):
+        """A leading space gives a relative redirect, and a trailing one is
+        sent to the provider as ``%20``. Nothing is cached."""
+        server = OPENID_CONNECT_AUTH_SERVERS["pkce"]
+        endpoint = server["AUTHORIZATION_ENDPOINT"]
+        for padded in (f" {endpoint}", f"{endpoint} ", f"{endpoint}\n"):
+            with (
+                self.subTest(endpoint=padded),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={
+                        "pkce": {**server, "AUTHORIZATION_ENDPOINT": padded}
+                    }
+                ),
+                self.assertRaisesMessage(
+                    ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"
+                ),
+            ):
+                OpenIDClient("pkce").login(redirect_after="/next")
+        mock_cache_set.assert_not_called()
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "pkce": {

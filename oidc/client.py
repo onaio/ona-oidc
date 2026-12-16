@@ -730,12 +730,16 @@ class OpenIDClient:
         """
         Redirects the user to the authorization endpoint for Authorization
         """
-        if not isinstance(self.authorization_endpoint, str) or not (
-            self.authorization_endpoint.strip()
+        endpoint = self.authorization_endpoint
+        if (
+            not isinstance(endpoint, str)
+            or not endpoint.strip()
+            or endpoint != endpoint.strip()
         ):
             raise ImproperlyConfigured(
                 f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
-                "['AUTHORIZATION_ENDPOINT'] must be set for login"
+                "['AUTHORIZATION_ENDPOINT'] must be set for login, with no "
+                "space around it"
             )
 
         params: list[tuple[str, Any]] = [
