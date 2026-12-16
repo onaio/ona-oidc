@@ -467,17 +467,22 @@ endpoint to its final URL.
 
 `login()` keeps a query in `AUTHORIZATION_ENDPOINT`, but drops a parameter
 with the name of a login parameter, or of a reserved one such as
-`code_challenge` that login does not send. To send such a parameter, use
-the setting that controls it, such as `USE_PKCE`.
+`code_challenge` that login does not send. A login parameter is one that
+`login()` sends. These are the parameters it makes, such as `state`, and
+the `extra_params` it gets. The login view passes the browser parameters
+that `LOGIN_QUERY_PARAM_ALLOWLIST` allows as `extra_params`. So when the
+allowlist has `prompt`, a `prompt` from the browser replaces a `prompt` in
+the endpoint. To send a reserved parameter, use the setting that controls
+it, such as `USE_PKCE`.
 
 ### The PKCE helpers are public
 
 `OpenIDClient._generate_pkce_code_verifier` and
 `_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
-`generate_pkce_code_challenge`. The old names still work for one release.
-Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only
-the new names, so an override of an old name is no longer called. Rename
-such overrides.
+`generate_pkce_code_challenge`. The old names still work, and a later
+release removes them. Each call to an old name gives a
+`DeprecationWarning`. ona-oidc calls only the new names, so an override of
+an old name is no longer called. Rename such overrides.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 
