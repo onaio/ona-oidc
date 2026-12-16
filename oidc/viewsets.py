@@ -732,7 +732,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
         :param server_response: Response from authorization server
         """
         state = server_response.get("state")
-        if state:
+        if is_token(state):
             cache.delete(state_cache_key(state))
 
     @staticmethod
@@ -850,6 +850,10 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 )
             bound.update(client=client, state=state_value)
             if client.use_pkce and state_value:
+                if not is_token(state_value):
+                    # login() did not make it, and it may not be a valid
+                    # cache key.
+                    return self._retry_authentication_response()
                 # Get the original code verifier for PKCE flow. We only
                 # consult the namespaced key — never the raw state value
                 # — so an attacker who reaches this branch with a
