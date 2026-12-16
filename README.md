@@ -931,7 +931,9 @@ setting, or silence the warning after you read its hint.
 ### A `STEP_UP` block checks some login settings
 
 When a server gets a `STEP_UP` block, `oidc.E003` also checks the login
-settings that step-up reads, and refuses a bad value at startup:
+settings that step-up reads. Django runs this check at `manage.py check`,
+`runserver` and `migrate`, but not when a server such as gunicorn starts.
+`build_step_up_url` also refuses each bad value, with `ValueError`:
 - `ISSUER` must be set. Login without step-up only warns when it is not.
 - `CLIENT_ID`, `CLIENT_SECRET` and `SCOPE` must be valid text.
 - Each time in `REQUESTS_TIMEOUT` must be at most 300 seconds.
