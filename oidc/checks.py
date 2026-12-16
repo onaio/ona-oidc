@@ -190,8 +190,8 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
 
 def check_step_up_popup_origin_is_set(app_configs=None, **kwargs):
     """Without an origin, each popup callback answers with a server error.
-    ``complete_step_up`` does not read the origin, and a view can set
-    ``step_up_popup_origin``, so this is a warning."""
+    A callback that does not answer in a popup does not read the origin,
+    and a view can give its own origin, so this is a warning."""
     if not _step_up_blocks() or getattr(settings, "STEP_UP_POPUP_ORIGIN", None):
         return []
     return [
@@ -200,10 +200,9 @@ def check_step_up_popup_origin_is_set(app_configs=None, **kwargs):
             hint=(
                 "Set STEP_UP_POPUP_ORIGIN to the origin of the opener, the "
                 "page that opens the step-up popup, such as "
-                "https://app.example. Only "
-                "step_up_popup_callback and step_up_popup_response read it. If "
-                "no step-up view uses them, or each one sets "
-                "step_up_popup_origin, silence oidc.W004."
+                "https://app.example. Only a step-up callback that answers "
+                "in a popup reads it. If no step-up callback answers in a "
+                "popup, or each one gives its own origin, silence oidc.W004."
             ),
             id="oidc.W004",
         )
@@ -233,8 +232,8 @@ def _missing_user_field(block, user_model) -> Optional[str]:
 
 def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     """A user field that does not exist fails every step-up after the user
-    proves a factor. An override of ``expected_subject`` can read another
-    value, so this is a warning."""
+    proves a factor. A callback can compare the claim with another value,
+    so this is a warning."""
     blocks = _step_up_blocks()
     if not blocks:
         return []
@@ -252,7 +251,8 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
             "proves a factor.",
             hint=(
                 "Set STEP_UP['SUBJECT_FIELD'] to a field of the user model. If "
-                "expected_subject reads another value, silence oidc.W005."
+                "the step-up callback compares the claim with another value, "
+                "silence oidc.W005."
             ),
             id="oidc.W005",
         )
@@ -414,8 +414,8 @@ def check_step_up_uses_https(app_configs=None, **kwargs):
             "sign an ID token, or read the grant that the callback posts to "
             "an http popup origin.",
             hint=(
-                "Use https for each of these URLs, and for a "
-                "step_up_popup_origin that a view sets. Step-up accepts http "
+                "Use https for each of these URLs, and for a popup origin "
+                "that a view gives in code. Step-up accepts http "
                 "without this warning only for localhost, 127.0.0.0/8 and "
                 "::1. Silence oidc.W011 only on a network that no attacker "
                 "can reach."
@@ -535,10 +535,10 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "in another claim, such as upn, unless it is the email claim. "
                 "A list of ISSUER entries, or separate auth-server entries, "
                 "does not bind the address to one tenant, so list only tenants "
-                "that you trust, or bind sub or oid together with the issuer "
-                "of the account in expected_subject. Silence oidc.W006 only "
-                "when the provider proves address ownership in a different "
-                "way."
+                "that you trust, or make the step-up callback compare sub or "
+                "oid and the issuer stored for the account. Silence oidc.W006 "
+                "only when the provider proves address ownership in a "
+                "different way."
             ),
             id="oidc.W006",
         )
@@ -568,10 +568,9 @@ def check_step_up_trusts_one_issuer(app_configs=None, **kwargs):
             f"{_names(offenders)}. Another issuer can give the user's sub, oid "
             "or address to an account that it controls.",
             hint=(
-                "List only issuers that you trust, or override "
-                "expected_subject to compare the token's iss with the issuer "
-                "stored for the user. Silence oidc.W013 when one of these is "
-                "done."
+                "List only issuers that you trust, or make the step-up "
+                "callback compare the token's iss with the issuer stored for "
+                "the user. Silence oidc.W013 when one of these is done."
             ),
             id="oidc.W013",
         )

@@ -242,7 +242,7 @@ class TestOneIssuerCheck(TestCase):
             [warning] = check_step_up_trusts_one_issuer()
 
         self.assertEqual(warning.id, "oidc.W013")
-        self.assertIn("expected_subject", warning.hint)
+        self.assertIn("compare the token's iss", warning.hint)
 
     def test_separate_entries_with_different_issuers_are_reported(self):
         """The state binds the callback to one entry, but the default

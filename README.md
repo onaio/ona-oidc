@@ -157,14 +157,13 @@ step-up with their own factor. A list of issuers does not bind a user to
 one tenant. Each listed tenant can issue a token for any address that its
 admins set. A `sub` or `oid` value is unique only within its issuer, so
 binding it alone does not bind the tenant. With a list, store the issuer
-of each account, and override `expected_subject` to return `None` when
-`claims["iss"]` is not that issuer. Step-up then refuses with
-`subject_unverifiable`. Otherwise list only tenants that you trust.
-The same applies when an account can step up through separate auth-server
-entries, each with one issuer. The state binds the callback to the entry
-that started the flow, but the default `expected_subject` reads only the
-local value. Compare the issuer there, or start the flow on the entry of
-the account's stored issuer. The `oidc.W013` system check warns when the
+of each account, and make the step-up callback refuse a token whose
+`claims["iss"]` is not that issuer. Otherwise list only tenants that you
+trust. The same applies when an account can step up through separate
+auth-server entries, each with one issuer. The state binds the callback to
+the entry that started the flow, but the user field holds only the local
+value. Compare the issuer in the callback, or start the flow on the entry
+of the account's stored issuer. The `oidc.W013` system check warns when the
 step-up servers accept more than one issuer in total.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
@@ -274,10 +273,10 @@ only `REQUIRE_VERIFIED_EMAIL` makes sure that the address that matched is
 verified, for a binding that compares an address. With it, a provider that
 sends the address only in `emails` fails step-up. The `oidc.W006`
 system check warns when the binding compares an address, the opt-out is
-set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Build each step-up callback on
-`StepUpCallbackMixin`. Its `complete_step_up` makes this check, and it also
-checks the subject and the assurance level. A callback that calls only
-`verify_email_verified` does not make the other checks.
+set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Each step-up
+callback must make this check with `verify_email_verified`. It must also
+check the subject and the assurance level, because `verify_email_verified`
+does not make these checks.
 
 When `sub` or `oid` is read into the `email` field, step-up always applies
 the server's settings, as login does, because these claims are not
@@ -318,8 +317,8 @@ an address in `127.0.0.0/8` or `::1`. Plain http sends the code, the PKCE
 verifier and the client secret in clear text. A network attacker can also
 change the keys from `JWKS_ENDPOINT`, and then sign an ID token. The
 callback posts the grant to the popup origin, so an attacker can read the
-grant from an http opener. The check does not read the
-`step_up_popup_origin` of a view, so use https there too. Silence
+grant from an http opener. The check does not read a popup origin that a
+view gives in code, so use https there too. Silence
 `oidc.W011` only on a network that no attacker can reach.
 
 The code exchange sends the login settings of the server, so step-up
@@ -386,8 +385,7 @@ In `oidc.stepup`, in each other `oidc.stepup_` module, in
 `oidc.error_reports` and in `oidc.error_report_redaction`, only the names
 that this README documents are public API. Other module-level names can
 change in any release. Thus `verify_subject` in `oidc.stepup_subject` is not
-public. Build each step-up callback on `StepUpCallbackMixin`, which calls
-it.
+public.
 
 `oidc.stepup.subject_binding(config)` is public. It returns the
 `(claim, field)` pair that step-up compares to identify the user, for the
@@ -448,7 +446,7 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | Step-up subtracts this number of seconds from the second in which the flow started. `auth_time`, rounded down to a whole second, must be after the result. Whole seconds, less than `MAX_AUTH_AGE_SECONDS`. Default `0`: `auth_time` must be after the second in which the flow started. Providers measure `max_age` in whole seconds, so in that second they can reuse the last session with no prompt. A person cannot sign in with a factor in the same second. Also set it to the most that the provider clock can run behind this server. |
 | `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with a missing or null `auth_time`. For a numeric `auth_time`, it also removes the maximum-age check (`MAX_AUTH_AGE_SECONDS`) and the check for a time more than 60 seconds in the future. Step-up still refuses an `auth_time` that is not a finite number, with `auth_time_invalid`. It also refuses an `auth_time`, rounded down to a whole second, that is not after the second in which the flow started, less `AUTH_TIME_SKEW_SECONDS`, with `auth_time_stale`. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. `True` or `False` only. Unlike the login settings, text such as `"False"` is refused. |
-| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. As for `CLAIM`, the claim name is compared exactly. With `Email`, step-up does not read the `email` claim, and each step-up fails with `subject_unverifiable`. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`. It also warns when the claim is not `sub`, `oid`, `email` or `emails`, and the field is `USERNAME_FIELD` or is not `email`. Step-up cannot tell if the provider assigns or verifies such a claim. The provider assigns `sub`, and Microsoft Entra ID assigns `oid`. In Azure AD B2C, set the "Subject (sub) claim" token setting of each user flow to `ObjectID`. In a custom policy, send `objectId` as `sub`, with `<OutputClaim ClaimTypeReferenceId="objectId" PartnerClaimType="sub" />`. With "Not supported", `sub` does not name the user. Before you bind `sub`, decode the tokens of two test users and check that their `sub` values differ. Login does not store `sub` or `oid`. To bind one, store it in a field of your user model at each login, and fill it for existing users. Then set `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to that field. Or set `SUBJECT_CLAIM`, and override `expected_subject` to return the stored value. The field is then found as above. If it is not an attribute of your user model, `oidc.W005` warns. Silence it for this setup. Without a `MAP_CLAIM_TO_MODEL` entry that maps `sub` or `oid` onto the field, `SUBJECT_FIELD` alone is not enough: the claim then has the name of the field, no token has that claim, and each step-up fails with `subject_unverifiable`. Until you bind `sub` or `oid`, a provider that sends no `email_verified`, such as Azure AD B2C or Microsoft Entra ID, fails each step-up with the default `email` binding. WSO2 Identity Server must release `email_verified` to the client. Its `email` scope holds that claim. See [Verified email addresses](#verified-email-addresses). |
+| `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. As for `CLAIM`, the claim name is compared exactly. With `Email`, step-up does not read the `email` claim, and each step-up fails with `subject_unverifiable`. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`. It also warns when the claim is not `sub`, `oid`, `email` or `emails`, and the field is `USERNAME_FIELD` or is not `email`. Step-up cannot tell if the provider assigns or verifies such a claim. The provider assigns `sub`, and Microsoft Entra ID assigns `oid`. In Azure AD B2C, set the "Subject (sub) claim" token setting of each user flow to `ObjectID`. In a custom policy, send `objectId` as `sub`, with `<OutputClaim ClaimTypeReferenceId="objectId" PartnerClaimType="sub" />`. With "Not supported", `sub` does not name the user. Before you bind `sub`, decode the tokens of two test users and check that their `sub` values differ. Login does not store `sub` or `oid`. To bind one, store it in a field of your user model at each login, and fill it for existing users. Then set `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to that field. Or set `SUBJECT_CLAIM`, and make the step-up callback compare the claim with the stored value. The field is then found as above. If it is not an attribute of your user model, `oidc.W005` warns. Silence it for this setup. Without a `MAP_CLAIM_TO_MODEL` entry that maps `sub` or `oid` onto the field, `SUBJECT_FIELD` alone is not enough: the claim then has the name of the field, no token has that claim, and each step-up fails with `subject_unverifiable`. Until you bind `sub` or `oid`, a provider that sends no `email_verified`, such as Azure AD B2C or Microsoft Entra ID, fails each step-up with the default `email` binding. WSO2 Identity Server must release `email_verified` to the client. Its `email` scope holds that claim. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. `True` or `False` only, as for `REQUIRE_AUTH_TIME`. |
 
 Step-up reads only these keys. The `oidc.W010` system check warns about

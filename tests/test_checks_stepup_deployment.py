@@ -3,6 +3,7 @@
 import re
 
 from django.conf import settings
+from django.core.checks import Tags, run_checks
 from django.test import TestCase, override_settings
 from django.utils.module_loading import import_string
 
@@ -211,11 +212,12 @@ class TestPopupOriginCheck(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="")
     def test_the_hint_says_only_a_popup_callback_needs_it(self):
-        """complete_step_up does not read the origin, so an application
-        without the popup can silence the warning."""
+        """A callback that does not answer in a popup does not read the
+        origin, so an application without the popup can silence the
+        warning."""
         [warning] = check_step_up_popup_origin_is_set()
 
-        self.assertIn("step_up_popup_callback", warning.hint)
+        self.assertIn("answers in a popup", warning.hint)
         self.assertIn("silence oidc.W004", warning.hint)
 
     @override_settings(
@@ -437,3 +439,37 @@ class TestPlainHttpCheck(TestCase):
                 override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
             ):
                 self.assertEqual(check_step_up_uses_https(), [])
+
+
+class TestCheckTextNamesNoCallbackApi(TestCase):
+    """This release has no step-up callback class, so a check must tell
+    what the callback does, not name a method of one."""
+
+    def test_the_warnings_name_no_callback_class_or_method(self):
+        two_issuers = ["https://a.example/v2.0", "https://b.example/v2.0"]
+        cases = {
+            "oidc.W004": ({"kc": KEYCLOAK}, {"STEP_UP_POPUP_ORIGIN": ""}),
+            "oidc.W005": (_with_step_up(SUBJECT_FIELD="no_such_field"), {}),
+            "oidc.W006": (_with_step_up(REQUIRE_VERIFIED_EMAIL=False), {}),
+            "oidc.W011": (_with_step_up(REDIRECT_URI="http://app.example/cb"), {}),
+            "oidc.W013": ({"kc": {**KEYCLOAK, "ISSUER": two_issuers}}, {}),
+        }
+        names = (
+            "StepUpCallbackMixin",
+            "stepup_viewsets",
+            "complete_step_up",
+            "expected_subject",
+            "step_up_popup_",
+        )
+        for warning_id, (servers, extra) in cases.items():
+            with (
+                self.subTest(warning_id),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=servers, CACHES=_LOCMEM, **extra
+                ),
+            ):
+                warnings = {w.id: w for w in run_checks(tags=[Tags.security])}
+                self.assertIn(warning_id, warnings)
+                text = f"{warnings[warning_id].msg} {warnings[warning_id].hint}"
+                for name in names:
+                    self.assertNotIn(name, text)
