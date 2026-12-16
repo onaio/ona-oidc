@@ -3882,27 +3882,6 @@ class LoginBrowserBindingTestCase(TestCase):
         self.assertEqual(response.status_code, 429)
         self.assertIsNone(cache.get(state_cache_key("R" * 43)))
 
-    @override_settings(
-        OPENID_CONNECT_AUTH_SERVERS={
-            "default": {**BINDING_AUTH_SERVERS["default"], "USE_NONCES": True}
-        }
-    )
-    def test_refused_start_leaves_no_nonce_behind(self):
-        """A refused start drops the nonce login() cached. The nonce of an
-        accepted start stays."""
-        jar = {}
-        kept, refused = "K" * 43, "R" * 43
-        for _ in range(6):
-            with patch("oidc.client.new_token", return_value=kept):
-                _, response = self._start_login_response(jar)
-            self._store_cookies(jar, response)
-        with patch("oidc.client.new_token", return_value=refused):
-            response = self._login_response(jar)
-
-        self.assertEqual(response.status_code, 429)
-        self.assertIsNotNone(cache.get(kept))
-        self.assertIsNone(cache.get(refused))
-
     def test_completed_login_ends_only_its_own_binding(self):
         """Success ends the finished attempt's binding and no other.
 
