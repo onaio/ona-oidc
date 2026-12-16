@@ -119,12 +119,15 @@ class TestProviderEndpointScheme(TestCase):
         self.assertIn("https", problems[0])
 
     def test_an_http_authorization_endpoint_is_refused(self):
+        """The popup would send the user to the provider in clear text."""
         self._assert_http_is_refused("AUTHORIZATION_ENDPOINT")
 
     def test_an_http_token_endpoint_is_refused(self):
+        """The token request carries the code and the client secret."""
         self._assert_http_is_refused("TOKEN_ENDPOINT")
 
     def test_an_http_jwks_endpoint_is_refused(self):
+        """A key read in clear text could be swapped on the way."""
         self._assert_http_is_refused("JWKS_ENDPOINT")
 
     def test_an_http_endpoint_on_a_loopback_host_is_accepted(self):
@@ -143,6 +146,7 @@ class TestProviderEndpointScheme(TestCase):
     def test_an_http_endpoint_on_a_host_that_only_starts_like_loopback_is_refused(
         self,
     ):
+        """Only the host itself counts, not a name that starts the same."""
         for host in (
             "localhost.example",
             "127.0.0.1.example",
