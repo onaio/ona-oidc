@@ -718,14 +718,14 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     # satisfy a level, and then step-up does not protect the action. A
     # deployment whose provider will not return auth_time can opt out.
     # Freshness then depends only on the provider's policy. The opt-out
-    # accepts no auth_time, not one that is not a finite number.
+    # accepts only a token with no auth_time. A valid auth_time gets every
+    # bound, and one that is not a finite number is refused.
     if _auth_time_is_invalid(claims):
         return False, "auth_time_invalid"
-    if config.get("REQUIRE_AUTH_TIME") is False:
-        return True, ""
-
     auth_time = _auth_time(claims)
     if auth_time is None:
+        if config.get("REQUIRE_AUTH_TIME") is False:
+            return True, ""
         logger.warning(
             "step-up: the token has no auth_time; claims: %s", _claim_names(claims)
         )
