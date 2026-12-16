@@ -18,7 +18,10 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
 from django.utils.functional import SimpleLazyObject
 from django.utils.log import AdminEmailHandler
-from django.views.debug import SafeExceptionReporterFilter
+from django.views.debug import (
+    SafeExceptionReporterFilter,
+    get_default_exception_reporter_filter,
+)
 
 from rest_framework import serializers
 
@@ -620,6 +623,13 @@ class TestAdminEmailReport(SimpleTestCase):
         self.secrets = [f"{name}-{uuid.uuid4().hex}" for name in ("code", "state")]
         self.cause_code = f"code-{uuid.uuid4().hex}"
         self.note_state = f"state-{uuid.uuid4().hex}"
+        # Django caches the default filter, and a settings override does not
+        # clear the cache. An earlier test can leave Django's own filter in it.
+        get_default_exception_reporter_filter.cache_clear()
+        self.addCleanup(get_default_exception_reporter_filter.cache_clear)
+        self.assertIsInstance(
+            get_default_exception_reporter_filter(), CallbackExceptionReporterFilter
+        )
 
     def _fail(self):
         try:
