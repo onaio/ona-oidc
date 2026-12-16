@@ -1,6 +1,7 @@
 """Tests for module oidc.error_reports: the names and shapes that it hides"""
 
 import html
+import logging
 import uuid
 from collections import UserList, deque
 from collections.abc import Mapping
@@ -8,6 +9,7 @@ from types import MappingProxyType, SimpleNamespace
 from urllib.parse import parse_qsl, quote, urlencode
 
 from django import forms
+from django.core import mail
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.forms.utils import ErrorList
@@ -15,6 +17,7 @@ from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
 from django.utils.functional import SimpleLazyObject
+from django.utils.log import AdminEmailHandler
 from django.views.debug import SafeExceptionReporterFilter
 
 from rest_framework import serializers
@@ -596,3 +599,68 @@ class TestReadmeStartReport(SimpleTestCase):
         for name in ("binding", "context", "url", "state"):
             self.assertEqual(shown[name], SUBSTITUTE, name)
         self.assertEqual(shown["action"], "reveal-key")
+
+
+@override_settings(
+    DEBUG=False,
+    ADMINS=[("Admin", "admin@example.com")],
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_EXCEPTION_REPORTER="oidc.error_reports.CallbackExceptionReporter",
+    DEFAULT_EXCEPTION_REPORTER_FILTER=(
+        "oidc.error_reports.CallbackExceptionReporterFilter"
+    ),
+)
+class TestAdminEmailReport(SimpleTestCase):
+    """The email that ``AdminEmailHandler`` sends with the settings that
+    README.md gives."""
+
+    def setUp(self):
+        # Kept on the test case, so that no local in the traceback holds
+        # them: the report shows each local.
+        self.secrets = [f"{name}-{uuid.uuid4().hex}" for name in ("code", "state")]
+        self.cause_code = f"code-{uuid.uuid4().hex}"
+        self.note_state = f"state-{uuid.uuid4().hex}"
+
+    def _fail(self):
+        try:
+            raise ValueError(f"the store refused https://app/cb?code={self.cause_code}")
+        except ValueError as cause:
+            error = RuntimeError(
+                f"the token exchange failed for https://app/cb?code={self.secrets[0]}"
+            )
+            error.add_note(f"retry https://app/cb?state={self.note_state}")
+            raise error from cause
+
+    def test_the_error_its_cause_and_its_notes_are_redacted(self):
+        """In the text body and in the HTML body. The diagnosis stays."""
+        request = RequestFactory().get(
+            "/stepup/callback?code=%s&state=%s" % tuple(self.secrets)
+        )
+        self.assertFalse(hasattr(request, "exception_reporter_filter"))
+        logger = logging.getLogger("tests.admin_email_report")
+        handler = AdminEmailHandler(include_html=True)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        try:
+            self._fail()
+        except RuntimeError:
+            logger.error(
+                "Internal Server Error: %s",
+                request.path,
+                exc_info=True,
+                extra={"status_code": 500, "request": request},
+            )
+
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(len(message.alternatives), 1)
+        for body_type, body in (
+            ("text", message.body),
+            ("html", html.unescape(message.alternatives[0][0])),
+        ):
+            with self.subTest(body=body_type):
+                for secret in (*self.secrets, self.cause_code, self.note_state):
+                    self.assertNotIn(secret, body)
+                self.assertIn("the token exchange failed for", body)
+                self.assertIn("the store refused", body)
+                self.assertIn("retry https://app/cb", body)
