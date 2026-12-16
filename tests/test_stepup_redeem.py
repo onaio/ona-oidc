@@ -117,6 +117,76 @@ class TestRedeemStepUp(ClearsCache, TestCase):
                 self.assertEqual((claims, reason), (None, "client_unconfigured"))
                 post.assert_not_called()
 
+    def test_a_plain_http_provider_endpoint_set_mid_flow_is_refused(self):
+        """The token request carries the code, the PKCE verifier and the
+        client secret, and the JWKS keys verify the token. Neither is sent
+        or fetched over plain http to a host that is not loopback."""
+        for name in ("TOKEN_ENDPOINT", "JWKS_ENDPOINT"):
+            _, state = build_step_up_url("kc")
+            plain = KEYCLOAK[name].replace("https://", "http://")
+            broken = {**SERVERS, "kc": {**KEYCLOAK, name: plain}}
+            with (
+                self.subTest(name=name),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=broken),
+                patch("oidc.client.requests.post") as post,
+                patch("oidc.client.requests.get") as get,
+                self.assertLogs("oidc.stepup", "ERROR"),
+            ):
+                self.assertEqual(OpenIDClient("kc").__dict__[name.lower()], plain)
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
+
+                self.assertEqual((claims, reason), (None, "client_unconfigured"))
+                post.assert_not_called()
+                get.assert_not_called()
+
+    def test_a_provider_changed_mid_flow_is_refused_before_the_exchange(self):
+        """A rollout can point the alias at another provider while the user
+        is at the first one. The code and the PKCE verifier must not go to
+        the new token endpoint. The positive half is the query mode test."""
+        changes = {
+            "ISSUER": "https://other.example/realms/r",
+            "CLIENT_ID": "other-app",
+            "TOKEN_ENDPOINT": "https://other.example/realms/r/token",
+        }
+        for name, value in changes.items():
+            _, state = build_step_up_url("kc")
+            moved = {**SERVERS, "kc": {**KEYCLOAK, name: value}}
+            with (
+                self.subTest(name=name),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=moved),
+                patch("oidc.client.requests.post") as post,
+                self.assertLogs("oidc.stepup", "WARNING"),
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
+
+                self.assertEqual((claims, reason), (None, "state_unknown"))
+                post.assert_not_called()
+
+    def test_a_state_without_the_stored_provider_is_refused(self):
+        """A state stored before the provider was recorded cannot show that
+        the provider is the same. A fresh step-up is cheap."""
+        for name in ("issuer", "client_id", "token_endpoint"):
+            _, state = build_step_up_url("kc")
+            key = _step_up_state_key(state)
+            stored = cache.get(key)
+            self.assertIn(name, stored)
+            cache.set(key, {k: v for k, v in stored.items() if k != name}, 300)
+            with (
+                self.subTest(name=name),
+                patch("oidc.client.requests.post") as post,
+                self.assertLogs("oidc.stepup", "WARNING"),
+            ):
+                claims, _, reason = redeem_step_up(
+                    "kc", "code", state, check_context=_any_session
+                )
+
+                self.assertEqual((claims, reason), (None, "state_unknown"))
+                post.assert_not_called()
+
     def test_the_exchange_sends_the_uri_the_flow_started_with(self):
         """RFC 6749 4.1.3: a URI changed by a rollout while the user is at
         the provider would make the provider refuse the exchange."""

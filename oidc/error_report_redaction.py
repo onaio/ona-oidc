@@ -107,13 +107,31 @@ def redact_uri(uri: str) -> str:
     return f"{path}{separator}{redact_query(query)}" if separator else uri
 
 
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+
 def redact_text(text: str) -> str:
     """``text`` as a URI or as a query. Servers and proxies copy the request
     line into many headers and variables, such as ``REQUEST_URI``,
     ``X-Original-URI`` or ``Referer``. It finds a hidden name only as a query
-    parameter, so text in another format, such as JSON, is not redacted."""
+    parameter, so text in another format, such as JSON, is not redacted.
+
+    When each credential is inside quote marks, such as an error message
+    that quotes a URL, only the quoted parts are redacted, so the rest of
+    the message stays readable."""
     if not holds_secret(text):
         return text
+    if not holds_secret(_QUOTED.sub("", text)):
+        return _QUOTED.sub(_redact_quoted, text)
+    return _redact_whole(text)
+
+
+def _redact_quoted(match) -> str:
+    quoted = match.group(0)
+    return quoted[0] + redact_text(quoted[1:-1]) + quoted[-1]
+
+
+def _redact_whole(text: str) -> str:
     head, separator, _ = text.partition("?")
     if separator and not holds_secret(head):
         return redact_uri(text)

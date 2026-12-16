@@ -56,7 +56,7 @@ from oidc.stepup_rules import (
     seconds_setting,
     text_problem,
 )
-from oidc.stepup_settings import server_settings, step_up_problems
+from oidc.stepup_settings import is_provider_url, server_settings, step_up_problems
 from oidc.stepup_subject import subject_binding, verify_email_verified
 from oidc.utils import (
     CacheWriteFailed,
@@ -191,10 +191,10 @@ def build_step_up_url(
     It must be a mapping that the cache can pickle. ``None`` is stored as
     ``{}``.
 
-    :raises ValueError: when ``context`` is not a mapping, or the cache
-        cannot pickle it. Also for each setting that the ``oidc.E003``
-        system check refuses. The message names the first problem.
-        :mod:`oidc.stepup_settings` holds the rules. No state is stored.
+    :raises ValueError: when ``context`` is invalid or cannot be pickled,
+        or when the server or deployment has invalid step-up settings.
+        The message names the first problem. :mod:`oidc.stepup_settings`
+        holds the rules. No state is stored.
     :raises CacheWriteFailed: when the cache does not store the state, or
         cannot be reached. The provider would otherwise prompt the user for a
         flow that cannot complete.
@@ -224,12 +224,32 @@ def build_step_up_url(
             "nonce": nonce,
             # The token request must send the URI that this request sent.
             "redirect_uri": redirect_uri,
+            **_provider_of(client),
         },
         ttl,
         "step-up state",
     )
 
     return url, state
+
+
+def _provider_of(client: OpenIDClient) -> dict:
+    """What identifies the provider of a flow. Redemption refuses a client
+    that differs, so a code is not sent to a provider that did not issue it."""
+    return {
+        "issuer": client.issuer,
+        "client_id": client.client_id,
+        "token_endpoint": client.token_endpoint,
+    }
+
+
+def _same_provider(stashed: dict, client: OpenIDClient) -> bool:
+    """Whether ``client`` is the provider that the flow started with. A state
+    that does not record a field does not match."""
+    return all(
+        name in stashed and stashed[name] == value
+        for name, value in _provider_of(client).items()
+    )
 
 
 def _checked_context(context: Any) -> Mapping:
@@ -364,9 +384,13 @@ def redeem_step_up(
 ) -> Tuple[Optional[dict], dict, Optional[str]]:
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
-    Internal. :meth:`oidc.stepup_viewsets.StepUpCallbackMixin.complete_step_up`
-    calls it, and then checks the subject, the address and the assurance
-    level. An application completes a step-up with ``complete_step_up``.
+    The claims that this returns are not yet proof of anything. The caller
+    must bind the callback to the session that started the flow with
+    ``check_context``. Then the caller must check that the subject is the
+    signed-in user with :func:`oidc.stepup_subject.verify_subject`, apply
+    the email policy with :func:`verify_email_verified`, and check the
+    assurance level with :func:`verify_assurance`. Only then can it grant
+    access.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
     ``storage_failed`` when the cache cannot be reached or cannot make the
@@ -382,9 +406,6 @@ def redeem_step_up(
     the session that started it, so it is required. A refused callback leaves
     the state and gets ``{}`` as the context. So a callback from another
     session cannot cancel the flow or read its context.
-
-    The claims that this returns are not yet proof of anything.
-    ``complete_step_up`` makes the other checks.
     """
     stashed, context, reason = _spend_state(auth_server, state, check_context)
     if reason is not None:
@@ -518,7 +539,10 @@ def _exchange(
     ``stashed``. The settings can change after the flow starts, so a client
     that cannot read them gives ``client_unconfigured``. So does an
     ``ISSUER`` that the builder refuses, because without it the ID token
-    check does not compare ``iss``."""
+    check does not compare ``iss``. So does a ``TOKEN_ENDPOINT`` or
+    ``JWKS_ENDPOINT`` that the builder refuses, such as plain http to a host
+    that is not loopback. A provider that is not the one the flow started
+    with gives ``state_unknown``, and the user starts a new step-up."""
     if issuer_problem(server_settings(auth_server)):
         logger.error("step-up: ISSUER of %r is not usable", auth_server)
         return None, "client_unconfigured"
@@ -531,6 +555,19 @@ def _exchange(
             type(error).__name__,
         )
         return None, "client_unconfigured"
+    if not (
+        is_provider_url(client.token_endpoint) and is_provider_url(client.jwks_endpoint)
+    ):
+        logger.error(
+            "step-up: the TOKEN_ENDPOINT or JWKS_ENDPOINT of %r is not usable",
+            auth_server,
+        )
+        return None, "client_unconfigured"
+    if not _same_provider(stashed, client):
+        logger.warning(
+            "step-up: the provider of %r changed after the flow started", auth_server
+        )
+        return None, "state_unknown"
     try:
         # In the body whatever REQUEST_MODE login uses, because access logs
         # keep the URL, with the code, the verifier and the secret.
@@ -682,14 +719,14 @@ def verify_assurance(claims: dict, config: dict) -> Tuple[bool, str]:
     # satisfy a level, and then step-up does not protect the action. A
     # deployment whose provider will not return auth_time can opt out.
     # Freshness then depends only on the provider's policy. The opt-out
-    # accepts no auth_time, not one that is not a finite number.
+    # accepts only a token with no auth_time. A valid auth_time gets every
+    # bound, and one that is not a finite number is refused.
     if _auth_time_is_invalid(claims):
         return False, "auth_time_invalid"
-    if config.get("REQUIRE_AUTH_TIME") is False:
-        return True, ""
-
     auth_time = _auth_time(claims)
     if auth_time is None:
+        if config.get("REQUIRE_AUTH_TIME") is False:
+            return True, ""
         logger.warning(
             "step-up: the token has no auth_time; claims: %s", _claim_names(claims)
         )

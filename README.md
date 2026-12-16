@@ -725,16 +725,11 @@ read, and a value that the filter cannot read.
 
 When the first item of a pair, or a key, holds a secret, the filter also
 hides the value. Thus the result of `build_step_up_url` shows neither the
-state in the URL nor the state that follows it. The filter cannot find a
-bare token, which is a value with no name and no query. An example is the
-state in a variable after `url, state = build_step_up_url(...)`. Decorate
-each function that keeps the state in a variable with
-`sensitive_variables`, as `start_step_up` in
-[Add a step-up callback](#add-a-step-up-callback) does. A variable
-with the name `state` is hidden, but a variable such as `flow` is not. In
-the same way, the filter hides a grant in a header whose name contains
-`GRANT`, but elsewhere only under the name `grant`, so a variable such as
-`step_up_grant` is not hidden.
+state in the URL nor the state that follows it. The filter cannot identify a
+bare token held under an unrecognized name. If your view assigns the state
+with `url, flow = build_step_up_url(...)`, use `@sensitive_variables("flow")`
+on that view. Apply the same approach to a grant held under a name such as
+`step_up_grant`.
 
 In the settings section, the filter looks into each mapping as Django
 looks into a dict. Thus a key such as `CLIENT_SECRET` is hidden also in a
@@ -778,10 +773,8 @@ upper-case key that Django hides in its settings table, such as
 as `auth_server`, `author`, `keycloak`, `page`, `scope`, `CLIENT_ID` or
 `ISSUER`.
 
-The `oidc.W008` system check warns when step-up is configured and a
-setting does not name one of these classes or a subclass of it. A
-`reporter_class` that you set on `AdminEmailHandler` in `LOGGING` replaces
-`DEFAULT_EXCEPTION_REPORTER` for that handler.
+A `reporter_class` that you set on `AdminEmailHandler` in `LOGGING`
+replaces `DEFAULT_EXCEPTION_REPORTER` for that handler.
 
 ### Forwarding query parameters to the authorization endpoint
 

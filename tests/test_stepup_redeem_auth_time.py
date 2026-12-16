@@ -175,9 +175,9 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
         }
     )
     def test_the_opt_out_still_refuses_an_auth_time_before_the_flow(self):
-        """REQUIRE_AUTH_TIME False removes only the age check. The README
-        says a numeric auth_time must still not be before the flow started,
-        and verify_assurance accepts these claims, so only redeem refuses."""
+        """REQUIRE_AUTH_TIME False keeps every bound on an auth_time that
+        is present. This one is within the age limit, so verify_assurance
+        accepts it, and only redeem refuses it as before the flow."""
         config = step_up_config("kc")
         self.assertIs(config["REQUIRE_AUTH_TIME"], False)
         started_at = time.time() - 10

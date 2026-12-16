@@ -170,6 +170,34 @@ class TestRedactText(SimpleTestCase):
                 self.assertNotIn("abc", redacted)
                 self.assertIn("lang=sw", redacted)
 
+    def test_text_after_a_quoted_url_keeps_its_diagnosis(self):
+        """An error can quote the callback URL and then say what failed. Only
+        the quoted part is a query, so the text after it stays."""
+        for quote_mark in ("'", '"'):
+            message = (
+                f"callback {quote_mark}https://app.example/cb?code=abc&state=xyz"
+                f"{quote_mark} failed: the session store was down"
+            )
+            with self.subTest(quote_mark=quote_mark):
+                redacted = redact_text(message)
+
+                self.assertNotIn("abc", redacted)
+                self.assertNotIn("xyz", redacted)
+                self.assertTrue(
+                    redacted.endswith(
+                        f"{quote_mark} failed: the session store was down"
+                    ),
+                    redacted,
+                )
+
+    def test_a_credential_outside_the_quotes_is_hidden(self):
+        """When text outside the quotes also assigns a credential, the whole
+        text is read as a query."""
+        redacted = redact_text("'note' code=abc&lang=sw")
+
+        self.assertNotIn("abc", redacted)
+        self.assertIn("lang=sw", redacted)
+
 
 class TestRedactKey(SimpleTestCase):
     """Tests for function redact_key"""
