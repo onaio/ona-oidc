@@ -345,23 +345,28 @@ class TestErrorReportRedaction(SimpleTestCase):
                 self.assertIn(self.lang, report)
 
     def test_a_header_whose_name_contains_grant_is_hidden(self):
-        """Such as ``X-Step-Up-Grant``. Django hides a name that contains
-        ``TOKEN``, but not ``GRANT``. Other headers stay."""
-        grant = f"grant-{uuid.uuid4().hex}"
-        trace = f"trace-{uuid.uuid4().hex}"
-        request = self._request(HTTP_X_STEP_UP_GRANT=grant, HTTP_X_TRACE_ID=trace)
-        self.assertEqual(request.headers["X-Step-Up-Grant"], grant)
-        for shape, local in (
-            ("the META table", None),
-            ("request.META", request.META),
-            ("request.headers", request.headers),
-            ("dict", dict(request.headers)),
+        """Such as ``X-Step-Up-Grant``, or ``X.Step.Up.Grant`` when the
+        server keeps the dots. Django hides a name that contains ``TOKEN``,
+        but not ``GRANT``. Other headers stay."""
+        for meta_name, header in (
+            ("HTTP_X_STEP_UP_GRANT", "X-Step-Up-Grant"),
+            ("HTTP_X.STEP.UP.GRANT", "X.Step.Up.Grant"),
         ):
-            with self.subTest(shape=shape):
-                report = self._report(request, local)
+            grant = f"grant-{uuid.uuid4().hex}"
+            trace = f"trace-{uuid.uuid4().hex}"
+            request = self._request(**{meta_name: grant, "HTTP_X_TRACE_ID": trace})
+            self.assertEqual(request.headers[header], grant)
+            for shape, local in (
+                ("the META table", None),
+                ("request.META", request.META),
+                ("request.headers", request.headers),
+                ("dict", dict(request.headers)),
+            ):
+                with self.subTest(header=header, shape=shape):
+                    report = self._report(request, local)
 
-                self.assertNotIn(grant, report)
-                self.assertIn(trace, report)
+                    self.assertNotIn(grant, report)
+                    self.assertIn(trace, report)
 
     def test_a_dict_values_view_is_not_shown(self):
         """The values lose their keys, so the filter cannot tell which one
