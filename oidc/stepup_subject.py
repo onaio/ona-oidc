@@ -70,7 +70,8 @@ def subject_binding(
     set but is not text, or when one of them must be found and
     :func:`claim_map_problem` reports the claim map. A fallback binding
     could match a token that the configured binding refuses. The settings
-    can change after a flow starts, and oidc.E003 reports such a value.
+    can change after a flow starts, and :mod:`oidc.stepup_settings` reports
+    such a value.
     """
     config = config or {}
     configured = (config.get("SUBJECT_CLAIM"), config.get("SUBJECT_FIELD"))
@@ -245,8 +246,8 @@ def verify_email_verified(
     passes.
 
     When the server settings apply and ``OpenIDClient`` cannot read them,
-    this refuses with ``client_unconfigured``. The ``oidc.E003`` system
-    check reports such settings.
+    this refuses with ``client_unconfigured``. The rules in
+    :mod:`oidc.stepup_settings` report such settings.
 
     ``config`` None is the same as ``{}``, as for :func:`verify_subject`.
     """

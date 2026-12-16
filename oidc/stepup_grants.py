@@ -54,7 +54,7 @@ def grant_ttl() -> int:
     """``STEP_UP_GRANT_TTL``, or the default when it is not valid.
 
     The default is the short window, so a bad setting cannot lengthen a grant.
-    The ``oidc.E003`` system check reports the bad setting.
+    A check of the step-up settings can report the bad setting.
     """
     configured = getattr(settings, "STEP_UP_GRANT_TTL", DEFAULT_GRANT_TTL)
     return parse_bounded_int(configured, MAX_GRANT_TTL) or DEFAULT_GRANT_TTL

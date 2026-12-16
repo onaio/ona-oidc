@@ -1,9 +1,8 @@
 """Every rule for the settings of a step-up server, in one list.
 
-The ``oidc.E003`` system check reports each problem. Before it stores a
-state, :func:`oidc.stepup.build_step_up_url` refuses the first problem. A
-server such as gunicorn runs no system checks, so the builder is the only
-guard at run time.
+A system check can report each problem. Code that starts a step-up flow
+must refuse the first problem before it stores a state, because a server
+such as gunicorn runs no system checks.
 """
 
 import ipaddress
