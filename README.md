@@ -558,8 +558,8 @@ user must do the step-up again. Size the cache as
 
    - `complete_step_up(request, code, state, auth_server=None)` returns
      `(result, reason)`. With `auth_server`, the flow completes against
-     that server. Without it, the server that the state names is used,
-     else `step_up_auth_server(request)`. The step-up is a success when
+     that server. When it is `None`, the server that the state names is
+     used, else `step_up_auth_server(request)`. The step-up is a success when
      `reason` is `None`. Do not examine `result` for success, because
      `result` is `None` when `on_step_up_verified` returns `None`.
    - `step_up_popup_callback(request, code, state, auth_server=None)`
@@ -707,8 +707,9 @@ These reasons tell the user to start a new flow:
 These reasons show a configuration problem. A new flow fails in the same
 way until you change the settings or the provider:
 
-- `step_up_unavailable`: no auth server has a `STEP_UP` block, or an
-  override of `step_up_auth_server` returned a blank value.
+- `step_up_unavailable`: no auth server has a `STEP_UP` block, an
+  override of `step_up_auth_server` returned a blank value, or the caller
+  passed a blank `auth_server`.
 - `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
 - `client_unconfigured`: `OpenIDClient` cannot read the login settings of
   the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.

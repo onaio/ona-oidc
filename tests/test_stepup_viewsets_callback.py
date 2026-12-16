@@ -600,6 +600,35 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(reason, "step_up_unavailable")
         self.assertIn("no auth server", logs.output[-1])
 
+    def test_an_empty_auth_server_from_the_caller_is_unavailable(self):
+        """Only None selects the server. A caller whose own lookup failed
+        and gave "" must not complete against the server in the state."""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+
+        with (
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as exchange,
+            self.assertLogs("oidc", "WARNING") as logs,
+        ):
+            outcome = self._view().complete_step_up(
+                SimpleNamespace(user=None), "code", state, ""
+            )
+
+        self.assertEqual(outcome, (None, "step_up_unavailable"))
+        self.assertIn("no auth server", logs.output[-1])
+        exchange.assert_not_called()
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+        self.assertEqual(
+            self._complete(
+                self._view(),
+                self._fresh(acr="gold", email="ana@example.org"),
+                state,
+                auth_server=None,
+            ),
+            ("granted:reveal", None),
+        )
+
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_request_can_be_passed_in(self):
         """A view that is not class-based has no ``self.request``."""

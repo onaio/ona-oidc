@@ -128,7 +128,7 @@ class StepUpCallbackMixin:
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
         returns."""
-        if not auth_server:
+        if auth_server is None:
             stashed = step_up_state_auth_server(state, unreadable=_STATE_UNREADABLE)
             if stashed is _STATE_UNREADABLE:
                 return None, "storage_failed"
