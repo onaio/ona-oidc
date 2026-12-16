@@ -844,7 +844,9 @@ class OpenIDClientTestCase(TestCase):
                 mock_requests_post.return_value = response
 
                 with override_settings(OPENID_CONNECT_AUTH_SERVERS={"pkce": server}):
-                    # Root capture: a leak through any logger must fail the test.
+                    # Root capture: a leak through any logger that ona-oidc code
+                    # calls must fail the test. requests is mocked, so its own
+                    # loggers do not run.
                     with self.assertLogs(level="DEBUG") as logs:
                         with self.assertRaises(TokenVerificationFailed) as raised:
                             OpenIDClient("pkce").retrieve_tokens_using_auth_code(
