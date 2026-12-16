@@ -1379,6 +1379,29 @@ class OpenIDClientTestCase(TestCase):
         }
     )
     @patch.object(requests, "get")
+    def test_a_deeply_nested_user_info_body_is_a_provider_failure(
+        self, mock_requests_get
+    ):
+        """The JSON parser raises RecursionError on a deeply nested body.
+        It is a provider error, not a server error."""
+        deep = MagicMock(status_code=200)
+        deep.json.side_effect = RecursionError("maximum recursion depth")
+        mock_requests_get.return_value = deep
+
+        with self.assertRaises(UserInfoRequestFailed) as ctx:
+            OpenIDClient("default").retrieve_user_info("access_token_value")
+
+        self.assertEqual(str(ctx.exception), "Userinfo response is not JSON")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
     def test_a_failed_user_info_request_keeps_no_cause(self, mock_requests_get):
         """The cause can hold the Authorization header, which carries the
         access token. An error report shows the cause."""
