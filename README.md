@@ -759,8 +759,8 @@ the popup. Set `STEP_UP_POPUP_ORIGIN` to the origin of the opener, or set
 Each is an http or https URL with a valid host, no user name or password
 and no space or hidden character, such as `https://app.example`. Use
 https for a host that is not on this machine, as `oidc.W011` says. Only the
-origin of the URL is used. When the view sets `step_up_popup_origin`,
-the view does not read the setting. But `build_step_up_url` and the
+origin of the URL is used. When the view sets `step_up_popup_origin` to
+a value other than `None`, the view does not read the setting. But `build_step_up_url` and the
 `oidc.E003` system check still refuse a `STEP_UP_POPUP_ORIGIN` that is
 set and is not such a URL. When the origin that applies is not such a URL,
 `step_up_popup_callback` answers with a 500 error before it reads the

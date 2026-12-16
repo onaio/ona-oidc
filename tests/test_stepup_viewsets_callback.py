@@ -740,6 +740,33 @@ class TestStepUpCallbackMixin(TestCase):
             self.assertEqual(step_up_state_auth_server(state), "kc")
 
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_an_empty_view_attribute_does_not_fall_back_to_the_setting(self):
+        """Only None means unset. An empty override is a bad origin, so the
+        callback refuses before it reads or spends the state."""
+        view = self._view()
+        view.step_up_popup_origin = ""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+
+        with (
+            patch("oidc.stepup._read_state", wraps=stepup._read_state) as read,
+            self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs,
+        ):
+            response = view.step_up_popup_callback(
+                SimpleNamespace(user=None), "code", state
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("step_up_popup_origin is not", logs.output[0])
+        read.assert_not_called()
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+        self.assertEqual(
+            self._complete(
+                self._view(), self._fresh(acr="gold", email="ana@example.org"), state
+            ),
+            ("granted:reveal", None),
+        )
+
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_view_attribute_sets_the_target_origin(self):
         """A view can post to an origin other than the setting's."""
         view = self._view()
