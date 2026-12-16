@@ -823,15 +823,19 @@ class OpenIDClientTestCase(TestCase):
         secret to another URL. The client does not follow it, and any answer
         outside 2xx is a failed request, whatever its body."""
         bodies = (b'{"id_token": "from-the-redirect"}', b"<html>Moved</html>")
-        statuses = (100, 300, 301, 302, 303, 305, 307, 308, 600, 999)
-        for mode, status_code, body in product(REQUEST_MODES, statuses, bodies):
+        statuses = (100, 199, 300, 301, 302, 303, 305, 307, 308, 600, 999)
+        cases = product(REQUEST_MODES, statuses, bodies, (True, False))
+        for mode, status_code, body, has_location in cases:
             server = {**QUERY_MODE_AUTH_SERVERS["pkce"], "REQUEST_MODE": mode}
-            with self.subTest(mode=mode, status_code=status_code, body=body):
+            with self.subTest(
+                mode=mode, status_code=status_code, body=body, location=has_location
+            ):
                 mock_requests_post.reset_mock()
                 response = self._token_response(status_code, body)
-                response.headers["Location"] = (
-                    f"https://other.example.com/token?client_secret={LEAKY_SECRET}"
-                )
+                if has_location:
+                    response.headers["Location"] = (
+                        f"https://other.example.com/token?client_secret={LEAKY_SECRET}"
+                    )
                 mock_requests_post.return_value = response
 
                 with override_settings(OPENID_CONNECT_AUTH_SERVERS={"pkce": server}):
@@ -841,6 +845,10 @@ class OpenIDClientTestCase(TestCase):
                                 "auth_code", "123"
                             )
 
+                mock_requests_post.assert_called_once()
+                self.assertEqual(
+                    mock_requests_post.call_args.args, (server["TOKEN_ENDPOINT"],)
+                )
                 kwargs = mock_requests_post.call_args.kwargs
                 self.assertFalse(kwargs["allow_redirects"])
                 sent_in = "data" if mode == "form_post" else "params"
