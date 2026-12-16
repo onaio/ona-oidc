@@ -402,6 +402,16 @@ class TestDefaultCacheIs(TestCase):
             with self.subTest(caches=caches), override_settings(CACHES=caches):
                 self.assertFalse(default_cache_is(LocMemCache))
 
+    def test_a_backend_path_that_is_not_text_matches_nothing(self):
+        """A backend of None, False or an int is a wrong path, not an
+        error."""
+        for backend in (None, False, 0, 1):
+            with (
+                self.subTest(backend=backend),
+                override_settings(CACHES={"default": {"BACKEND": backend}}),
+            ):
+                self.assertFalse(default_cache_is(LocMemCache))
+
 
 class TestCacheProblems(TestCase):
     """Tests for function cache_problems"""
