@@ -102,9 +102,14 @@ def redact_query(query: str) -> str:
 
 
 def redact_uri(uri: str) -> str:
-    """``uri`` with its query passed through :func:`redact_query`."""
-    path, separator, query = uri.partition("?")
-    return f"{path}{separator}{redact_query(query)}" if separator else uri
+    """``uri`` with its query passed through :func:`redact_query` and its
+    fragment through :func:`redact_text`. An implicit flow sends the token
+    in the fragment."""
+    location, hash_mark, fragment = uri.partition("#")
+    path, separator, query = location.partition("?")
+    if separator:
+        location = f"{path}{separator}{redact_query(query)}"
+    return f"{location}{hash_mark}{redact_text(fragment)}"
 
 
 _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
