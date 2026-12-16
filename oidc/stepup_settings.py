@@ -72,6 +72,7 @@ def server_problems(auth_server: Any) -> List[str]:
     if not isinstance(block, Mapping):
         return ["STEP_UP must be a dict"]
     problems = [
+        _server_name_problem(auth_server),
         redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
@@ -119,30 +120,18 @@ def deployment_problems() -> List[str]:
         )
     problems.extend(cache_problems())
     problems.append(claim_map_problem())
-    problems.append(_server_name_problem())
     return [problem for problem in problems if problem]
 
 
-def _server_name_problem() -> Optional[str]:
+def _server_name_problem(auth_server: Any) -> Optional[str]:
     """The state stores the server name, and the callback refuses a state
     whose name is not text with ``state_unknown``. A blank name means that
     no server is found."""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
-    if not isinstance(servers, Mapping):
-        return None
-    bad = [
-        name
-        for name, server in servers.items()
-        if isinstance(server, Mapping)
-        and server.get("STEP_UP")
-        and not (is_text(name) and name.strip())
-    ]
-    if not bad:
+    if is_text(auth_server) and auth_server.strip():
         return None
     return (
-        "each auth server with a STEP_UP block must have a name that is text "
-        "and not blank, "
-        f"not {', '.join(repr(name) for name in bad)}"
+        "an auth server with a STEP_UP block must have a name that is text "
+        f"and not blank, not {auth_server!r}"
     )
 
 

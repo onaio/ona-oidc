@@ -3,7 +3,7 @@
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
-from oidc.stepup_settings import step_up_problems
+from oidc.stepup_settings import server_problems, step_up_problems
 from tests.check_fixtures import _LOCMEM, _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
 
@@ -82,3 +82,22 @@ class TestOneRuleList(TestCase):
                 step_up_problems("kc"),
                 ["OPENID_CONNECT_VIEWSET_CONFIG['MAP_CLAIM_TO_MODEL'] must be a dict"],
             )
+
+
+class TestServerName(TestCase):
+    """The state stores the server name, so a step-up server needs a name
+    that is text and not blank."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_a_bad_name_is_a_problem_of_that_server_only(self):
+        """Another server's bad name must not stop a valid server."""
+        for name in (5, "  "):
+            servers = {**_with_step_up(), name: KEYCLOAK}
+            with self.subTest(name=name), override_settings(**_case(servers)):
+                self.assertEqual(step_up_problems("kc"), [])
+                problems = server_problems(name)
+
+                self.assertEqual(len(problems), 1)
+                self.assertIn("must have a name that is text", problems[0])
