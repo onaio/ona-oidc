@@ -628,7 +628,7 @@ class OpenIDClient:
             provider rejects the exchange.
         :param request_mode: Overrides ``REQUEST_MODE``, for this request
             only.
-        :return: ID Token as a string
+        :return: The token response, as a dict
         :raises ValueError: If ``request_mode`` is not None and not one of
             ``REQUEST_MODES``. No request is sent.
         :raises TokenVerificationFailed: If the token retrieval fails

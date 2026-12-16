@@ -294,7 +294,7 @@ class TestEmailClaimIsUnverified(TestCase):
                 )
 
     def test_an_unset_require_setting_is_returned_as_a_bool(self):
-        """str_to_bool passes None and ints through unchanged."""
+        """The caller can pass None or an int. The result is still a bool."""
         self.assertIs(email_claim_is_unverified({}, None), False)
         self.assertIs(email_claim_is_unverified({}, 1), True)
 
