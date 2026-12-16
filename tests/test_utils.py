@@ -317,9 +317,19 @@ class TestEmailClaimIsUnverified(TestCase):
                 )
 
     def test_an_unset_require_setting_is_returned_as_a_bool(self):
-        """str_to_bool passes None and ints through unchanged."""
+        """The caller can pass None or an int. The result is still a bool."""
         self.assertIs(email_claim_is_unverified({}, None), False)
         self.assertIs(email_claim_is_unverified({}, 1), True)
+
+    def test_a_text_false_counts_as_unset_or_unverified(self):
+        """A setting or a claim given as the text "False" is not true."""
+        for text in ("False", "false"):
+            with self.subTest(text=text):
+                self.assertIs(email_claim_is_unverified({}, text), False)
+                self.assertIs(
+                    email_claim_is_unverified({"email_verified": text}, False), True
+                )
+        self.assertIs(email_claim_is_unverified({}, "True"), True)
 
 
 class TestParseBoundedInt(TestCase):

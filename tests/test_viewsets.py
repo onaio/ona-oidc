@@ -266,7 +266,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         The re-submit takes ``state`` from the continuation, not the form
         body, so it stays bound to the login that rendered the form.
         """
-        stashed_state, posted_state = "stashed-state", "posted-state"
+        stashed_state, posted_state = "S" * 43, "T" * 43
         cache.set(state_cache_key(stashed_state), "stashed-code-verifier")
         cache.set(state_cache_key(posted_state), "posted-code-verifier")
         continuation = stash_login_continuation(
@@ -2298,7 +2298,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         # Simulate the code verifier being in the cache, namespaced the
         # way client.login() writes it.
-        state = "pkce_123"
+        state = "P" * 43
         cache.set(state_cache_key(state), "123")
 
         data = {"state": state, "code": "auth_code"}
@@ -2343,7 +2343,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         view = UserModelOpenIDConnectViewset.as_view({"get": "callback"})
         # Simulate the code verifier being in the cache, namespaced the
         # way client.login() writes it.
-        state = "pkce_123"
+        state = "P" * 43
         cache.set(state_cache_key(state), "123")
 
         data = {"state": state, "code": "auth_code"}
@@ -2368,7 +2368,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
     def test_pkce_flow_code_verifier_not_found(self):
         """Missing code verifier in the cache should raise an error"""
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
-        data = {"state": "pkce_123", "code": "auth_code"}
+        data = {"state": "P" * 43, "code": "auth_code"}
         request = self.factory.post("/", data=data)
         response = view(request, auth_server="pkce")
         self.assertEqual(response.status_code, 401)
@@ -2379,6 +2379,72 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 "Kindly retry authentication process."
             ),
         )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
+    def test_a_state_that_is_not_a_login_state_is_not_looked_up(self):
+        """With binding off, the state reaches the cache key. Redis and the
+        database cache cannot encode a lone surrogate, and Memcached refuses
+        a space or a long key, so each would be a 500, not a refusal."""
+        self.assertFalse(OpenIDClient("pkce").enforce_browser_binding)
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        for state in ("\ud800", "a b", "x" * 300, "pkce_123"):
+            with (
+                self.subTest(state=state),
+                patch.object(cache, "get", wraps=cache.get) as mock_get,
+            ):
+                request = self.factory.post(
+                    "/",
+                    data=json.dumps({"state": state, "code": "auth_code"}),
+                    content_type="application/json",
+                )
+                response = view(request, auth_server="pkce")
+
+                self.assertEqual(response.status_code, 401)
+                self.assertNotIn(
+                    state_cache_key(state),
+                    [call.args[0] for call in mock_get.call_args_list],
+                )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
+    def test_a_login_without_pkce_deletes_no_key_for_a_bad_state(self):
+        """The success path clears the state's cache entry. A state that
+        login() did not make names no entry, and can fail to encode."""
+        self.assertFalse(OpenIDClient("default").use_pkce)
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        claims = {
+            "given_name": "john",
+            "family_name": "doe",
+            "email": "john@example.com",
+            "preferred_username": "john",
+        }
+        good = "G" * 43
+        for state, deleted in (("\ud800", False), ("a b", False), (good, True)):
+            with (
+                self.subTest(state=state),
+                patch.object(
+                    OpenIDClient, "verify_and_decode_id_token", return_value=claims
+                ),
+                patch.object(cache, "delete", wraps=cache.delete) as mock_delete,
+            ):
+                request = self.factory.post(
+                    "/",
+                    data=json.dumps({"state": state, "id_token": ID_TOKEN}),
+                    content_type="application/json",
+                )
+                response = view(request, auth_server="default")
+
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(
+                    state_cache_key(state)
+                    in [call.args[0] for call in mock_delete.call_args_list],
+                    deleted,
+                )
 
     def test_nonce_and_key_failures_show_a_fixed_message(self):
         """A nonce or signing-key failure shows a fixed message and logs the
@@ -2492,7 +2558,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
 
         # Simulate the cached code verifier (namespaced as client.login()
         # would write it).
-        state = "pkce_123"
+        state = "P" * 43
         cache.set(state_cache_key(state), "123")
 
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
@@ -3810,11 +3876,11 @@ class LoginBrowserBindingTestCase(TestCase):
         for _ in range(6):
             _, response = self._start_login_response(jar)
             self._store_cookies(jar, response)
-        with patch("oidc.client.secrets.token_urlsafe", return_value="refused"):
+        with patch("oidc.client.secrets.token_urlsafe", return_value="R" * 43):
             response = self._login_response(jar)
 
         self.assertEqual(response.status_code, 429)
-        self.assertIsNone(cache.get(state_cache_key("refused")))
+        self.assertIsNone(cache.get(state_cache_key("R" * 43)))
 
     def test_completed_login_ends_only_its_own_binding(self):
         """Success ends the finished attempt's binding and no other.
