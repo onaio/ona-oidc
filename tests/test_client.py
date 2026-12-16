@@ -83,6 +83,8 @@ OPENID_CONNECT_AUTH_SERVERS = {
 }
 
 LEAKY_SECRET = "s3cr3t-value"
+LEAKY_CODE = "c0de-value"
+LEAKY_VERIFIER = "v3rifier-value"
 QUERY_MODE_AUTH_SERVERS = {
     "pkce": {
         **OPENID_CONNECT_AUTH_SERVERS["pkce"],
@@ -639,6 +641,7 @@ class OpenIDClientTestCase(TestCase):
             params=None,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     @override_settings(
@@ -686,6 +689,7 @@ class OpenIDClientTestCase(TestCase):
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
     def test_unknown_request_mode_is_rejected(self):
@@ -784,22 +788,27 @@ class OpenIDClientTestCase(TestCase):
             params=None,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=(5, 30),
+            allow_redirects=False,
         )
 
-    def _assert_secret_not_exposed(self, mock_requests_post, logs, raised):
-        # Only query mode puts the secret in the URL. Without it, the checks
-        # below cannot fail.
-        self.assertIn(
-            LEAKY_SECRET, mock_requests_post.call_args.kwargs["params"].values()
-        )
-        self.assertTrue(all(record.exc_info is None for record in logs.records))
-        self.assertNotIn(LEAKY_SECRET, "\n".join(logs.output))
-        reported = [getattr(r, "token_response", {}) for r in logs.records]
-        self.assertNotIn(LEAKY_SECRET, str(reported))
+    def _assert_secret_not_exposed(
+        self, mock_requests_post, logs, raised, sent_in="params"
+    ):
+        # Each value must reach the request, or the checks below cannot fail.
+        sent = mock_requests_post.call_args.kwargs[sent_in].values()
         formatted = "".join(
             traceback.format_exception(type(raised), raised, raised.__traceback__)
         )
-        self.assertNotIn(LEAKY_SECRET, formatted)
+        for value in (LEAKY_SECRET, LEAKY_CODE, LEAKY_VERIFIER):
+            with self.subTest(leaked=value):
+                self.assertIn(value, sent)
+                self.assertNotIn(value, "\n".join(logs.output))
+                self.assertNotIn(value, str([vars(r) for r in logs.records]))
+                self.assertNotIn(value, formatted)
+        self.assertTrue(all(record.exc_info is None for record in logs.records))
+
+    def _oidc_records(self, logs):
+        return [r for r in logs.records if r.name.startswith("oidc")]
 
     def _token_response(self, status_code, content, content_type=None):
         response = requests.Response()
@@ -813,10 +822,64 @@ class OpenIDClientTestCase(TestCase):
         response._content = content
         return response
 
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_does_not_follow_a_redirect(self, mock_requests_post):
+        """Any redirect can send the code, the PKCE verifier and the client
+        secret to another URL. The client does not follow it, and any answer
+        outside 2xx is a failed request, whatever its body."""
+        bodies = (b'{"id_token": "from-the-redirect"}', b"<html>Moved</html>")
+        statuses = (100, 199, 300, 301, 302, 303, 305, 307, 308, 600, 999)
+        cases = product(REQUEST_MODES, statuses, bodies, (True, False))
+        for mode, status_code, body, has_location in cases:
+            server = {**QUERY_MODE_AUTH_SERVERS["pkce"], "REQUEST_MODE": mode}
+            with self.subTest(
+                mode=mode, status_code=status_code, body=body, location=has_location
+            ):
+                mock_requests_post.reset_mock()
+                response = self._token_response(status_code, body)
+                if has_location:
+                    response.headers["Location"] = (
+                        f"https://other.example.com/token?client_secret={LEAKY_SECRET}"
+                    )
+                mock_requests_post.return_value = response
+
+                with override_settings(OPENID_CONNECT_AUTH_SERVERS={"pkce": server}):
+                    # Root capture: a leak through any logger that ona-oidc code
+                    # calls must fail the test. requests is mocked, so its own
+                    # loggers do not run.
+                    with self.assertLogs(level="DEBUG") as logs:
+                        with self.assertRaises(TokenVerificationFailed) as raised:
+                            OpenIDClient("pkce").retrieve_tokens_using_auth_code(
+                                LEAKY_CODE, LEAKY_VERIFIER
+                            )
+
+                mock_requests_post.assert_called_once()
+                self.assertEqual(
+                    mock_requests_post.call_args.args, (server["TOKEN_ENDPOINT"],)
+                )
+                kwargs = mock_requests_post.call_args.kwargs
+                self.assertFalse(kwargs["allow_redirects"])
+                sent_in = "data" if mode == "form_post" else "params"
+                other = "params" if mode == "form_post" else "data"
+                self.assertIsNone(kwargs[other])
+                records = self._oidc_records(logs)
+                self.assertEqual(len(records), 1)
+                redirect = " redirect not followed" if 300 <= status_code < 400 else ""
+                self.assertEqual(
+                    records[0].getMessage(),
+                    "Token request failed for auth server 'pkce': "
+                    f"HTTP {status_code}{redirect}",
+                )
+                self._assert_secret_not_exposed(
+                    mock_requests_post, logs, raised.exception, sent_in
+                )
+
     def _retrieve_tokens_expecting_failure(self):
-        with self.assertLogs("oidc.client", level="DEBUG") as logs:
+        with self.assertLogs(level="DEBUG") as logs:
             with self.assertRaises(TokenVerificationFailed) as raised:
-                OpenIDClient("pkce").retrieve_tokens_using_auth_code("auth_code")
+                OpenIDClient("pkce").retrieve_tokens_using_auth_code(
+                    LEAKY_CODE, LEAKY_VERIFIER
+                )
         return "\n".join(logs.output), logs, raised.exception
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=QUERY_MODE_AUTH_SERVERS)
@@ -885,7 +948,7 @@ class OpenIDClientTestCase(TestCase):
         logged, logs, raised = self._retrieve_tokens_expecting_failure()
 
         self.assertIn("ConnectionError", logged)
-        self.assertFalse(hasattr(logs.records[0], "token_response"))
+        self.assertFalse(hasattr(self._oidc_records(logs)[0], "token_response"))
         self._assert_secret_not_exposed(mock_requests_post, logs, raised)
 
     @patch.object(requests, "post")

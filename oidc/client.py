@@ -331,7 +331,10 @@ def _describe_token_failure(
     """
     if response is None:
         return failure_type or "no response"
-    return " ".join(filter(None, [f"HTTP {response.status_code}", failure_type]))
+    redirect = "redirect not followed" if 300 <= response.status_code < 400 else None
+    return " ".join(
+        filter(None, [f"HTTP {response.status_code}", redirect, failure_type])
+    )
 
 
 def _token_response_details(response: requests.Response) -> dict:
@@ -790,8 +793,11 @@ class OpenIDClient:
                 params=data if self.request_mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
+                # Any redirect can send the code and secret to another URL.
+                allow_redirects=False,
             )
-            response.raise_for_status()
+            if not 200 <= response.status_code < 300:
+                raise requests.HTTPError(response=response)
             tokens = response.json()
         except requests.HTTPError:
             pass  # The status code already says what failed.
@@ -808,7 +814,8 @@ class OpenIDClient:
         if response is not None:
             extra = {"token_response": _token_response_details(response)}
         logger.error(
-            "Token request failed: %s",
+            "Token request failed for auth server %r: %s",
+            self.auth_server,
             _describe_token_failure(response, failure_type),
             extra=extra,
         )

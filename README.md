@@ -450,6 +450,14 @@ OPENID_IMPORT_USER = {
 
 ## Upgrading
 
+### A token endpoint that redirects now fails sign-in
+
+Before you upgrade, check the `TOKEN_ENDPOINT` of each auth server in `OPENID_CONNECT_AUTH_SERVERS`. Get the provider's discovery document over `https://`: the issuer URL followed by `/.well-known/openid-configuration`. Use the document whose `authorization_endpoint` is your `AUTHORIZATION_ENDPOINT`. For Microsoft Entra ID v2.0 that is `https://login.microsoftonline.com/<tenant-id or common>/v2.0/.well-known/openid-configuration`. If `TOKEN_ENDPOINT` already has the `token_endpoint` value of that document, change nothing. Otherwise set it to that value. The URL must start with `https://`. If the value starts with `http://`, use the same URL with `https://`, and tell the provider to fix its proxy. If the URL does not redirect, it also works on earlier releases.
+
+The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. The `OPENID_IMPORT_USER` token request still follows redirects (https://github.com/onaio/ona-oidc/issues/183). Version 2.12.0 and earlier followed a 307 or 308 redirect, and sign-in worked. Now each sign-in that gets a redirect fails. If only some sign-ins fail, some of the provider's servers redirect. Users see the error page "Unable to retrieve ID Token". The log shows `Token request failed for auth server '<name>': HTTP <status> redirect not followed`, for example `HTTP 308 redirect not followed`. If you see this after you set the discovery value, that URL also redirects. Ask the provider for the token URL that answers directly, and stay on the earlier release until you have it.
+
+If the old `TOKEN_ENDPOINT` started with `http://`, or it redirected to an `http://` URL or to another host, earlier releases sent the client secret there on each sign-in. Rotate the client secret at the provider.
+
 ### Users created by 2.10.0 and earlier have a usable empty password
 
 ona-oidc 2.10.0 and earlier created SSO users with an empty password. Django treats an empty password as usable, so those users can set a local password through the password reset flow. Later releases give new SSO users an unusable password. Existing users keep the empty one.
