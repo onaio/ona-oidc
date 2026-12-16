@@ -261,7 +261,10 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         self.assertEqual(response.template_name, "oidc/oidc_unrecoverable_error.html")
         self.assertIn("Userinfo request failed: Timeout", logs.output[0])
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
     def test_username_form_resubmit_uses_the_stashed_state(self):
         """
         The re-submit takes ``state`` from the continuation, not the form
@@ -276,6 +279,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 "family_name": "User",
                 "email": "ivan@example.com",
             },
+            auth_server="pkce",
             state=stashed_state,
         )
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
@@ -289,7 +293,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                     USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
                 },
             ),
-            auth_server="default",
+            auth_server="pkce",
         )
 
         self.assertEqual(response.status_code, 302)
@@ -2534,6 +2538,56 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         self.assertEqual(response.status_code, 401)
         token_request.assert_called_once_with("c", code_verifier="123")
         self.assertIsNone(cache.get(state_cache_key(state)))
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
+    def test_a_cache_outage_does_not_turn_a_login_response_into_a_500(self):
+        """When the cache cannot delete, a failed callback still gets 401 and
+        a good one still signs in. The log names the error, not the state."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        cases = {
+            ("default", "token request fails"): 401,
+            ("default", "login succeeds"): 302,
+            ("pkce", "token request fails"): 401,
+            ("pkce", "login succeeds"): 302,
+        }
+        for (server, case), expected in cases.items():
+            state = f"outage_state_{server}_{case.replace(' ', '_')}"
+            claims = {"given_name": "Jane", "email": f"{server}@example.com"}
+            if server == "pkce":
+                cache.set(state_cache_key(state), "123")
+            token_request = (
+                {"side_effect": TokenVerificationFailed("HTTP 502")}
+                if case == "token request fails"
+                else {"return_value": {"id_token": "id_token"}}
+            )
+            with (
+                self.subTest(server=server, case=case),
+                patch.object(
+                    OpenIDClient, "retrieve_tokens_using_auth_code", **token_request
+                ),
+                patch.object(
+                    OpenIDClient, "verify_and_decode_id_token", return_value=claims
+                ),
+                patch.object(
+                    cache, "delete", side_effect=ConnectionError("cache down")
+                ) as delete,
+                patch("oidc.viewsets.logger") as log,
+            ):
+                response = view(
+                    self.factory.post("/", data={"state": state, "code": "c"}),
+                    auth_server=server,
+                )
+                self.assertEqual(response.status_code, expected)
+                logged = str(log.mock_calls)
+                if server == "pkce":
+                    delete.assert_called_with(state_cache_key(state))
+                    self.assertIn("ConnectionError", logged)
+                else:
+                    delete.assert_not_called()
+                self.assertNotIn(state, logged)
 
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
