@@ -713,9 +713,11 @@ These reasons tell the user to start a new flow:
   its token is not for this flow.
 - `auth_time_stale`: the authentication second is at or before the
   flow-start second minus `AUTH_TIME_SKEW_SECONDS`, the authentication is
-  older than `MAX_AUTH_AGE_SECONDS`, or it is more than 60 seconds after
+  older than `MAX_AUTH_AGE_SECONDS`, or it is more than 30 seconds after
   the time of this server. A provider clock that runs ahead by more than
-  60 seconds thus fails each step-up. With `REQUIRE_AUTH_TIME` set to
+  30 seconds fails each step-up with `exchange_failed`. The ID token
+  check refuses the token first, because its `iat` is in the future.
+  Login fails in the same way. With `REQUIRE_AUTH_TIME` set to
   `False`, a token with no `auth_time` passes these checks; a token with
   `auth_time` gets all of them.
 - `subject_mismatch`, `email_unverified`, `claim_unmatched`: the user
