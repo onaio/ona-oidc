@@ -921,12 +921,12 @@ endpoint to its final URL.
 
 ### New system check warnings
 
-`oidc.W007` now also warns about a binding to a claim other than `sub`,
-`oid`, `email` or `emails` that is not read into the `email` field.
-`oidc.W013` is new. It warns when the step-up servers accept more than one
-issuer. A deployment that runs `manage.py check --fail-level WARNING` fails
-on these warnings. Fix the setting, or silence the warning after you read
-its hint.
+The step-up system checks `oidc.E003`, `oidc.W001`, `oidc.W002` and
+`oidc.W004` to `oidc.W013` are new. They run only when a server has a
+`STEP_UP` block, so a deployment with no such block gets no new warning.
+A deployment that adds a block and runs
+`manage.py check --fail-level WARNING` fails on these warnings. Fix the
+setting, or silence the warning after you read its hint.
 
 ### A `STEP_UP` block checks some login settings
 
