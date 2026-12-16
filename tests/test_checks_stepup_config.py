@@ -821,6 +821,21 @@ class TestCacheBackendCheck(TestCase):
                 ids = [m.id for m in run_checks(tags=[Tags.security])]
                 self.assertIn("oidc.E003", ids)
 
+    def test_a_default_cache_that_is_not_a_mapping_is_an_error(self):
+        """A CACHES or CACHES['default'] that is not a mapping is an
+        oidc.E003 error, and no step-up check raises for it."""
+        for caches in ({"default": "redis"}, {"default": None}, ["default"]):
+            with (
+                self.subTest(caches=caches),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=caches),
+            ):
+                errors = check_step_up_configuration()
+                ids = [m.id for m in run_checks(tags=[Tags.security])]
+
+                self.assertIn("oidc.E003", [e.id for e in errors])
+                self.assertIn("CACHES['default']['BACKEND']", errors[-1].msg)
+                self.assertIn("oidc.E003", ids)
+
     def test_a_cache_backend_class_is_accepted(self):
         """The positive half: a backend path and a subclass of one."""
         for backend in (

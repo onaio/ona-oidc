@@ -392,9 +392,13 @@ class TestDefaultCacheIs(TestCase):
                 self.assertFalse(default_cache_is(DummyCache))
 
     def test_a_backend_that_cannot_be_imported_matches_nothing(self):
-        """A missing, blank or wrong path is not a cache of any class."""
+        """A missing, blank or wrong path is not a cache of any class, and
+        neither is a CACHES or CACHES['default'] that is not a mapping."""
         for caches in (
             {},
+            ["default"],
+            {"default": None},
+            {"default": "redis"},
             {"default": {}},
             {"default": {"BACKEND": ""}},
             {"default": {"BACKEND": "no.such.Backend"}},
