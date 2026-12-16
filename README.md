@@ -446,17 +446,11 @@ OPENID_IMPORT_USER = {
 
 ### A token endpoint that redirects now fails every sign-in
 
-The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. `OPENID_IMPORT_USER` is not changed yet. Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. Users see the error page "Unable to retrieve ID Token". The log shows `Token request failed: HTTP <status>`, for example `HTTP 308`.
+Before you upgrade, set each `TOKEN_ENDPOINT` in `OPENID_CONNECT_AUTH_SERVERS` to the `token_endpoint` value from the provider's discovery document, `/.well-known/openid-configuration`. The URL must start with `https://`. If that URL does not redirect, it also works on earlier releases.
 
-To fix it, set `TOKEN_ENDPOINT` to the final URL. A redirect can point to a URL that also redirects. To find the final URL, use the `token_endpoint` value from the provider's `/.well-known/openid-configuration` document. Or run this command:
+The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. The `OPENID_IMPORT_USER` token request still follows redirects (#183). Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. Users see the error page "Unable to retrieve ID Token". The log shows `Token request to auth server '<name>' failed: HTTP <status> redirect not followed`, for example `HTTP 308 redirect not followed`.
 
-```sh
-curl -sS -o /dev/null -L -d '' --post301 --post302 --post303 -w '%{http_code} %{url_effective}\n' <TOKEN_ENDPOINT>
-```
-
-The command prints a status and a URL. Use the URL. If the status is 3xx or 411, the command did not get to the token endpoint.
-
-The discovery `token_endpoint` can also redirect, for example behind a TLS proxy with a bad configuration. If that URL also redirects, use the URL that the curl command prints. Do not copy a `Location` header that has a query string. When `REQUEST_MODE` is `query`, that query string can contain the client secret.
+If the old `TOKEN_ENDPOINT` started with `http://`, each sign-in sent the client secret over an unencrypted connection. Rotate the client secret at the provider.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 
