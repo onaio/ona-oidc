@@ -559,6 +559,22 @@ class OpenIDClientTestCase(TestCase):
             "nonce=123",
         )
 
+    def test_login_drops_an_endpoint_parameter_that_extra_params_repeats(self):
+        """An extra parameter is a login parameter too, so it replaces the
+        endpoint's value and is sent once."""
+        server = OPENID_CONNECT_AUTH_SERVERS["default"]
+        endpoint = f"{server['AUTHORIZATION_ENDPOINT']}?prompt=none&p=1"
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "default": {**server, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            result = OpenIDClient("default").login(extra_params={"prompt": "login"})
+
+        query = parse_qs(urlparse(result.url).query)
+        self.assertEqual(query["prompt"], ["login"])
+        self.assertEqual(query["p"], ["1"])
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
