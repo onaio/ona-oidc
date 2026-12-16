@@ -151,18 +151,24 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     """A local-memory cache is per-process, and a file-based cache is per
     host, so a step-up grant or state created on one worker can be unknown
     to the next. With the database cache, ``spend_grant`` refuses a grant
-    and the callback refuses its state in a transaction, and
-    ``ATOMIC_REQUESTS`` runs each view in one."""
+    and the callback refuses its state in a transaction.
+    ``ATOMIC_REQUESTS`` runs each view in one, and with ``AUTOCOMMIT``
+    False the connection is always in one."""
     if not _step_up_blocks():
         return []
     if default_cache_is(DatabaseCache):
         alias = router.db_for_write(cache.cache_model_class)
-        if not settings.DATABASES.get(alias, {}).get("ATOMIC_REQUESTS"):
+        database = settings.DATABASES.get(alias, {})
+        if database.get("AUTOCOMMIT") is False:
+            setting = "AUTOCOMMIT False"
+        elif database.get("ATOMIC_REQUESTS"):
+            setting = "ATOMIC_REQUESTS"
+        else:
             return []
         return [
             Warning(
                 "Step-up is configured, CACHES['default'] is the database "
-                f"cache, and its database {alias!r} sets ATOMIC_REQUESTS. A "
+                f"cache, and its database {alias!r} sets {setting}. A "
                 "view in a transaction cannot spend a step-up grant or "
                 "complete a step-up callback.",
                 hint=(

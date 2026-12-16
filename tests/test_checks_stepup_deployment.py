@@ -118,6 +118,36 @@ class TestGrantCacheCheck(TestCase):
         self.assertEqual([w.id for w in warnings], ["oidc.W012"])
         self.assertIn("complete a step-up callback", warnings[0].msg)
 
+    def test_the_database_cache_without_autocommit_is_reported(self):
+        """With AUTOCOMMIT False, the connection is never in autocommit
+        mode, so ``spend_grant`` refuses every grant, as in a transaction.
+        Only an explicit False warns: a missing AUTOCOMMIT means True."""
+        database_cache = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": "oidc_test_cache",
+            }
+        }
+
+        def databases(**options):
+            return {
+                alias: {**config, "ATOMIC_REQUESTS": False, **options}
+                for alias, config in settings.DATABASES.items()
+            }
+
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=database_cache
+        ):
+            with override_settings(DATABASES=databases(AUTOCOMMIT=True)):
+                autocommit = check_step_up_grants_use_a_shared_cache()
+            with override_settings(DATABASES=databases(AUTOCOMMIT=False)):
+                warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual(autocommit, [])
+        self.assertEqual([w.id for w in warnings], ["oidc.W012"])
+        self.assertIn("AUTOCOMMIT", warnings[0].msg)
+        self.assertIn("complete a step-up callback", warnings[0].msg)
+
     def test_atomic_requests_on_a_database_without_the_cache_is_not_reported(
         self,
     ):

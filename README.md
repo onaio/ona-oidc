@@ -478,6 +478,11 @@ when it first uses the cache, so the error otherwise comes after the user
 proves a factor. `build_step_up_url` does not check the path. Its first
 write to the cache fails.
 
+With Django's database cache, `spend_grant` refuses a grant and step-up
+refuses to redeem a state in a transaction, because a rollback would bring
+the deleted entry back. The `oidc.W012` system check warns when the database that the
+cache writes to sets `ATOMIC_REQUESTS`, or sets `AUTOCOMMIT` to `False`.
+
 The system checks of the cache, `oidc.W002`, `oidc.W012` and
 `oidc.E003`, run only when a server has a `STEP_UP` block. An app that
 uses `oidc.stepup_grants` with no `STEP_UP` block thus gets no check of
