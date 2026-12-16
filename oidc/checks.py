@@ -101,11 +101,12 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
         Warning(
             "Step-up does not force a fresh authentication for: "
             f"{_names(offenders)}. The identity provider can answer from "
-            "the existing session with no prompt. That token has the "
-            "auth_time of the earlier sign-in, so step-up refuses it with "
-            "auth_time_stale. A user who signed in within MAX_AGE then cannot "
-            "step up. With REQUIRE_AUTH_TIME False, a token with no auth_time "
-            "passes with no new factor.",
+            "the existing session with no prompt. Step-up refuses its "
+            "auth_time with auth_time_stale if it is at or before the flow's "
+            "start second minus AUTH_TIME_SKEW_SECONDS. A more recent session "
+            "can pass the freshness checks. With REQUIRE_AUTH_TIME False, a "
+            "token with no auth_time can also pass with no new factor. A "
+            "token with an auth_time still gets every check.",
             hint="Set STEP_UP['MAX_AGE'] = 0 on these auth servers.",
             id="oidc.W001",
         )

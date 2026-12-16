@@ -62,6 +62,18 @@ class TestFreshAuthenticationCheck(TestCase):
         self.assertIn("REQUIRE_AUTH_TIME", warning.msg)
         self.assertNotIn("still returning the assurance claim", warning.msg)
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"kc": {"STEP_UP": {"MAX_AGE": 600}}}
+    )
+    def test_the_warning_says_a_recent_session_can_pass(self):
+        """Redemption refuses only an auth_time at or before the start
+        second less AUTH_TIME_SKEW_SECONDS, so a later session passes."""
+        [warning] = check_step_up_demands_fresh_authentication()
+
+        self.assertIn("AUTH_TIME_SKEW_SECONDS", warning.msg)
+        self.assertIn("A more recent session can pass", warning.msg)
+        self.assertNotIn("refuses it with auth_time_stale", warning.msg)
+
     def test_the_warning_follows_the_value_that_is_sent(self):
         """E003 and the builder refuse a bad ``MAX_AGE``, so no flow sends
         it, and W001 stays silent. Text of digits is sent as it reads."""
