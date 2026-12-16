@@ -588,6 +588,52 @@ class OpenIDClientTestCase(TestCase):
         with self.assertRaisesMessage(ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"):
             OpenIDClient("default").login()
 
+    def test_login_with_a_blank_authorization_endpoint_is_improperly_configured(
+        self,
+    ):
+        """An empty or whitespace-only endpoint gives a relative redirect,
+        which does not reach the provider."""
+        server = OPENID_CONNECT_AUTH_SERVERS["default"]
+        for endpoint in ("", "   ", "\t\n"):
+            with (
+                self.subTest(endpoint=endpoint),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={
+                        "default": {**server, "AUTHORIZATION_ENDPOINT": endpoint}
+                    }
+                ),
+                self.assertRaisesMessage(
+                    ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"
+                ),
+            ):
+                OpenIDClient("default").login()
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "pkce": {
+                **{
+                    key: value
+                    for key, value in OPENID_CONNECT_AUTH_SERVERS["pkce"].items()
+                    if key != "AUTHORIZATION_ENDPOINT"
+                },
+                "USE_NONCES": True,
+            }
+        }
+    )
+    @patch.object(cache, "set")
+    def test_login_without_an_authorization_endpoint_caches_nothing(
+        self, mock_cache_set
+    ):
+        """The PKCE verifier and the nonce are not stored for a login that
+        cannot start."""
+        client = OpenIDClient("pkce")
+        self.assertTrue(client.use_pkce and client.cache_nonces)
+
+        with self.assertRaisesMessage(ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"):
+            client.login(redirect_after="/next")
+
+        mock_cache_set.assert_not_called()
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")
@@ -1301,6 +1347,41 @@ class OpenIDClientTestCase(TestCase):
             allow_redirects=False,
         )
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_location_header_that_is_not_utf8_is_a_provider_failure(
+        self, mock_requests_get
+    ):
+        """``requests`` decodes the ``Location`` header of a redirect even
+        when it does not follow it, and raises ``UnicodeDecodeError``. Each
+        GET gives its own provider error, not a server error."""
+        mock_requests_get.side_effect = UnicodeDecodeError(
+            "utf-8", b"\xff", 0, 1, "invalid start byte"
+        )
+        client = OpenIDClient("default")
+        calls = {
+            "JWKS request failed: UnicodeDecodeError": (
+                NoJSONWebKeyFound,
+                lambda: client._retrieve_jwks_related_to_kid("kid"),
+            ),
+            "Userinfo request failed: UnicodeDecodeError": (
+                UserInfoRequestFailed,
+                lambda: client.retrieve_user_info("access_token_value"),
+            ),
+        }
+        for reason, (error, call) in calls.items():
+            with self.subTest(reason):
+                with self.assertRaises(error) as ctx:
+                    call()
+                self.assertEqual(str(ctx.exception), reason)
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
     def test_a_jwks_body_that_is_not_a_key_set_is_a_signing_key_failure(
@@ -1853,13 +1934,27 @@ class NonceLookupTestCase(TestCase):
     def setUp(self):
         cache.clear()
 
-    def decode(self, nonce, expected_nonce=None):
-        """Decode a token that carries ``nonce`` for the default server."""
+    def decode(self, nonce, auth_server="default", **kwargs):
+        """Decode a token that carries ``nonce``. ``kwargs`` go to the
+        client unchanged, so a test can leave ``expected_nonce`` out."""
         claims = {"sub": "1"} if nonce is None else {"sub": "1", "nonce": nonce}
         with patch("oidc.client.jwt.decode", return_value=claims):
-            return OpenIDClient("default").verify_and_decode_id_token(
-                "h.p.s", expected_nonce=expected_nonce
+            return OpenIDClient(auth_server).verify_and_decode_id_token(
+                "h.p.s", **kwargs
             )
+
+    def test_an_explicit_none_expected_nonce_is_a_mismatch(self, *_mocks):
+        """A caller that lost its stored nonce must not fall back to the
+        login check, which accepts a token with no nonce when
+        ``USE_NONCES`` is False."""
+        self.assertFalse(OpenIDClient("pkce").cache_nonces)
+        self.assertEqual(self.decode(None, "pkce")["sub"], "1")
+        for nonce in (None, LOGIN_NONCE):
+            with (
+                self.subTest(nonce=nonce),
+                self.assertRaises(NonceVerificationFailed),
+            ):
+                self.decode(nonce, "pkce", expected_nonce=None)
 
     def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
         """The entry is this server's, so only the shape check refuses it."""
@@ -1896,25 +1991,29 @@ class NonceLookupTestCase(TestCase):
         entry = {"auth_server": "default", "redirect_after": "/x"}
         cache.set(LOGIN_NONCE, entry)
 
-        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        self.assertEqual(
+            self.decode(LOGIN_NONCE, expected_nonce=LOGIN_NONCE)["sub"], "1"
+        )
         for nonce in ("m" * 43, None):
             with (
                 self.subTest(nonce=nonce),
                 self.assertRaises(NonceVerificationFailed),
             ):
-                self.decode(nonce, LOGIN_NONCE)
+                self.decode(nonce, expected_nonce=LOGIN_NONCE)
         self.assertEqual(cache.get(LOGIN_NONCE), entry)
 
     def test_a_nonce_that_is_not_ascii_is_a_mismatch(self, *_mocks):
         """A lone surrogate cannot be encoded. It must fail as a nonce
         mismatch, not raise ``UnicodeEncodeError``."""
-        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        self.assertEqual(
+            self.decode(LOGIN_NONCE, expected_nonce=LOGIN_NONCE)["sub"], "1"
+        )
         for nonce in ("\ud800" * 43, "\u00e9" * 43, "n" * 42 + "\u212a"):
             with (
                 self.subTest(nonce=ascii(nonce[-1])),
                 self.assertRaises(NonceVerificationFailed),
             ):
-                self.decode(nonce, LOGIN_NONCE)
+                self.decode(nonce, expected_nonce=LOGIN_NONCE)
 
     def test_the_expected_nonce_is_hidden_in_error_reports(self, *_mocks):
         """A caller can pass the nonce of its flow. A bare decorator hides

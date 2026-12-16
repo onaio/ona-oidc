@@ -135,7 +135,7 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
-                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+                "TOKEN_ENDPOINT": "https://10.0.0.5:8080/realms/r/token",
                 "JWKS_ENDPOINT": "https://kc.example:8443/realms/r/certs",
             }
         }
