@@ -1045,8 +1045,10 @@ grant header, such as `X-Step-Up-Grant`, holds the grant. Remove them in a
 and the grant header in `request.headers`. `oidc.error_report_redaction`
 has `redact_uri` and `redact_text`, which you can use in that hook.
 Sentry's Redis integration records each cache command, with its key, in
-a breadcrumb and a span. The step-up cache key ends with the state. Remove
-the state from the keys in `breadcrumbs` and in spans.
+a breadcrumb and a span. The step-up cache key holds a hash of the state,
+not the state. But login stores its state under `oidc:state:<state>`, and
+its nonce under the nonce itself. Remove these values from the keys in
+`breadcrumbs` and in spans.
 
 On sentry-sdk 2.x, keep `send_default_pii` off. With
 `send_default_pii=True`, the Redis breadcrumb also holds the cached value,
