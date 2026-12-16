@@ -697,12 +697,13 @@ These reasons tell the user to start a new flow:
   rules above.
 - `exchange_failed`, `nonce_mismatch`: the provider refused the code, or
   its token is not for this flow.
-- `auth_time_stale`: the authentication is not after the second in which
-  the flow started, is older than `MAX_AUTH_AGE_SECONDS`, or is more than
-  60 seconds after the time of this server. A provider clock that runs
-  ahead by more than 60 seconds thus fails each step-up. With
-  `REQUIRE_AUTH_TIME` set to `False`, only the check of the start second
-  applies.
+- `auth_time_stale`: the authentication second is at or before the
+  flow-start second minus `AUTH_TIME_SKEW_SECONDS`, the authentication is
+  older than `MAX_AUTH_AGE_SECONDS`, or it is more than 60 seconds after
+  the time of this server. A provider clock that runs ahead by more than
+  60 seconds thus fails each step-up. With `REQUIRE_AUTH_TIME` set to
+  `False`, a token with no `auth_time` passes these checks; a token with
+  `auth_time` gets all of them.
 - `subject_mismatch`, `email_unverified`, `claim_unmatched`: the user
   signed in as another account, with an address that is not verified, or
   with a weaker factor.
