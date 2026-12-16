@@ -1,5 +1,6 @@
 """Tests for module oidc.stepup_viewsets: the callback mixin"""
 
+import math
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,16 +12,10 @@ from django.views.debug import SafeExceptionReporterFilter
 from django.views.decorators.debug import sensitive_variables
 
 from oidc import stepup
-from oidc.stepup import build_step_up_url, step_up_state_auth_server
+from oidc.stepup import _step_up_state_key, build_step_up_url, step_up_state_auth_server
 from oidc.utils import new_token
 from tests.error_reports import escaped_frames, reported_locals
-from tests.stepup_fixtures import (
-    BY_USERNAME,
-    KEYCLOAK,
-    SERVERS,
-    flow_nonce,
-    next_second,
-)
+from tests.stepup_fixtures import BY_USERNAME, KEYCLOAK, SERVERS, flow_nonce
 
 #: What django.utils.cache.add_never_cache_headers sends.
 NEVER_CACHE = {"no-cache", "no-store", "must-revalidate", "private", "max-age=0"}
@@ -28,6 +23,13 @@ NEVER_CACHE = {"no-cache", "no-store", "must-revalidate", "private", "max-age=0"
 
 def cache_directives(response):
     return {part.strip() for part in response["Cache-Control"].split(",")}
+
+
+def first_fresh_auth_time(state):
+    """The earliest ``auth_time`` that redemption of ``state`` accepts: the
+    second after the flow started. ``None`` for a state that is not stored."""
+    started_at = (cache.get(_step_up_state_key(state)) or {}).get("started_at")
+    return None if started_at is None else math.floor(started_at) + 1
 
 
 BY_EMAILS = {
@@ -68,6 +70,12 @@ class TestStepUpCallbackMixin(TestCase):
         request = SimpleNamespace(
             user=SimpleNamespace(email="ana@example.org", username="ana")
         )
+        auth_time = first_fresh_auth_time(state)
+        token = {
+            "nonce": flow_nonce(state),
+            **({} if auth_time is None else {"auth_time": auth_time}),
+            **claims,
+        }
         with (
             patch(
                 "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code",
@@ -75,14 +83,16 @@ class TestStepUpCallbackMixin(TestCase):
             ),
             patch(
                 "oidc.stepup.OpenIDClient.verify_and_decode_id_token",
-                return_value={"nonce": flow_nonce(state), **claims},
+                return_value=token,
             ),
         ):
             return getattr(view, method)(request, "code", state, auth_server)
 
     @staticmethod
     def _fresh(**claims):
-        return {"auth_time": next_second(), "email_verified": True, **claims}
+        """Claims that pass the email check. :meth:`_complete` adds an
+        ``auth_time`` from the flow's own start, unless the claims set one."""
+        return {"email_verified": True, **claims}
 
     def test_a_satisfying_token_reaches_the_application(self):
         """A token that passes every check calls on_step_up_verified."""
@@ -627,9 +637,7 @@ class TestStepUpCallbackMixin(TestCase):
         _, state = build_step_up_url("kc")
         claims = self._fresh(acr="gold", email="ana@example.org")
         result, reason = self._complete(View(), claims, state)
-        # Each flow needs a token newer than its own start.
         _, state = build_step_up_url("kc")
-        claims = self._fresh(acr="gold", email="ana@example.org")
         response = self._complete(
             View(), claims, state, method="step_up_popup_callback"
         )
@@ -773,8 +781,6 @@ class TestStepUpCallbackMixin(TestCase):
 
         for failure in ({"return_value": False}, {"side_effect": ConnectionError}):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
-            # A token from before this flow started is auth_time_stale.
-            claims = self._fresh(acr="gold", email="ana@example.org")
             with (
                 self.subTest(failure=failure),
                 patch("oidc.utils.cache.add", **failure),
