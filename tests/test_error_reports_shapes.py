@@ -280,14 +280,21 @@ class TestErrorReportRedaction(SimpleTestCase):
                 if shown:
                     self.assertIn(shown, report)
 
-    def test_a_copy_of_the_cookies_hides_the_session_and_csrf_cookies(self):
-        """Such as ``dict(request.COOKIES)``. The names come from the
-        settings. Other cookies stay."""
+    def test_a_copy_of_the_cookies_hides_the_credential_cookies(self):
+        """Such as ``dict(request.COOKIES)``. The session and CSRF names come
+        from the settings. The login browser cookies bind a pending login
+        to its browser. Other cookies stay."""
         for session_name, csrf_name in (
             ("sessionid", "csrftoken"),
             ("appsession", "appcsrf"),
         ):
-            hidden = _values(session_name, csrf_name, "SSO")
+            hidden = _values(
+                session_name,
+                csrf_name,
+                "SSO",
+                "oidc_login_browser_query",
+                "oidc_login_browser_form_post",
+            )
             theme = f"theme-{uuid.uuid4().hex}"
             cookie = "; ".join(f"{k}={v}" for k, v in hidden.items())
             with (
@@ -298,7 +305,7 @@ class TestErrorReportRedaction(SimpleTestCase):
             ):
                 request = self._request(HTTP_COOKIE=f"{cookie}; theme={theme}")
                 copy = dict(request.COOKIES)
-                self.assertEqual(copy[session_name], hidden[session_name])
+                self.assertEqual(copy, {**hidden, "theme": theme})
 
                 report = self._report(request, copy)
 
