@@ -483,10 +483,11 @@ it, such as `USE_PKCE`.
 ### The login binding is in `oidc.login_binding`
 
 The login binding code moved from `oidc.client` to `oidc.login_binding`.
-Imports from `oidc.client` still work. The views now import these names
-from `oidc.login_binding`. So a test that patches
-`oidc.client.claim_login_binding`, or another binding name, no longer
-changes what a view calls. Patch the name in `oidc.viewsets` instead.
+Imports of its public names from `oidc.client` still work. The private
+names, such as `_state_digest` and `_login_binding_key`, are only in
+`oidc.login_binding` now. The binding code reads the cache of
+`oidc.login_binding`, so a test that patches `oidc.client.cache` no longer
+changes it. Patch `oidc.login_binding.cache` instead.
 
 ### The PKCE helpers are public
 
