@@ -371,21 +371,31 @@ PKCE_VERIFIER_MAX_LENGTH = 128
 def pkce_length_problem(server) -> Optional[str]:
     """Login uses the length only with ``USE_PKCE``, but step-up always uses
     PKCE. An unset length gives the default. Text of ASCII digits, such as
-    ``"64"``, is accepted, as for the time settings."""
+    ``"64"``, is accepted, as for the time settings. The client reads the
+    length with ``int()``, so the text must also pass ``int()``."""
     if "PKCE_CODE_VERIFIER_LENGTH" not in server:
         return None
+    value = server["PKCE_CODE_VERIFIER_LENGTH"]
     length = parse_bounded_int(
-        server["PKCE_CODE_VERIFIER_LENGTH"],
-        PKCE_VERIFIER_MAX_LENGTH,
-        PKCE_VERIFIER_MIN_LENGTH,
+        value, PKCE_VERIFIER_MAX_LENGTH, PKCE_VERIFIER_MIN_LENGTH
     )
-    if length is not None:
+    if length is not None and _int_reads(value):
         return None
     return (
         "PKCE_CODE_VERIFIER_LENGTH must be an int, or text of digits, from "
         f"{PKCE_VERIFIER_MIN_LENGTH} to {PKCE_VERIFIER_MAX_LENGTH}, because "
         "step-up always uses PKCE"
     )
+
+
+def _int_reads(value: Any) -> bool:
+    """Whether ``int()`` reads ``value``. It refuses text of more digits
+    than Python's limit, also when most of them are leading zeros."""
+    try:
+        int(value)
+    except ValueError:
+        return False
+    return True
 
 
 #: The longest wait for the provider, in seconds. ``requests`` raises

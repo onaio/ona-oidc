@@ -13,6 +13,7 @@ from oidc.stepup_rules import (
     issuer_problem,
     origin_of,
     parse_levels,
+    pkce_length_problem,
     prompt_problem,
     requested_level_problem,
     seconds_setting,
@@ -209,6 +210,21 @@ class TestRequestedLevelProblem(SimpleTestCase):
                     self.assertIsNone(problem)
                 else:
                     self.assertIn("as a JSON array", problem)
+
+
+class TestPkceLengthProblem(SimpleTestCase):
+    """Tests for function pkce_length_problem"""
+
+    def test_a_length_that_int_cannot_read_is_refused(self):
+        """OpenIDClient reads the length with int(), which refuses text of
+        more digits than the limit, also when most are leading zeros."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
+        self.assertIsNone(pkce_length_problem({"PKCE_CODE_VERIFIER_LENGTH": "064"}))
+
+        problem = pkce_length_problem({"PKCE_CODE_VERIFIER_LENGTH": "0" * 5000 + "64"})
+
+        self.assertIn("PKCE_CODE_VERIFIER_LENGTH must be", problem)
 
 
 class TestAsLevel(SimpleTestCase):
