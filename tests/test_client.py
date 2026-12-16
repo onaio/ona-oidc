@@ -15,6 +15,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponseRedirect
 from django.test import TestCase
 from django.test.utils import override_settings
+from django.utils.functional import lazy
 
 import jwt
 import requests
@@ -559,6 +560,22 @@ class OpenIDClientTestCase(TestCase):
             "nonce=123",
         )
 
+    def test_login_drops_an_endpoint_parameter_that_extra_params_repeats(self):
+        """An extra parameter is a login parameter too, so it replaces the
+        endpoint's value and is sent once."""
+        server = OPENID_CONNECT_AUTH_SERVERS["default"]
+        endpoint = f"{server['AUTHORIZATION_ENDPOINT']}?prompt=none&p=1"
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "default": {**server, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            result = OpenIDClient("default").login(extra_params={"prompt": "login"})
+
+        query = parse_qs(urlparse(result.url).query)
+        self.assertEqual(query["prompt"], ["login"])
+        self.assertEqual(query["p"], ["1"])
+
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
             "default": {
@@ -598,6 +615,43 @@ class OpenIDClientTestCase(TestCase):
                 ),
             ):
                 OpenIDClient("default").login()
+
+    @patch.object(cache, "set")
+    def test_login_with_whitespace_around_the_authorization_endpoint_is_refused(
+        self, mock_cache_set
+    ):
+        """A leading space gives a relative redirect, and a trailing one is
+        sent to the provider as ``%20``. Nothing is cached."""
+        server = OPENID_CONNECT_AUTH_SERVERS["pkce"]
+        endpoint = server["AUTHORIZATION_ENDPOINT"]
+        for padded in (f" {endpoint}", f"{endpoint} ", f"{endpoint}\n"):
+            with (
+                self.subTest(endpoint=padded),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={
+                        "pkce": {**server, "AUTHORIZATION_ENDPOINT": padded}
+                    }
+                ),
+                self.assertRaisesMessage(
+                    ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"
+                ),
+            ):
+                OpenIDClient("pkce").login(redirect_after="/next")
+        mock_cache_set.assert_not_called()
+
+    def test_login_with_a_lazy_authorization_endpoint_redirects(self):
+        """A ``reverse_lazy`` endpoint is a lazy string, not a ``str``."""
+        server = OPENID_CONNECT_AUTH_SERVERS["default"]
+        endpoint = lazy(lambda: server["AUTHORIZATION_ENDPOINT"], str)()
+        self.assertNotIsInstance(endpoint, str)
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "default": {**server, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            response = OpenIDClient("default").login()
+
+        self.assertTrue(response.url.startswith(server["AUTHORIZATION_ENDPOINT"] + "?"))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -914,11 +968,6 @@ class OpenIDClientTestCase(TestCase):
                     )
         mock_requests_post.assert_not_called()
 
-    def test_an_empty_expected_nonce_matches_nothing(self):
-        """A missing stored nonce must not match an empty token nonce."""
-        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
-        self.assertFalse(_nonce_matches("", ""))
-
     @patch.object(requests, "post")
     def test_the_request_mode_argument_overrides_the_setting(self, mock_post):
         """A ``request_mode`` argument wins over the server's mode, in both
@@ -1014,18 +1063,37 @@ class OpenIDClientTestCase(TestCase):
     def test_retrieve_tokens_sends_the_redirect_uri_it_is_given(
         self, mock_requests_post
     ):
-        """The exchange must repeat the authorize request's redirect_uri, which
-        for a step-up is not the login callback."""
+        """The exchange must repeat the redirect_uri of the authorize request.
+        A flow with another callback passes its own."""
         mock_requests_post.return_value = MagicMock(
             status_code=200, **{"json.return_value": {"id_token": "id_token"}}
         )
 
         OpenIDClient("default").retrieve_tokens_using_auth_code(
-            "auth_code", redirect_uri="https://app.example/stepup/callback"
+            "auth_code", redirect_uri="https://app.example/other/callback"
         )
 
         sent = mock_requests_post.call_args.kwargs["data"]
-        self.assertEqual(sent["redirect_uri"], "https://app.example/stepup/callback")
+        self.assertEqual(sent["redirect_uri"], "https://app.example/other/callback")
+
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_sends_an_empty_redirect_uri_as_given(
+        self, mock_requests_post
+    ):
+        """Only None means the configured value, as for ``request_mode``. An
+        empty value is not silently swapped for the login callback."""
+        mock_requests_post.return_value = MagicMock(
+            status_code=200, **{"json.return_value": {"id_token": "id_token"}}
+        )
+        client = OpenIDClient("default")
+
+        client.retrieve_tokens_using_auth_code("auth_code", redirect_uri=None)
+        sent = mock_requests_post.call_args.kwargs["data"]
+        self.assertEqual(sent["redirect_uri"], client.redirect_uri)
+
+        client.retrieve_tokens_using_auth_code("auth_code", redirect_uri="")
+        sent = mock_requests_post.call_args.kwargs["data"]
+        self.assertEqual(sent["redirect_uri"], "")
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
@@ -1165,6 +1233,19 @@ class OpenIDClientTestCase(TestCase):
         self.assertIn("ConnectionError", logged)
         self.assertFalse(hasattr(logs.records[0], "token_response"))
         self._assert_secret_not_exposed(mock_requests_post, logs, raised)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=QUERY_MODE_AUTH_SERVERS)
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_unparseable_redirect_location_is_a_failure(
+        self, mock_requests_post
+    ):
+        """Requests parses the Location of a 3xx even when it does not follow
+        it. ``http://[::1/x`` raises a ValueError, not a RequestException."""
+        mock_requests_post.side_effect = ValueError("Invalid IPv6 URL")
+
+        logged, _logs, _raised = self._retrieve_tokens_expecting_failure()
+
+        self.assertIn("ValueError", logged)
 
     @patch.object(requests, "post")
     def test_retrieve_tokens_failure_omits_encoded_echo(self, mock_requests_post):
@@ -1317,6 +1398,79 @@ class OpenIDClientTestCase(TestCase):
                     mock_requests_get.call_args.kwargs["allow_redirects"], False
                 )
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_deeply_nested_user_info_body_is_a_provider_failure(
+        self, mock_requests_get
+    ):
+        """The JSON parser raises RecursionError on a deeply nested body.
+        It is a provider error, not a server error."""
+        deep = MagicMock(status_code=200)
+        deep.json.side_effect = RecursionError("maximum recursion depth")
+        mock_requests_get.return_value = deep
+
+        with self.assertRaises(UserInfoRequestFailed) as ctx:
+            OpenIDClient("default").retrieve_user_info("access_token_value")
+
+        self.assertEqual(str(ctx.exception), "Userinfo response is not JSON")
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_failed_user_info_request_keeps_no_cause(self, mock_requests_get):
+        """The cause can hold the Authorization header, which carries the
+        access token. An error report shows the cause."""
+        mock_requests_get.side_effect = requests.exceptions.InvalidHeader(
+            "Invalid header value: 'Bearer access_token_value\\n'"
+        )
+
+        with self.assertRaises(UserInfoRequestFailed) as ctx:
+            OpenIDClient("default").retrieve_user_info("access_token_value\n")
+
+        self.assertEqual(str(ctx.exception), "Userinfo request failed: InvalidHeader")
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_redirect_to_an_unparseable_location_is_a_provider_failure(
+        self, mock_requests_get
+    ):
+        """Requests parses the Location of a 3xx even when it does not follow
+        it. ``http://[::1/x`` raises a ValueError, not a RequestException."""
+        mock_requests_get.side_effect = ValueError("Invalid IPv6 URL")
+        client = OpenIDClient("default")
+
+        with self.assertRaises(NoJSONWebKeyFound) as jwks_ctx:
+            client._retrieve_jwks_related_to_kid("kid")
+        with self.assertRaises(UserInfoRequestFailed) as userinfo_ctx:
+            client.retrieve_user_info("access_token_value")
+
+        self.assertEqual(str(jwks_ctx.exception), "JWKS request failed: ValueError")
+        self.assertEqual(
+            str(userinfo_ctx.exception), "Userinfo request failed: ValueError"
+        )
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
     def test_failed_jwks_request_raises_no_jwk_found(self, mock_requests_get):
@@ -1344,18 +1498,24 @@ class OpenIDClientTestCase(TestCase):
             }
         }
     )
+    @patch.object(requests, "post")
     @patch.object(requests, "get")
     def test_a_location_header_that_is_not_utf8_is_a_provider_failure(
-        self, mock_requests_get
+        self, mock_requests_get, mock_requests_post
     ):
         """``requests`` decodes the ``Location`` header of a redirect even
         when it does not follow it, and raises ``UnicodeDecodeError``. Each
-        GET gives its own provider error, not a server error."""
+        request gives its own provider error, not a server error."""
         mock_requests_get.side_effect = UnicodeDecodeError(
             "utf-8", b"\xff", 0, 1, "invalid start byte"
         )
+        mock_requests_post.side_effect = mock_requests_get.side_effect
         client = OpenIDClient("default")
         calls = {
+            "Failed to retrieve ID Token": (
+                TokenVerificationFailed,
+                lambda: client.retrieve_tokens_using_auth_code("auth_code"),
+            ),
             "JWKS request failed: UnicodeDecodeError": (
                 NoJSONWebKeyFound,
                 lambda: client._retrieve_jwks_related_to_kid("kid"),
@@ -1370,6 +1530,20 @@ class OpenIDClientTestCase(TestCase):
                 with self.assertRaises(error) as ctx:
                     call()
                 self.assertEqual(str(ctx.exception), reason)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @patch.object(requests, "get")
+    def test_a_jwks_error_status_names_the_status(self, mock_requests_get):
+        """A redirect or an error status is a signing-key failure whose
+        reason names the status, as the token and userinfo failures do."""
+        for status in (301, 404, 500):
+            mock_requests_get.return_value = MagicMock(status_code=status)
+            with self.subTest(status=status):
+                with self.assertRaises(NoJSONWebKeyFound) as ctx:
+                    OpenIDClient("default")._retrieve_jwks_related_to_kid("kid")
+                self.assertEqual(
+                    str(ctx.exception), f"JWKS request failed: status {status}"
+                )
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
@@ -1410,6 +1584,22 @@ class OpenIDClientTestCase(TestCase):
                 self.assertRaises(NoJSONWebKeyFound),
             ):
                 client.verify_and_decode_id_token(token)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    def test_a_private_key_with_the_kid_is_a_signing_key_failure(self):
+        """``from_jwk`` loads a JWK with private members as a private key,
+        which ``jwt.decode`` cannot use. Not a 500 at the login callback."""
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        token = jwt.encode({}, private_key, algorithm="RS256", headers={"kid": "k"})
+        jwk = {**json.loads(RSAAlgorithm.to_jwk(private_key)), "kid": "k"}
+        self.assertIn("d", jwk)
+        client = OpenIDClient("default")
+
+        with (
+            patch.object(client, "_retrieve_jwks_related_to_kid", return_value=jwk),
+            self.assertRaises(NoJSONWebKeyFound),
+        ):
+            client.verify_and_decode_id_token(token)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
@@ -1940,6 +2130,19 @@ class NonceLookupTestCase(TestCase):
                 self.assertRaises(NonceVerificationFailed),
             ):
                 self.decode(nonce, "pkce", expected_nonce=None)
+
+    def test_an_empty_expected_nonce_matches_nothing(self, *_mocks):
+        """A missing stored nonce must not match an empty token nonce."""
+        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
+        self.assertFalse(_nonce_matches("", ""))
+
+    def test_an_expected_nonce_that_is_not_ascii_text_matches_nothing(self, *_mocks):
+        """``compare_digest`` raises on bytes or non-ASCII text, which would
+        be a server error, not a refusal."""
+        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
+        for expected in (5, b"x", LOGIN_NONCE.encode(), "\u00e9" * 43):
+            with self.subTest(expected=expected):
+                self.assertFalse(_nonce_matches(LOGIN_NONCE, expected))
 
     def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
         """The entry is this server's, so only the shape check refuses it."""
