@@ -572,7 +572,7 @@ class TestErrorReportRedaction(SimpleTestCase):
     DEBUG=False, OPENID_CONNECT_AUTH_SERVERS={**SERVERS, "keycloak": KEYCLOAK}
 )
 class TestReadmeStartReport(SimpleTestCase):
-    """The start view that README.md shows."""
+    """A step-up start view as an application writes one."""
 
     def setUp(self):
         self.addCleanup(cache.clear)
