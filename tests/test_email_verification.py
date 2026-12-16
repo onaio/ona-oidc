@@ -271,7 +271,7 @@ class EmailVerifiedTestCase(TestCase):
     )
     def test_refusal_clears_the_login_state(self):
         """A refused login drops its cached PKCE verifier."""
-        state = "pkce-state"
+        state = "P" * 43
         cache.set(state_cache_key(state), "verifier")
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         with (

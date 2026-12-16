@@ -13,12 +13,19 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
 from oidc.client import OpenIDClient
-from tests.stepup_fixtures import KEYCLOAK
 
 _TENANTS = (
     "https://login.microsoftonline.com/5b3c6a3e-1f2d-4c5b-9a8e-0d1c2b3a4f5e/v2.0",
     "https://login.microsoftonline.com/0d1c2b3a-4f5e-4c5b-9a8e-5b3c6a3e1f2d/v2.0",
 )
+
+_SERVER = {
+    "AUTHORIZATION_ENDPOINT": "https://idp.example/authorize",
+    "CLIENT_ID": "app",
+    "CLIENT_SECRET": "secret",
+    "JWKS_ENDPOINT": "https://idp.example/jwks",
+    "TOKEN_ENDPOINT": "https://idp.example/token",
+}
 
 
 class TestIssuerList(TestCase):
@@ -46,13 +53,13 @@ class TestIssuerList(TestCase):
         )
 
     def _verify(self, issuer, iss):
-        server = {**KEYCLOAK, "ISSUER": issuer, "USE_NONCES": False}
+        server = {**_SERVER, "ISSUER": issuer, "USE_NONCES": False}
         response = MagicMock(status_code=200, **{"json.return_value": self.jwks})
         with (
-            override_settings(OPENID_CONNECT_AUTH_SERVERS={"kc": server}),
+            override_settings(OPENID_CONNECT_AUTH_SERVERS={"idp": server}),
             patch.object(requests, "get", return_value=response),
         ):
-            return OpenIDClient("kc").verify_and_decode_id_token(self._token(iss))
+            return OpenIDClient("idp").verify_and_decode_id_token(self._token(iss))
 
     def test_each_listed_issuer_is_accepted(self):
         """The second entry must pass too, not only the first. A tuple
