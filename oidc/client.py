@@ -15,6 +15,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponseRedirect
+from django.utils.functional import Promise
 from django.views.decorators.debug import sensitive_variables
 
 import jwt
@@ -295,7 +296,7 @@ class OpenIDClient:
             )
         )
 
-    def _retrieve_jwks_related_to_kid(self, kid: str) -> Optional[str]:
+    def _retrieve_jwks_related_to_kid(self, kid: str) -> Optional[dict]:
         """
         Retrieves a JSON Web Key Set that can be used to verify a
         JSON web token issued by an authentication server.
@@ -306,12 +307,14 @@ class OpenIDClient:
                 timeout=self.requests_timeout,
                 allow_redirects=False,
             )
-        except (requests.RequestException, UnicodeError) as exc:
+        except (requests.RequestException, ValueError) as exc:
             raise NoJSONWebKeyFound(
                 f"JWKS request failed: {type(exc).__name__}"
             ) from exc
         if response.status_code != 200:
-            return None
+            raise NoJSONWebKeyFound(
+                f"JWKS request failed: status {response.status_code}"
+            )
         try:
             jwks = response.json()
         except (ValueError, RecursionError) as exc:
@@ -338,10 +341,11 @@ class OpenIDClient:
                 timeout=self.requests_timeout,
                 allow_redirects=False,
             )
-        except (requests.RequestException, UnicodeError) as exc:
+        except (requests.RequestException, ValueError) as exc:
+            # The cause can quote the Authorization header.
             raise UserInfoRequestFailed(
                 f"Userinfo request failed: {type(exc).__name__}"
-            ) from exc
+            ) from None
         if not 200 <= response.status_code < 300:
             raise UserInfoRequestFailed(
                 f"Userinfo request failed: status {response.status_code}"
@@ -485,7 +489,8 @@ class OpenIDClient:
         A flow that keeps its own nonce passes it as ``expected_nonce``. The
         token must then carry that nonce, and the nonces that ``login()``
         caches are not read or consumed. An explicit ``None`` matches no
-        nonce.
+        nonce. The caller must spend its nonce after one use, or a replayed
+        token passes this check.
         """
         unverified_header = jwt.get_unverified_header(id_token)
 
@@ -496,6 +501,9 @@ class OpenIDClient:
         if not jwks:
             raise NoJSONWebKeyFound("Failed to retrieve key ID described in Token")
 
+        if "d" in jwks:
+            # from_jwk loads it as a private key, which jwt.decode rejects.
+            raise NoJSONWebKeyFound("ID token key is not a public key")
         try:
             public_key = RSAAlgorithm.from_jwk(json.dumps(jwks))
         except (jwt.exceptions.InvalidKeyError, TypeError, ValueError) as exc:
@@ -621,11 +629,11 @@ class OpenIDClient:
         :param code_verifier: Code verifier used in PKCE flow
         :param redirect_uri: Overrides the configured one. RFC 6749 4.1.3
             requires it to match the value sent on the authorize request, so
-            a flow that used a different callback, such as step-up, must pass
-            it here or the provider rejects the exchange.
+            a flow that used another callback must pass it here or the
+            provider rejects the exchange.
         :param request_mode: Overrides ``REQUEST_MODE``, for this request
             only.
-        :return: ID Token as a string
+        :return: The token response, as a dict
         :raises ValueError: If ``request_mode`` is not None and not one of
             ``REQUEST_MODES``. No request is sent.
         :raises TokenVerificationFailed: If the token retrieval fails
@@ -638,7 +646,9 @@ class OpenIDClient:
             "code": code,
             "client_id": self.client_id,
             "client_secret": self.client_secret,
-            "redirect_uri": redirect_uri or self.redirect_uri,
+            "redirect_uri": (
+                self.redirect_uri if redirect_uri is None else redirect_uri
+            ),
         }
 
         if code_verifier is not None:
@@ -730,12 +740,18 @@ class OpenIDClient:
         """
         Redirects the user to the authorization endpoint for Authorization
         """
-        if not isinstance(self.authorization_endpoint, str) or not (
-            self.authorization_endpoint.strip()
+        endpoint = self.authorization_endpoint
+        if isinstance(endpoint, Promise):
+            endpoint = str(endpoint)
+        if (
+            not isinstance(endpoint, str)
+            or not endpoint.strip()
+            or endpoint != endpoint.strip()
         ):
             raise ImproperlyConfigured(
                 f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
-                "['AUTHORIZATION_ENDPOINT'] must be set for login"
+                "['AUTHORIZATION_ENDPOINT'] must be set for login, with no "
+                "space around it"
             )
 
         params: list[tuple[str, Any]] = [
@@ -792,7 +808,7 @@ class OpenIDClient:
         query = urlencode(params, quote_via=quote, safe=_AUTHORIZE_URL_SAFE_CHARS)
         response = HttpResponseRedirect(
             add_query(
-                self.authorization_endpoint,
+                endpoint,
                 RESERVED_AUTHORIZE_PARAMS.union(name for name, _ in params),
                 query,
             )

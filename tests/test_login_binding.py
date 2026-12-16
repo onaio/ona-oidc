@@ -127,6 +127,17 @@ class ClaimLoginBindingTestCase(TestCase):
 
         self.assertTrue(has_login_binding(self.browser, "state-a"))
 
+    def test_a_pending_login_expires_thirty_minutes_after_it_starts(self):
+        """The README gives this limit."""
+        now = time.time()
+        with patch("time.time", return_value=now):
+            self.assertTrue(claim_login_binding(self.browser, "state-a"))
+
+        with patch("time.time", return_value=now + 30 * 60 - 1):
+            self.assertTrue(has_login_binding(self.browser, "state-a"))
+        with patch("time.time", return_value=now + 30 * 60 + 1):
+            self.assertFalse(has_login_binding(self.browser, "state-a"))
+
     def test_a_second_claim_of_one_state_is_refused(self):
         """A state binds once. A repeat claim takes no second slot."""
         self.assertTrue(claim_login_binding(self.browser, "state-a"))
@@ -333,6 +344,18 @@ class SetLoginBindingTimeoutTestCase(TestCase):
 
         with patch("time.time", return_value=now + 61):
             self.assertTrue(claim_login_binding(self.browser, "state-new"))
+
+    def test_a_non_positive_timeout_ends_the_binding(self):
+        """The other pending login keeps its binding."""
+        for timeout in (0, -5):
+            with self.subTest(timeout=timeout):
+                claim_login_binding(self.browser, "state-a")
+                self.assertTrue(has_login_binding(self.browser, "state-a"))
+
+                set_login_binding_timeout(self.browser, "state-a", timeout)
+
+                self.assertFalse(has_login_binding(self.browser, "state-a"))
+                self.assertTrue(has_login_binding(self.browser, "state-b"))
 
     def _slot_expiry(self, state):
         namespace = _login_binding_namespace(self.browser)
@@ -577,3 +600,65 @@ class CheckLoginBindingCacheTestCase(TestCase):
             OPENID_CONNECT_AUTH_SERVERS=NON_ENFORCING_SERVERS,
         ):
             check_login_binding_cache()
+
+    def test_any_enforcing_server_needs_a_supported_cache(self):
+        """The check reads every server, not only the first. The first
+        server here does not enforce binding."""
+        servers = {**NON_ENFORCING_SERVERS, "other": {"CLIENT_ID": "other"}}
+        with override_settings(
+            CACHES={"default": self.UNSUPPORTED["dummy"]},
+            OPENID_CONNECT_AUTH_SERVERS=servers,
+        ):
+            with self.assertRaises(ImproperlyConfigured):
+                check_login_binding_cache()
+
+    def test_a_text_false_setting_turns_enforcement_off(self):
+        """A setting from the environment can be the text "False"."""
+        servers = {
+            "default": {"CLIENT_ID": "client", "ENFORCE_BROWSER_BINDING": "False"}
+        }
+        with override_settings(
+            CACHES={"default": self.UNSUPPORTED["dummy"]},
+            OPENID_CONNECT_AUTH_SERVERS=servers,
+        ):
+            check_login_binding_cache()
+
+    def test_a_server_entry_that_is_not_a_dict_is_a_configuration_error(self):
+        """The error names the entry, not an AttributeError."""
+        with override_settings(
+            CACHES={"default": self.SUPPORTED["locmem"]},
+            OPENID_CONNECT_AUTH_SERVERS={"broken": "x", **ENFORCING_SERVERS},
+        ):
+            with self.assertRaisesMessage(ImproperlyConfigured, "'broken'"):
+                check_login_binding_cache()
+
+
+class ClientReExportTestCase(TestCase):
+    """The login binding moved out of oidc.client. Imports from oidc.client
+    must still work."""
+
+    NAMES = (
+        "LOGIN_BINDING_MAX_AGE",
+        "LOGIN_BINDING_SLOTS",
+        "check_login_binding_cache",
+        "claim_login_binding",
+        "has_login_binding",
+        "login_browser_cookie_name",
+        "login_browser_id",
+        "mint_login_browser_id",
+        "release_login_binding",
+        "set_login_binding_timeout",
+        "state_cache_key",
+    )
+
+    def test_oidc_client_re_exports_the_login_binding_names(self):
+        """Each name in oidc.client is the one in oidc.login_binding."""
+        import oidc.client
+        import oidc.login_binding
+
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                self.assertIs(
+                    getattr(oidc.client, name, None),
+                    getattr(oidc.login_binding, name),
+                )
