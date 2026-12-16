@@ -102,7 +102,7 @@ def subject_binding(
 def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether the token describes ``expected``.
 
-    :func:`verify_assurance` checks that a factor was proved. This checks who
+    The assurance check says that a factor was proved. This checks who
     proved it. Without it, signing in as anybody satisfies a step-up, because
     nothing else ties the token to the caller.
 
