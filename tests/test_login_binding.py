@@ -600,6 +600,15 @@ class CheckLoginBindingCacheTestCase(TestCase):
         ):
             check_login_binding_cache()
 
+    def test_a_server_entry_that_is_not_a_dict_is_a_configuration_error(self):
+        """The error names the entry, not an AttributeError."""
+        with override_settings(
+            CACHES={"default": self.SUPPORTED["locmem"]},
+            OPENID_CONNECT_AUTH_SERVERS={"broken": "x", **ENFORCING_SERVERS},
+        ):
+            with self.assertRaisesMessage(ImproperlyConfigured, "'broken'"):
+                check_login_binding_cache()
+
 
 class ClientReExportTestCase(TestCase):
     """The login binding moved out of oidc.client. Imports from oidc.client

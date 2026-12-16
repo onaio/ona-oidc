@@ -203,6 +203,11 @@ def check_login_binding_cache() -> None:
     """
     default_config = getattr(default, "OPENID_CONNECT_AUTH_SERVERS", {})["default"]
     servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", {})
+    for name, config in servers.items():
+        if not isinstance(config, Mapping):
+            raise ImproperlyConfigured(
+                f"OPENID_CONNECT_AUTH_SERVERS[{name!r}] must be a dict."
+            )
     enforced = any(
         str_to_bool(
             config.get(
