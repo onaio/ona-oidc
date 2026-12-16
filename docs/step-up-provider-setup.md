@@ -92,11 +92,8 @@ Most wrong configurations block the user. Two opt-outs remove a condition:
   `email_verified` claim. The `oidc.W006` system check warns unless the
   server sets `REQUIRE_VERIFIED_EMAIL`.
 - `REQUIRE_AUTH_TIME: False` accepts a token with no `auth_time`, or with a
-  null `auth_time`. For a numeric `auth_time`, it also removes the maximum-age
-  check and the check for a time in the future. Step-up still refuses an
-  `auth_time` that is not a finite number. It also refuses an `auth_time`
-  that is not after the second in which the step-up started, minus
-  `AUTH_TIME_SKEW_SECONDS`. For a
+  null `auth_time`. A token with an `auth_time` still gets every `auth_time`
+  check. For a
   token with no `auth_time`, step-up cannot tell when the user signed in. The
   browser can change `max_age` and `prompt` in the request. Thus freshness
   depends only on the policy of the provider. That policy must force a new
@@ -415,7 +412,7 @@ Then complete a step-up. Complete a second step-up in the same browser. B2C
 must ask for MFA both times. If it does not, do not use the flow for step-up.
 
 Make sure the flow puts `auth_time` in the token. If it does not, set
-`REQUIRE_AUTH_TIME: False`. Step-up then does not check the age of the sign-in.
+`REQUIRE_AUTH_TIME: False`. Step-up then cannot check the age of the sign-in.
 Only the SSO setting above then makes the sign-in fresh. Do the second
 step-up test before you set this opt-out.
 
@@ -505,8 +502,8 @@ step-up fails with `auth_time_absent`.
 
 Set `PROMPT: "login"`. Without a new sign-in, the token has the `auth_time`
 of the earlier sign-in, and step-up fails with `auth_time_stale`. Do not set
-`REQUIRE_AUTH_TIME: False`. With it, the MFA of the earlier session can
-satisfy `c1` with no new prompt.
+`REQUIRE_AUTH_TIME: False`. With it, a token with no `auth_time` passes, so
+the MFA of the earlier session can satisfy `c1` with no new prompt.
 
 **Every time** has a prompt tolerance of five minutes. If the user completed
 MFA in the last five minutes, Entra ID does not ask for MFA again. The new
