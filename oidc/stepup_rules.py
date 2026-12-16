@@ -462,9 +462,10 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
 
 def is_http_url(value: Any) -> bool:
     """Whether ``value`` is an absolute http or https URL with no space or
-    hidden character, no credentials and no host that is clearly
-    invalid."""
-    if not is_text(value) or has_space_or_hidden(value):
+    hidden character, no literal backslash, no credentials and no host that
+    is clearly invalid. A browser reads a backslash as ``/``, but Requests
+    encodes it as ``%5C``."""
+    if not is_text(value) or "\\" in value or has_space_or_hidden(value):
         return False
     try:
         parts = urlsplit(value)

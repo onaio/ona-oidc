@@ -130,6 +130,14 @@ class TestIsHttpUrl(SimpleTestCase):
             with self.subTest(url=url):
                 self.assertIs(is_http_url(url), accepted)
 
+    def test_a_literal_backslash_is_refused_and_an_encoded_one_is_not(self):
+        """A browser reads a backslash in the path as a slash, but Requests
+        encodes it, so the two can reach different provider routes."""
+        self.assertTrue(is_http_url("https://idp.example/a%5Cb"))
+        for url in ("https://idp.example/a\\b", "https://idp.example\\a/b"):
+            with self.subTest(url=url):
+                self.assertFalse(is_http_url(url))
+
     def test_an_enum_member_is_refused(self):
         """str() and urlencode give "Url.KC" for a member of an enum that
         mixes in str, so the provider would not get the URL."""
