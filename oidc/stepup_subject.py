@@ -48,7 +48,9 @@ def subject_binding(
     Defaults to the email field, because login finds the account by email.
     The claim is the last one that ``MAP_CLAIM_TO_MODEL`` maps onto the
     field. When ``email`` and ``emails`` both map onto it, ``email`` is
-    read, and it falls back to ``emails``. Login keeps the value of the
+    read, and it falls back to ``emails``. When ``email`` maps onto another
+    field and ``emails`` is unmapped, ``emails`` is read, as login reads
+    it. Login keeps the value of the
     mapped claim that comes last in the token, so with more than one such
     claim, set ``SUBJECT_CLAIM``. A
     username is not safe to default to: login rewrites it, lets
@@ -88,6 +90,10 @@ def subject_binding(
         # it serves providers that send either one.
         if "email" in mapped:
             mapped = [c for c in mapped if c != "emails"]
+        email_is_remapped = "email" in mapping and not mapped
+        if field == "email" and email_is_remapped and "emails" not in mapping:
+            # Login then looks the account up with the ``emails`` list.
+            mapped = ["emails"]
         claim = mapped[-1] if mapped else field
     return claim, field
 

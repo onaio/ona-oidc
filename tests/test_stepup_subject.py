@@ -456,6 +456,27 @@ class TestSubjectBinding(TestCase):
         self.assertEqual(subject_binding({}), ("upn", "email"))
 
     @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"email": "work_email"}}
+    )
+    def test_emails_is_read_when_email_maps_to_another_field(self):
+        """Login puts ``email`` in ``work_email`` here, so it looks the
+        account up with the unmapped ``emails`` list."""
+        claims = {"email": "other@x.org", "emails": ["a@x.org"]}
+
+        self.assertEqual(subject_binding({}), ("emails", "email"))
+        self.assertTrue(verify_subject(claims, "a@x.org", {})[0])
+        self.assertFalse(verify_subject(claims, "other@x.org", {})[0])
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG={
+            "MAP_CLAIM_TO_MODEL": {"email": "work_email", "emails": "addresses"}
+        }
+    )
+    def test_email_stays_when_email_and_emails_both_map_elsewhere(self):
+        """No claim reaches the email field. The binding names the field."""
+        self.assertEqual(subject_binding({}), ("email", "email"))
+
+    @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG={"MAP_CLAIM_TO_MODEL": {"emails": "email"}}
     )
     def test_emails_alone_is_read_when_only_it_maps_to_the_field(self):
