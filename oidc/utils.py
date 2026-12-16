@@ -1,4 +1,3 @@
-import logging
 import math
 import re
 import secrets
@@ -16,8 +15,6 @@ import jwt
 from jwt.exceptions import InvalidTokenError
 
 import oidc.settings as default
-
-logger = logging.getLogger(__name__)
 
 
 @sensitive_variables()
