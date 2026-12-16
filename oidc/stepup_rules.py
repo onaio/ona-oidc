@@ -155,34 +155,14 @@ def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
     return None
 
 
-#: Claim names that providers send in lower case. ``CLAIM`` and
-#: ``SUBJECT_CLAIM`` are compared exactly, so another case names no claim.
-KNOWN_CLAIMS = frozenset(
-    {"acr", "amr", "acrs", "tfp", "sub", "oid", "email", "emails", "upn"}
-)
-
-
-def claim_case_problem(block, key: str) -> Optional[str]:
-    """A value such as ``ACR`` or ``Email`` names a known claim in the wrong
-    case. Each step-up would then fail after the user proves a factor."""
-    value = block.get(key)
-    if not is_text(value) or value in KNOWN_CLAIMS:
-        return None
-    if value.lower() not in KNOWN_CLAIMS:
-        return None
-    return (
-        f"STEP_UP[{key!r}] must be {value.lower()!r} in lower case, because "
-        "claim names are compared exactly"
-    )
-
-
 def issuer_problem(server) -> Optional[str]:
     """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
     another tenant of a multi-tenant provider could then hold the user's
     address and pass step-up with their own factor. A list holds the
     issuer of each tenant that the app accepts. It does not bind a user to
     one tenant, because each listed tenant can issue any address. A brace
-    shows a template, such as ``{tenantid}``, that no token carries. The
+    or an angle bracket shows a placeholder, such as ``{tenantid}`` or
+    ``<tenant-id>``, that no token carries. The
     ``iss`` claim has no query and no fragment, and it is not the URL of the
     discovery document. The host must be ASCII, because a provider can
     write an international host in its ASCII form, and the check compares
@@ -194,9 +174,9 @@ def issuer_problem(server) -> Optional[str]:
     return (
         "ISSUER must be the issuer URL of the provider, or a list of them. "
         "Each must be an http or https URL with a valid ASCII host, no "
-        "credentials, no query, no fragment, no brace and no space or hidden "
-        "character, and not the discovery URL, because step-up checks the "
-        "iss claim"
+        "credentials, no query, no fragment, no placeholder such as {tenantid} "
+        "or <tenant-id>, and no space or hidden character, and not the "
+        "discovery URL, because step-up checks the iss claim"
     )
 
 
@@ -206,7 +186,7 @@ _DISCOVERY_PATH = "/.well-known/openid-configuration"
 def _is_issuer(value: Any) -> bool:
     """Whether ``value`` is an issuer URL that :func:`issuer_problem`
     accepts."""
-    if not is_http_url(value) or any(char in value for char in "{}?#"):
+    if not is_http_url(value) or any(char in value for char in "{}<>?#"):
         return False
     parts = urlsplit(value)
     if not parts.hostname.isascii():
@@ -273,6 +253,25 @@ def _finite_float(text: str) -> float:
     return value
 
 
+class _RepeatedMember(ValueError):
+    """A JSON object names a member more than once."""
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.name = name
+
+
+def _refuse_repeated_member(pairs: list) -> dict:
+    """``json.loads`` keeps only the last of two members with one name, so
+    a claim that the first one asks for would be lost."""
+    seen = set()
+    for name, _ in pairs:
+        if name in seen:
+            raise _RepeatedMember(name)
+        seen.add(name)
+    return dict(pairs)
+
+
 def _claims_query_problem(pairs: list) -> Optional[str]:
     """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
     value that it cannot merge would be lost, with a claim that the subject
@@ -282,8 +281,14 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     try:
         claims = json.loads(
             pairs[0][1],
+            object_pairs_hook=_refuse_repeated_member,
             parse_constant=_refuse_json_constant,
             parse_float=_finite_float,
+        )
+    except _RepeatedMember as error:
+        return (
+            "the claims query of AUTHORIZATION_ENDPOINT must not name a JSON "
+            f"member more than once: {error.name!r}"
         )
     except (ValueError, RecursionError):
         # RecursionError: nesting deeper than Python's recursion limit.
@@ -322,7 +327,12 @@ def requested_level_problem(
     asked = [request["value"]] if "value" in request else []
     if "values" in request:
         values = request["values"]
-        asked.extend(values if isinstance(values, list) else [values])
+        if not isinstance(values, list):
+            return (
+                "the claims query of AUTHORIZATION_ENDPOINT must set values "
+                f"for {claim} as a JSON array"
+            )
+        asked.extend(values)
     if all(as_level(value) in levels for value in asked):
         return None
     return (
@@ -340,21 +350,31 @@ PKCE_VERIFIER_MAX_LENGTH = 128
 def pkce_length_problem(server) -> Optional[str]:
     """Login uses the length only with ``USE_PKCE``, but step-up always uses
     PKCE. An unset length gives the default. Text of ASCII digits, such as
-    ``"64"``, is accepted, as for the time settings."""
+    ``"64"``, is accepted, as for the time settings. The client reads the
+    length with ``int()``, so the text must also pass ``int()``."""
     if "PKCE_CODE_VERIFIER_LENGTH" not in server:
         return None
+    value = server["PKCE_CODE_VERIFIER_LENGTH"]
     length = parse_bounded_int(
-        server["PKCE_CODE_VERIFIER_LENGTH"],
-        PKCE_VERIFIER_MAX_LENGTH,
-        PKCE_VERIFIER_MIN_LENGTH,
+        value, PKCE_VERIFIER_MAX_LENGTH, PKCE_VERIFIER_MIN_LENGTH
     )
-    if length is not None:
+    if length is not None and _int_reads(value):
         return None
     return (
         "PKCE_CODE_VERIFIER_LENGTH must be an int, or text of digits, from "
         f"{PKCE_VERIFIER_MIN_LENGTH} to {PKCE_VERIFIER_MAX_LENGTH}, because "
         "step-up always uses PKCE"
     )
+
+
+def _int_reads(value: Any) -> bool:
+    """Whether ``int()`` reads ``value``. It refuses text of more digits
+    than Python's limit, also when most of them are leading zeros."""
+    try:
+        int(value)
+    except ValueError:
+        return False
+    return True
 
 
 #: The longest wait for the provider, in seconds. ``requests`` raises
@@ -462,9 +482,10 @@ def host_is_usable(hostname: str, bracketed: bool) -> bool:
 
 def is_http_url(value: Any) -> bool:
     """Whether ``value`` is an absolute http or https URL with no space or
-    hidden character, no credentials and no host that is clearly
-    invalid."""
-    if not is_text(value) or has_space_or_hidden(value):
+    hidden character, no literal backslash, no credentials and no host that
+    is clearly invalid. A browser reads a backslash as ``/``, but Requests
+    encodes it as ``%5C``."""
+    if not is_text(value) or "\\" in value or has_space_or_hidden(value):
         return False
     try:
         parts = urlsplit(value)

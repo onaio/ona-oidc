@@ -228,6 +228,21 @@ class TestGrants(TestCase):
         with self.assertRaises(CacheWriteFailed):
             issue_grant(1, "reveal-key")
 
+    def test_a_backend_path_that_is_not_text_issues_and_spends_no_grant(self):
+        """The grant functions report a wrong cache backend through their
+        usual results, not with another error."""
+        grant = issue_grant(1, "reveal-key")
+        for backend in (None, False, 1):
+            with (
+                self.subTest(backend=backend),
+                override_settings(CACHES={"default": {"BACKEND": backend}}),
+                self.assertLogs(level="ERROR"),
+            ):
+                with self.assertRaises(CacheWriteFailed):
+                    issue_grant(1, "reveal-key")
+                self.assertFalse(spend_grant(1, "reveal-key", grant))
+        self.assertTrue(spend_grant(1, "reveal-key", grant))
+
     def test_a_cache_that_confirms_writes_it_does_not_keep_issues_no_grant(self):
         """The dummy cache and default_noreply report success for a write
         that they do not keep. A server such as gunicorn runs no system

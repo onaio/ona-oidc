@@ -62,6 +62,37 @@ class TestRedirectUriProblem(SimpleTestCase):
         with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
             self.assertIsNone(redirect_uri_problem(unrelated, KEYCLOAK))
 
+    def test_another_spelling_of_a_login_redirect_uri_host_is_refused(self):
+        """A browser sends a Unicode host as its Punycode form, and reads
+        each spelling of an IPv6 address as one address."""
+        for login, step_up in (
+            ("https://bücher.example/cb", "https://xn--bcher-kva.example/cb"),
+            ("https://xn--bcher-kva.example/cb", "https://BÜCHER.example/cb"),
+            ("https://[2001:db8::1]/cb", "https://[2001:DB8:0:0:0:0:0:1]/cb"),
+            ("https://[2001:db8:0::0:1]/cb", "https://[2001:db8::1]:443/cb"),
+        ):
+            servers = {"kc": KEYCLOAK, "other": {**KEYCLOAK, "REDIRECT_URI": login}}
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": step_up}
+            with (
+                self.subTest(login=login, step_up=step_up),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertIn(
+                    "login callback", redirect_uri_problem(block, KEYCLOAK) or ""
+                )
+
+    def test_a_host_that_cannot_be_encoded_is_not_a_login_redirect_uri(self):
+        """The idna codec refuses a label longer than 63 characters. Such a
+        step-up host is refused as a host that is not valid, and such a
+        login host matches no step-up URI."""
+        long_host = f"https://{'a' * 64}.example/cb"
+        servers = {"kc": KEYCLOAK, "other": {**KEYCLOAK, "REDIRECT_URI": long_host}}
+        refused = {**LOGIN_ROUTE, "REDIRECT_URI": long_host}
+        accepted = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/cb"}
+        with override_settings(OPENID_CONNECT_AUTH_SERVERS=servers):
+            self.assertIn("valid host", redirect_uri_problem(refused, KEYCLOAK))
+            self.assertIsNone(redirect_uri_problem(accepted, KEYCLOAK))
+
     def test_a_run_of_slashes_to_the_login_route_is_refused(self):
         """A proxy such as nginx joins runs of slashes, so these paths
         reach the login callback."""
@@ -91,6 +122,17 @@ class TestRedirectUriProblem(SimpleTestCase):
         with override_settings(APPEND_SLASH=False):
             self.assertIsNone(redirect_uri_problem(step_up, KEYCLOAK))
 
+    @override_settings(ROOT_URLCONF="tests.urls_renamed")
+    def test_the_login_callback_view_on_a_route_of_another_name_is_refused(self):
+        """A project can mount the login callback under its own route name
+        and set no login REDIRECT_URI. The view and its action decide."""
+        server = {k: v for k, v in KEYCLOAK.items() if k != "REDIRECT_URI"}
+        callback = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/sso/kc/done"}
+        login = {**LOGIN_ROUTE, "REDIRECT_URI": "https://app.example/sso/kc/start"}
+
+        self.assertIn("login callback", redirect_uri_problem(callback, server) or "")
+        self.assertIsNone(redirect_uri_problem(login, server))
+
     def test_a_dot_segment_in_the_path_is_refused(self):
         """A browser removes ``.`` and ``..`` segments, also when encoded, so
         the provider's redirect would reach another path, such as the login
@@ -101,8 +143,6 @@ class TestRedirectUriProblem(SimpleTestCase):
             ("/oidc/kc/%2E/callback", True),
             ("/oidc/kc/%2e%2E/kc/callback", True),
             ("/step-up/..", True),
-            ("/x\\..\\oidc\\kc\\callback", True),
-            ("/step-up\\callback", True),
             ("/step.up/callback", False),
             ("/step-up/.well/x", False),
             ("/step-up/.../x", False),
@@ -115,6 +155,16 @@ class TestRedirectUriProblem(SimpleTestCase):
                     self.assertIn("dot segment", problem or "")
                 else:
                     self.assertIsNone(problem)
+
+    def test_a_literal_backslash_in_the_path_is_refused(self):
+        """A browser reads a backslash as a slash, so ``\\..`` would act as a
+        dot segment. The URL rule refuses a literal backslash first."""
+        for path in ("/x\\..\\oidc\\kc\\callback", "/step-up\\callback"):
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://app.example{path}"}
+            with self.subTest(path=path):
+                problem = redirect_uri_problem(block, KEYCLOAK)
+
+                self.assertIn("absolute http or https URL", problem or "")
 
     def test_a_query_with_an_oauth_response_name_is_refused(self):
         """A provider adds its response to the callback query. A configured
