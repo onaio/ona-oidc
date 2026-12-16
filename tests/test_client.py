@@ -867,7 +867,7 @@ class OpenIDClientTestCase(TestCase):
                 redirect = " redirect not followed" if 300 <= status_code < 400 else ""
                 self.assertEqual(
                     records[0].getMessage(),
-                    "Token request to auth server 'pkce' failed: "
+                    "Token request failed for auth server 'pkce': "
                     f"HTTP {status_code}{redirect}",
                 )
                 self._assert_secret_not_exposed(

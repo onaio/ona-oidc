@@ -814,7 +814,7 @@ class OpenIDClient:
         if response is not None:
             extra = {"token_response": _token_response_details(response)}
         logger.error(
-            "Token request to auth server %r failed: %s",
+            "Token request failed for auth server %r: %s",
             self.auth_server,
             _describe_token_failure(response, failure_type),
             extra=extra,
