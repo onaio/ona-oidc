@@ -242,7 +242,9 @@ it unchanged. The recorded logins are kept in Django's cache.
   off and `USE_PKCE` on, a failed callback ends the login, and anyone
   who knows a pending login's `state` can make its callback fail. The
   user must then start a new login; a re-send of the same callback
-  logs "PKCE code verifier not found in cache".
+  logs "PKCE code verifier not found in cache". This does not apply
+  after the username form shows. Then a failed callback does not end
+  the login, and the form can still sign the user in.
 - With `RESPONSE_MODE=form_post` the IdP delivers the response as a
   cross-site POST, so the cookie carries `SameSite=None; Secure` and
   the deployment must run over HTTPS. `query` mode uses
