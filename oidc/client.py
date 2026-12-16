@@ -500,6 +500,9 @@ class OpenIDClient:
         if not jwks:
             raise NoJSONWebKeyFound("Failed to retrieve key ID described in Token")
 
+        if "d" in jwks:
+            # from_jwk loads it as a private key, which jwt.decode rejects.
+            raise NoJSONWebKeyFound("ID token key is not a public key")
         try:
             public_key = RSAAlgorithm.from_jwk(json.dumps(jwks))
         except (jwt.exceptions.InvalidKeyError, TypeError, ValueError) as exc:

@@ -1586,6 +1586,22 @@ class OpenIDClientTestCase(TestCase):
                 client.verify_and_decode_id_token(token)
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    def test_a_private_key_with_the_kid_is_a_signing_key_failure(self):
+        """``from_jwk`` loads a JWK with private members as a private key,
+        which ``jwt.decode`` cannot use. Not a 500 at the login callback."""
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        token = jwt.encode({}, private_key, algorithm="RS256", headers={"kid": "k"})
+        jwk = {**json.loads(RSAAlgorithm.to_jwk(private_key)), "kid": "k"}
+        self.assertIn("d", jwk)
+        client = OpenIDClient("default")
+
+        with (
+            patch.object(client, "_retrieve_jwks_related_to_kid", return_value=jwk),
+            self.assertRaises(NoJSONWebKeyFound),
+        ):
+            client.verify_and_decode_id_token(token)
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
     def test_a_jwks_with_the_kid_still_returns_its_key(self, mock_requests_get):
         """A key without a kid, or a member that is not an object, is skipped."""
