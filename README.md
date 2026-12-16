@@ -441,10 +441,8 @@ upper-case key that Django hides in its settings table, such as
 as `auth_server`, `author`, `keycloak`, `page`, `scope`, `CLIENT_ID` or
 `ISSUER`.
 
-The `oidc.W008` system check warns when step-up is configured and a
-setting does not name one of these classes or a subclass of it. A
-`reporter_class` that you set on `AdminEmailHandler` in `LOGGING` replaces
-`DEFAULT_EXCEPTION_REPORTER` for that handler.
+A `reporter_class` that you set on `AdminEmailHandler` in `LOGGING`
+replaces `DEFAULT_EXCEPTION_REPORTER` for that handler.
 
 ### Forwarding query parameters to the authorization endpoint
 
