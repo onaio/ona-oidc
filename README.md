@@ -134,11 +134,13 @@ provider that sends several audiences without `azp`. Turning it off
 also accepts a token whose `azp` names another client. When
 `ISSUER` is set, the token's `iss` claim must match it exactly; use the
 `issuer` value from the provider's
-`/.well-known/openid-configuration` document. For Microsoft
+`/.well-known/openid-configuration` document. `ISSUER` can also be a list,
+and the claim must then match one entry. For Microsoft
 Entra ID that value contains your tenant id — tokens never carry the
-literal `common`. A multi-tenant app on the `common` endpoint sets
-`ISSUER` to a list of the issuers of the tenants it accepts. The `iss`
-claim must then equal one entry of the list.
+literal `common`, so a multi-tenant app on the `common` endpoint
+cannot use a single exact-match `ISSUER`. Set it to the list of the
+issuers of the tenants that you accept. For login only, you can leave it
+unset.
 When `ISSUER` is not set, the `iss` claim is not checked and every
 verification logs a warning; a future release will require the
 setting.
