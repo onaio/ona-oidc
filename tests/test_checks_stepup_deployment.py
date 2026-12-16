@@ -3,6 +3,7 @@
 import re
 
 from django.conf import settings
+from django.core.checks import Tags, run_checks
 from django.test import TestCase, override_settings
 from django.utils.module_loading import import_string
 
@@ -61,6 +62,18 @@ class TestFreshAuthenticationCheck(TestCase):
         self.assertIn("REQUIRE_AUTH_TIME", warning.msg)
         self.assertNotIn("still returning the assurance claim", warning.msg)
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={"kc": {"STEP_UP": {"MAX_AGE": 600}}}
+    )
+    def test_the_warning_says_a_recent_session_can_pass(self):
+        """Redemption refuses only an auth_time at or before the start
+        second less AUTH_TIME_SKEW_SECONDS, so a later session passes."""
+        [warning] = check_step_up_demands_fresh_authentication()
+
+        self.assertIn("AUTH_TIME_SKEW_SECONDS", warning.msg)
+        self.assertIn("A more recent session can pass", warning.msg)
+        self.assertNotIn("refuses it with auth_time_stale", warning.msg)
+
     def test_the_warning_follows_the_value_that_is_sent(self):
         """E003 and the builder refuse a bad ``MAX_AGE``, so no flow sends
         it, and W001 stays silent. Text of digits is sent as it reads."""
@@ -115,6 +128,36 @@ class TestGrantCacheCheck(TestCase):
 
         self.assertEqual(without, [])
         self.assertEqual([w.id for w in warnings], ["oidc.W012"])
+        self.assertIn("complete a step-up callback", warnings[0].msg)
+
+    def test_the_database_cache_without_autocommit_is_reported(self):
+        """With AUTOCOMMIT False, the connection is never in autocommit
+        mode, so ``spend_grant`` refuses every grant, as in a transaction.
+        Only an explicit False warns: a missing AUTOCOMMIT means True."""
+        database_cache = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": "oidc_test_cache",
+            }
+        }
+
+        def databases(**options):
+            return {
+                alias: {**config, "ATOMIC_REQUESTS": False, **options}
+                for alias, config in settings.DATABASES.items()
+            }
+
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=database_cache
+        ):
+            with override_settings(DATABASES=databases(AUTOCOMMIT=True)):
+                autocommit = check_step_up_grants_use_a_shared_cache()
+            with override_settings(DATABASES=databases(AUTOCOMMIT=False)):
+                warnings = check_step_up_grants_use_a_shared_cache()
+
+        self.assertEqual(autocommit, [])
+        self.assertEqual([w.id for w in warnings], ["oidc.W012"])
+        self.assertIn("AUTOCOMMIT", warnings[0].msg)
         self.assertIn("complete a step-up callback", warnings[0].msg)
 
     def test_atomic_requests_on_a_database_without_the_cache_is_not_reported(
@@ -211,11 +254,12 @@ class TestPopupOriginCheck(TestCase):
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, STEP_UP_POPUP_ORIGIN="")
     def test_the_hint_says_only_a_popup_callback_needs_it(self):
-        """complete_step_up does not read the origin, so an application
-        without the popup can silence the warning."""
+        """A callback that does not answer in a popup does not read the
+        origin, so an application without the popup can silence the
+        warning."""
         [warning] = check_step_up_popup_origin_is_set()
 
-        self.assertIn("step_up_popup_callback", warning.hint)
+        self.assertIn("answers in a popup", warning.hint)
         self.assertIn("silence oidc.W004", warning.hint)
 
     @override_settings(
@@ -252,9 +296,9 @@ class TestAuthTimeOptOutCheck(TestCase):
         self.assertEqual(warning.id, "oidc.W009")
         self.assertIn("for: b2c.", warning.msg)
         self.assertIn("policy", warning.hint)
-        # The opt-out also removes two checks of a numeric auth_time.
-        self.assertIn("MAX_AUTH_AGE_SECONDS", warning.msg)
-        self.assertIn("more than 60 seconds in the future", warning.msg)
+        # The opt-out applies only to a token with no auth_time.
+        self.assertIn("still gets every auth_time check", warning.msg)
+        self.assertNotIn("does not apply MAX_AUTH_AGE_SECONDS", warning.msg)
 
     def test_only_false_is_reported(self):
         """verify_assurance turns off the auth_time check only for False. A
@@ -437,3 +481,37 @@ class TestPlainHttpCheck(TestCase):
                 override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
             ):
                 self.assertEqual(check_step_up_uses_https(), [])
+
+
+class TestCheckTextNamesNoCallbackApi(TestCase):
+    """This release has no step-up callback class, so a check must tell
+    what the callback does, not name a method of one."""
+
+    def test_the_warnings_name_no_callback_class_or_method(self):
+        two_issuers = ["https://a.example/v2.0", "https://b.example/v2.0"]
+        cases = {
+            "oidc.W004": ({"kc": KEYCLOAK}, {"STEP_UP_POPUP_ORIGIN": ""}),
+            "oidc.W005": (_with_step_up(SUBJECT_FIELD="no_such_field"), {}),
+            "oidc.W006": (_with_step_up(REQUIRE_VERIFIED_EMAIL=False), {}),
+            "oidc.W011": (_with_step_up(REDIRECT_URI="http://app.example/cb"), {}),
+            "oidc.W013": ({"kc": {**KEYCLOAK, "ISSUER": two_issuers}}, {}),
+        }
+        names = (
+            "StepUpCallbackMixin",
+            "stepup_viewsets",
+            "complete_step_up",
+            "expected_subject",
+            "step_up_popup_",
+        )
+        for warning_id, (servers, extra) in cases.items():
+            with (
+                self.subTest(warning_id),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS=servers, CACHES=_LOCMEM, **extra
+                ),
+            ):
+                warnings = {w.id: w for w in run_checks(tags=[Tags.security])}
+                self.assertIn(warning_id, warnings)
+                text = f"{warnings[warning_id].msg} {warnings[warning_id].hint}"
+                for name in names:
+                    self.assertNotIn(name, text)

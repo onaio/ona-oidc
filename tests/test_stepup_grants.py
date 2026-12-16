@@ -246,7 +246,7 @@ class TestGrants(TestCase):
     def test_a_cache_that_confirms_writes_it_does_not_keep_issues_no_grant(self):
         """The dummy cache and default_noreply report success for a write
         that they do not keep. A server such as gunicorn runs no system
-        checks, so oidc.E003 alone does not stop them."""
+        checks, so a system check alone does not stop them."""
         self.assertTrue(spend_grant(1, "reveal-key", issue_grant(1, "reveal-key")))
         for caches in (_DUMMY, _NO_REPLY):
             with (

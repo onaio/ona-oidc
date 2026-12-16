@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.cache.backends.base import BaseCache
 from django.core.cache.backends.db import DatabaseCache
 from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
@@ -100,11 +101,12 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
         Warning(
             "Step-up does not force a fresh authentication for: "
             f"{_names(offenders)}. The identity provider can answer from "
-            "the existing session with no prompt. That token has the "
-            "auth_time of the earlier sign-in, so step-up refuses it with "
-            "auth_time_stale. A user who signed in within MAX_AGE then cannot "
-            "step up. With REQUIRE_AUTH_TIME False, a token with no auth_time "
-            "passes with no new factor.",
+            "the existing session with no prompt. Step-up refuses its "
+            "auth_time with auth_time_stale if it is at or before the flow's "
+            "start second minus AUTH_TIME_SKEW_SECONDS. A more recent session "
+            "can pass the freshness checks. With REQUIRE_AUTH_TIME False, a "
+            "token with no auth_time can also pass with no new factor. A "
+            "token with an auth_time still gets every check.",
             hint="Set STEP_UP['MAX_AGE'] = 0 on these auth servers.",
             id="oidc.W001",
         )
@@ -129,11 +131,8 @@ def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
         Warning(
             "Step-up accepts a token with a missing or null auth_time, for: "
             f"{_names(offenders)}. For such a token, step-up cannot show "
-            "that the user signed in again. For a numeric auth_time, step-up "
-            "does not apply MAX_AUTH_AGE_SECONDS, and accepts a time more "
-            "than 60 seconds in the future. It still refuses an auth_time "
-            "that is not a finite number, and a time that is not after the "
-            "second in which the flow started, less AUTH_TIME_SKEW_SECONDS.",
+            "that the user signed in again. A token with an auth_time still "
+            "gets every auth_time check.",
             hint=(
                 "The browser can change max_age and prompt in the request. "
                 "Freshness then depends only on the policy of the provider. "
@@ -150,18 +149,24 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     """A local-memory cache is per-process, and a file-based cache is per
     host, so a step-up grant or state created on one worker can be unknown
     to the next. With the database cache, ``spend_grant`` refuses a grant
-    and the callback refuses its state in a transaction, and
-    ``ATOMIC_REQUESTS`` runs each view in one."""
+    and the callback refuses its state in a transaction.
+    ``ATOMIC_REQUESTS`` runs each view in one, and with ``AUTOCOMMIT``
+    False the connection is always in one."""
     if not _step_up_blocks():
         return []
     if default_cache_is(DatabaseCache):
         alias = router.db_for_write(cache.cache_model_class)
-        if not settings.DATABASES.get(alias, {}).get("ATOMIC_REQUESTS"):
+        database = settings.DATABASES.get(alias, {})
+        if database.get("AUTOCOMMIT") is False:
+            setting = "AUTOCOMMIT False"
+        elif database.get("ATOMIC_REQUESTS"):
+            setting = "ATOMIC_REQUESTS"
+        else:
             return []
         return [
             Warning(
                 "Step-up is configured, CACHES['default'] is the database "
-                f"cache, and its database {alias!r} sets ATOMIC_REQUESTS. A "
+                f"cache, and its database {alias!r} sets {setting}. A "
                 "view in a transaction cannot spend a step-up grant or "
                 "complete a step-up callback.",
                 hint=(
@@ -190,8 +195,8 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
 
 def check_step_up_popup_origin_is_set(app_configs=None, **kwargs):
     """Without an origin, each popup callback answers with a server error.
-    ``complete_step_up`` does not read the origin, and a view can set
-    ``step_up_popup_origin``, so this is a warning."""
+    A callback that does not answer in a popup does not read the origin,
+    and a view can give its own origin, so this is a warning."""
     if not _step_up_blocks() or getattr(settings, "STEP_UP_POPUP_ORIGIN", None):
         return []
     return [
@@ -200,10 +205,9 @@ def check_step_up_popup_origin_is_set(app_configs=None, **kwargs):
             hint=(
                 "Set STEP_UP_POPUP_ORIGIN to the origin of the opener, the "
                 "page that opens the step-up popup, such as "
-                "https://app.example. Only "
-                "step_up_popup_callback and step_up_popup_response read it. If "
-                "no step-up view uses them, or each one sets "
-                "step_up_popup_origin, silence oidc.W004."
+                "https://app.example. Only a step-up callback that answers "
+                "in a popup reads it. If no step-up callback answers in a "
+                "popup, or each one gives its own origin, silence oidc.W004."
             ),
             id="oidc.W004",
         )
@@ -233,8 +237,8 @@ def _missing_user_field(block, user_model) -> Optional[str]:
 
 def check_step_up_subject_field_exists(app_configs=None, **kwargs):
     """A user field that does not exist fails every step-up after the user
-    proves a factor. An override of ``expected_subject`` can read another
-    value, so this is a warning."""
+    proves a factor. A callback can compare the claim with another value,
+    so this is a warning."""
     blocks = _step_up_blocks()
     if not blocks:
         return []
@@ -252,7 +256,8 @@ def check_step_up_subject_field_exists(app_configs=None, **kwargs):
             "proves a factor.",
             hint=(
                 "Set STEP_UP['SUBJECT_FIELD'] to a field of the user model. If "
-                "expected_subject reads another value, silence oidc.W005."
+                "the step-up callback compares the claim with another value, "
+                "silence oidc.W005."
             ),
             id="oidc.W005",
         )
@@ -414,8 +419,8 @@ def check_step_up_uses_https(app_configs=None, **kwargs):
             "sign an ID token, or read the grant that the callback posts to "
             "an http popup origin.",
             hint=(
-                "Use https for each of these URLs, and for a "
-                "step_up_popup_origin that a view sets. Step-up accepts http "
+                "Use https for each of these URLs, and for a popup origin "
+                "that a view gives in code. Step-up accepts http "
                 "without this warning only for localhost, 127.0.0.0/8 and "
                 "::1. Silence oidc.W011 only on a network that no attacker "
                 "can reach."
@@ -535,10 +540,10 @@ def check_step_up_email_is_verified(app_configs=None, **kwargs):
                 "in another claim, such as upn, unless it is the email claim. "
                 "A list of ISSUER entries, or separate auth-server entries, "
                 "does not bind the address to one tenant, so list only tenants "
-                "that you trust, or bind sub or oid together with the issuer "
-                "of the account in expected_subject. Silence oidc.W006 only "
-                "when the provider proves address ownership in a different "
-                "way."
+                "that you trust, or make the step-up callback compare sub or "
+                "oid and the issuer stored for the account. Silence oidc.W006 "
+                "only when the provider proves address ownership in a "
+                "different way."
             ),
             id="oidc.W006",
         )
@@ -568,14 +573,30 @@ def check_step_up_trusts_one_issuer(app_configs=None, **kwargs):
             f"{_names(offenders)}. Another issuer can give the user's sub, oid "
             "or address to an account that it controls.",
             hint=(
-                "List only issuers that you trust, or override "
-                "expected_subject to compare the token's iss with the issuer "
-                "stored for the user. Silence oidc.W013 when one of these is "
-                "done."
+                "List only issuers that you trust, or make the step-up "
+                "callback compare the token's iss with the issuer stored for "
+                "the user. Silence oidc.W013 when one of these is done."
             ),
             id="oidc.W013",
         )
     ]
+
+
+def _cache_backend_problem() -> Optional[str]:
+    """Django imports the backend only when the cache is first used, so a
+    bad path would fail each step-up after the user proves a factor."""
+    caches = getattr(settings, "CACHES", None)
+    default = caches.get("default") if isinstance(caches, Mapping) else None
+    path = default.get("BACKEND") if isinstance(default, Mapping) else None
+    try:
+        if isinstance(path, str) and issubclass(import_string(path), BaseCache):
+            return None
+    except (ImportError, TypeError):
+        pass
+    return (
+        "CACHES['default']['BACKEND'] must be the import path of a Django "
+        f"cache backend class, not {path!r}"
+    )
 
 
 def check_step_up_configuration(app_configs=None, **kwargs):
@@ -588,7 +609,9 @@ def check_step_up_configuration(app_configs=None, **kwargs):
         f"{name}: {problem}" for name in blocks for problem in server_problems(name)
     ]
     problems.extend(deployment_problems())
+    problems.append(_cache_backend_problem())
     return [
         Error(f"Step-up is misconfigured: {problem}.", id="oidc.E003")
         for problem in problems
+        if problem
     ]

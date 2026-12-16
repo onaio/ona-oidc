@@ -69,12 +69,15 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     def cleanse_setting(self, key, value):
         """Django looks only into a ``dict``. Another mapping, such as a
         ``MappingProxyType``, is read as a dict, so that a key such as
-        ``CLIENT_SECRET`` in it is hidden too."""
-        if isinstance(value, Mapping) and not isinstance(value, dict):
-            try:
+        ``CLIENT_SECRET`` in it is hidden too. A value under a name that
+        Django hides is not read, because a lazy value can raise when read."""
+        if isinstance(key, str) and self.hidden_settings.search(key):
+            return self.cleansed_substitute
+        try:
+            if isinstance(value, Mapping) and not isinstance(value, dict):
                 value = dict(value.items())
-            except Exception:  # pylint: disable=broad-exception-caught
-                value = f"<{type(value).__name__}: not readable>"
+        except Exception:  # pylint: disable=broad-exception-caught
+            value = f"<{type(value).__name__}: not readable>"
         return super().cleanse_setting(key, value)
 
     def get_safe_request_meta(self, request):
@@ -234,17 +237,19 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
         hidden in any case. Django's rule is not used for other keys, such
         as ``auth_server`` or ``keycloak``, because it would hide values on
         every page. ``cleanse_setting`` also applies the rule, but it makes
-        a plain dict of a ``QueryDict``."""
+        a plain dict of a ``QueryDict``. A server can keep the dots of a
+        header name, such as ``X.Step.Up.Grant``, so a dot counts as ``-``."""
         if is_hidden_meta_name(key):
             return True
         if isinstance(key, str) and key.isupper() and self.hidden_settings.search(key):
             return True
-        meta_name = meta_header_name(key)
+        header = key.replace(".", "-") if isinstance(key, str) else key
+        meta_name = meta_header_name(header)
         if meta_name is None:
             return False
         if is_hidden_meta_name(meta_name):
             return True
-        return is_request_header_name(key) and bool(
+        return is_request_header_name(header) and bool(
             self.hidden_settings.search(meta_name)
         )
 

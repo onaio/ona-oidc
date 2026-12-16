@@ -1,6 +1,7 @@
 """Tests for module oidc.error_reports: the names and shapes that it hides"""
 
 import html
+import logging
 import uuid
 from collections import UserList, deque
 from collections.abc import Mapping
@@ -8,12 +9,15 @@ from types import MappingProxyType, SimpleNamespace
 from urllib.parse import parse_qsl, quote, urlencode
 
 from django import forms
+from django.core import mail
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.forms.utils import ErrorList
 from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
+from django.utils.functional import SimpleLazyObject
+from django.utils.log import AdminEmailHandler
 from django.views.debug import SafeExceptionReporterFilter
 
 from rest_framework import serializers
@@ -279,14 +283,21 @@ class TestErrorReportRedaction(SimpleTestCase):
                 if shown:
                     self.assertIn(shown, report)
 
-    def test_a_copy_of_the_cookies_hides_the_session_and_csrf_cookies(self):
-        """Such as ``dict(request.COOKIES)``. The names come from the
-        settings. Other cookies stay."""
+    def test_a_copy_of_the_cookies_hides_the_credential_cookies(self):
+        """Such as ``dict(request.COOKIES)``. The session and CSRF names come
+        from the settings. The login browser cookies bind a pending login
+        to its browser. Other cookies stay."""
         for session_name, csrf_name in (
             ("sessionid", "csrftoken"),
             ("appsession", "appcsrf"),
         ):
-            hidden = _values(session_name, csrf_name, "SSO")
+            hidden = _values(
+                session_name,
+                csrf_name,
+                "SSO",
+                "oidc_login_browser_query",
+                "oidc_login_browser_form_post",
+            )
             theme = f"theme-{uuid.uuid4().hex}"
             cookie = "; ".join(f"{k}={v}" for k, v in hidden.items())
             with (
@@ -297,7 +308,7 @@ class TestErrorReportRedaction(SimpleTestCase):
             ):
                 request = self._request(HTTP_COOKIE=f"{cookie}; theme={theme}")
                 copy = dict(request.COOKIES)
-                self.assertEqual(copy[session_name], hidden[session_name])
+                self.assertEqual(copy, {**hidden, "theme": theme})
 
                 report = self._report(request, copy)
 
@@ -344,23 +355,28 @@ class TestErrorReportRedaction(SimpleTestCase):
                 self.assertIn(self.lang, report)
 
     def test_a_header_whose_name_contains_grant_is_hidden(self):
-        """Such as ``X-Step-Up-Grant``. Django hides a name that contains
-        ``TOKEN``, but not ``GRANT``. Other headers stay."""
-        grant = f"grant-{uuid.uuid4().hex}"
-        trace = f"trace-{uuid.uuid4().hex}"
-        request = self._request(HTTP_X_STEP_UP_GRANT=grant, HTTP_X_TRACE_ID=trace)
-        self.assertEqual(request.headers["X-Step-Up-Grant"], grant)
-        for shape, local in (
-            ("the META table", None),
-            ("request.META", request.META),
-            ("request.headers", request.headers),
-            ("dict", dict(request.headers)),
+        """Such as ``X-Step-Up-Grant``, or ``X.Step.Up.Grant`` when the
+        server keeps the dots. Django hides a name that contains ``TOKEN``,
+        but not ``GRANT``. Other headers stay."""
+        for meta_name, header in (
+            ("HTTP_X_STEP_UP_GRANT", "X-Step-Up-Grant"),
+            ("HTTP_X.STEP.UP.GRANT", "X.Step.Up.Grant"),
         ):
-            with self.subTest(shape=shape):
-                report = self._report(request, local)
+            grant = f"grant-{uuid.uuid4().hex}"
+            trace = f"trace-{uuid.uuid4().hex}"
+            request = self._request(**{meta_name: grant, "HTTP_X_TRACE_ID": trace})
+            self.assertEqual(request.headers[header], grant)
+            for shape, local in (
+                ("the META table", None),
+                ("request.META", request.META),
+                ("request.headers", request.headers),
+                ("dict", dict(request.headers)),
+            ):
+                with self.subTest(header=header, shape=shape):
+                    report = self._report(request, local)
 
-                self.assertNotIn(grant, report)
-                self.assertIn(trace, report)
+                    self.assertNotIn(grant, report)
+                    self.assertIn(trace, report)
 
     def test_a_dict_values_view_is_not_shown(self):
         """The values lose their keys, so the filter cannot tell which one
@@ -504,6 +520,26 @@ class TestErrorReportRedaction(SimpleTestCase):
         self.assertNotIn(secret, report)
         self.assertIn("<_DownMapping: not readable>", report)
 
+    def test_a_lazy_setting_whose_loader_raises_does_not_stop_the_report(self):
+        """Django hides a value by its key without reading it. A value under
+        another key that cannot be read shows only its type."""
+
+        loaded = []
+
+        def _load(name):
+            loaded.append(name)
+            raise ConnectionError("the config store is down")
+
+        config = {"MY_AUTH_CONFIG": SimpleLazyObject(lambda: _load("auth"))}
+        loader = {"LOADER": SimpleLazyObject(lambda: _load("loader"))}
+        with override_settings(OIDC_NESTED=config, OIDC_LOADER=loader):
+            report = self._report(self._request())
+
+        self.assertNotIn("auth", loaded)
+        self.assertIn("loader", loaded)
+        self.assertIn(f"'MY_AUTH_CONFIG': '{SUBSTITUTE}'", report)
+        self.assertIn("'LOADER': '<SimpleLazyObject: not readable>'", report)
+
     def test_values_a_reader_needs_stay(self):
         """The rules hide credentials, not the setup that a reader checks."""
         server = _values(
@@ -536,7 +572,7 @@ class TestErrorReportRedaction(SimpleTestCase):
     DEBUG=False, OPENID_CONNECT_AUTH_SERVERS={**SERVERS, "keycloak": KEYCLOAK}
 )
 class TestReadmeStartReport(SimpleTestCase):
-    """The start view that README.md shows."""
+    """A step-up start view as an application writes one."""
 
     def setUp(self):
         self.addCleanup(cache.clear)
@@ -563,3 +599,68 @@ class TestReadmeStartReport(SimpleTestCase):
         for name in ("binding", "context", "url", "state"):
             self.assertEqual(shown[name], SUBSTITUTE, name)
         self.assertEqual(shown["action"], "reveal-key")
+
+
+@override_settings(
+    DEBUG=False,
+    ADMINS=[("Admin", "admin@example.com")],
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_EXCEPTION_REPORTER="oidc.error_reports.CallbackExceptionReporter",
+    DEFAULT_EXCEPTION_REPORTER_FILTER=(
+        "oidc.error_reports.CallbackExceptionReporterFilter"
+    ),
+)
+class TestAdminEmailReport(SimpleTestCase):
+    """The email that ``AdminEmailHandler`` sends with the settings that
+    README.md gives."""
+
+    def setUp(self):
+        # Kept on the test case, so that no local in the traceback holds
+        # them: the report shows each local.
+        self.secrets = [f"{name}-{uuid.uuid4().hex}" for name in ("code", "state")]
+        self.cause_code = f"code-{uuid.uuid4().hex}"
+        self.note_state = f"state-{uuid.uuid4().hex}"
+
+    def _fail(self):
+        try:
+            raise ValueError(f"the store refused https://app/cb?code={self.cause_code}")
+        except ValueError as cause:
+            error = RuntimeError(
+                f"the token exchange failed for https://app/cb?code={self.secrets[0]}"
+            )
+            error.add_note(f"retry https://app/cb?state={self.note_state}")
+            raise error from cause
+
+    def test_the_error_its_cause_and_its_notes_are_redacted(self):
+        """In the text body and in the HTML body. The diagnosis stays."""
+        request = RequestFactory().get(
+            "/stepup/callback?code=%s&state=%s" % tuple(self.secrets)
+        )
+        self.assertFalse(hasattr(request, "exception_reporter_filter"))
+        logger = logging.getLogger("tests.admin_email_report")
+        handler = AdminEmailHandler(include_html=True)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        try:
+            self._fail()
+        except RuntimeError:
+            logger.error(
+                "Internal Server Error: %s",
+                request.path,
+                exc_info=True,
+                extra={"status_code": 500, "request": request},
+            )
+
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(len(message.alternatives), 1)
+        for body_type, body in (
+            ("text", message.body),
+            ("html", html.unescape(message.alternatives[0][0])),
+        ):
+            with self.subTest(body=body_type):
+                for secret in (*self.secrets, self.cause_code, self.note_state):
+                    self.assertNotIn(secret, body)
+                self.assertIn("the token exchange failed for", body)
+                self.assertIn("the store refused", body)
+                self.assertIn("retry https://app/cb", body)
