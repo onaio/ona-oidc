@@ -238,7 +238,11 @@ it unchanged. The recorded logins are kept in Django's cache.
   server. Set it to `False` only for deployments whose logins do not
   start at this application's login endpoint, such as IdP-initiated
   logins from the provider's own portal. Those logins can never carry
-  the cookie, so the callback would always reject them.
+  the cookie, so the callback would always reject them. With binding
+  off and `USE_PKCE` on, a failed callback ends the login, and anyone
+  who knows a pending login's `state` can make its callback fail. The
+  user must then start a new login; a re-send of the same callback
+  logs "PKCE code verifier not found in cache".
 - With `RESPONSE_MODE=form_post` the IdP delivers the response as a
   cross-site POST, so the cookie carries `SameSite=None; Secure` and
   the deployment must run over HTTPS. `query` mode uses
