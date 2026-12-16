@@ -444,13 +444,13 @@ OPENID_IMPORT_USER = {
 
 ## Upgrading
 
-### A token endpoint that redirects now fails every sign-in
+### A token endpoint that redirects now fails sign-in
 
-Before you upgrade, set each `TOKEN_ENDPOINT` in `OPENID_CONNECT_AUTH_SERVERS` to the `token_endpoint` value from the provider's discovery document, `/.well-known/openid-configuration`. The URL must start with `https://`. If that URL does not redirect, it also works on earlier releases.
+Before you upgrade, check the `TOKEN_ENDPOINT` of each auth server in `OPENID_CONNECT_AUTH_SERVERS`. Get the provider's discovery document over `https://`: the issuer URL followed by `/.well-known/openid-configuration`. Use the document whose `authorization_endpoint` is your `AUTHORIZATION_ENDPOINT`. For Microsoft Entra ID v2.0 that is `https://login.microsoftonline.com/<tenant-id or common>/v2.0/.well-known/openid-configuration`. If `TOKEN_ENDPOINT` already has the `token_endpoint` value of that document, change nothing. Otherwise set it to that value. The URL must start with `https://`. If the value starts with `http://`, use the same URL with `https://`, and tell the provider to fix its proxy. If the URL does not redirect, it also works on earlier releases.
 
-The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. The `OPENID_IMPORT_USER` token request still follows redirects (#183). Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. Users see the error page "Unable to retrieve ID Token". The log shows `Token request to auth server '<name>' failed: HTTP <status> redirect not followed`, for example `HTTP 308 redirect not followed`.
+The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. The `OPENID_IMPORT_USER` token request still follows redirects (https://github.com/onaio/ona-oidc/issues/183). Version 2.12.0 and earlier followed a 307 or 308 redirect, and sign-in worked. Now each sign-in that gets a redirect fails. If only some sign-ins fail, some of the provider's servers redirect. Users see the error page "Unable to retrieve ID Token". The log shows `Token request failed for auth server '<name>': HTTP <status> redirect not followed`, for example `HTTP 308 redirect not followed`. If you see this after you set the discovery value, that URL also redirects. Ask the provider for the token URL that answers directly, and stay on the earlier release until you have it.
 
-If the old `TOKEN_ENDPOINT` started with `http://`, each sign-in sent the client secret over an unencrypted connection. Rotate the client secret at the provider.
+If the old `TOKEN_ENDPOINT` started with `http://`, or it redirected to an `http://` URL or to another host, earlier releases sent the client secret there on each sign-in. Rotate the client secret at the provider.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 
