@@ -1,6 +1,7 @@
 """Tests for module oidc.stepup_rules"""
 
 import enum
+import sys
 
 from django.test import SimpleTestCase
 
@@ -156,6 +157,8 @@ class TestAsLevel(SimpleTestCase):
         """Python refuses to write an int of more than 4300 digits as text. A
         setting with one is not a level; it does not raise. A token cannot
         hold one, because the JSON parser refuses it."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
         self.assertEqual(as_level(10**10), "10000000000")
         self.assertIsNone(as_level(10**5000))
 
