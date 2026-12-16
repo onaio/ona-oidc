@@ -108,6 +108,10 @@ class NonceVerificationFailed(Exception):
     pass
 
 
+#: Tells an omitted ``expected_nonce`` apart from an explicit ``None``.
+_NO_EXPECTED_NONCE: Any = object()
+
+
 def _nonce_matches(presented: Any, expected: str) -> bool:
     """A nonce is ASCII text. Other text, such as a lone surrogate, cannot
     be encoded, so it is a mismatch."""
@@ -302,7 +306,7 @@ class OpenIDClient:
                 timeout=self.requests_timeout,
                 allow_redirects=False,
             )
-        except requests.RequestException as exc:
+        except (requests.RequestException, UnicodeError) as exc:
             raise NoJSONWebKeyFound(
                 f"JWKS request failed: {type(exc).__name__}"
             ) from exc
@@ -334,7 +338,7 @@ class OpenIDClient:
                 timeout=self.requests_timeout,
                 allow_redirects=False,
             )
-        except requests.RequestException as exc:
+        except (requests.RequestException, UnicodeError) as exc:
             raise UserInfoRequestFailed(
                 f"Userinfo request failed: {type(exc).__name__}"
             ) from exc
@@ -470,7 +474,7 @@ class OpenIDClient:
     # the callers to one name.
     @sensitive_variables()
     def verify_and_decode_id_token(
-        self, id_token: str, expected_nonce: Optional[str] = None
+        self, id_token: str, expected_nonce: Optional[str] = _NO_EXPECTED_NONCE
     ) -> Optional[dict]:
         """
         Verifies that the received ID Token was signed and sent by the
@@ -480,7 +484,8 @@ class OpenIDClient:
 
         A flow that keeps its own nonce passes it as ``expected_nonce``. The
         token must then carry that nonce, and the nonces that ``login()``
-        caches are not read or consumed.
+        caches are not read or consumed. An explicit ``None`` matches no
+        nonce.
         """
         unverified_header = jwt.get_unverified_header(id_token)
 
@@ -525,7 +530,7 @@ class OpenIDClient:
         )
         if self.verify_authorized_party:
             self._verify_authorized_party(decoded_token)
-        if expected_nonce is not None:
+        if expected_nonce is not _NO_EXPECTED_NONCE:
             if not _nonce_matches(decoded_token.get("nonce"), expected_nonce):
                 raise NonceVerificationFailed("Failed to verify returned nonce value")
             return decoded_token
@@ -725,6 +730,14 @@ class OpenIDClient:
         """
         Redirects the user to the authorization endpoint for Authorization
         """
+        if not isinstance(self.authorization_endpoint, str) or not (
+            self.authorization_endpoint.strip()
+        ):
+            raise ImproperlyConfigured(
+                f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
+                "['AUTHORIZATION_ENDPOINT'] must be set for login"
+            )
+
         params: list[tuple[str, Any]] = [
             ("client_id", self.client_id),
             ("redirect_uri", self.redirect_uri),
@@ -776,11 +789,6 @@ class OpenIDClient:
             )
             params.append(("nonce", nonce))
 
-        if not isinstance(self.authorization_endpoint, str):
-            raise ImproperlyConfigured(
-                f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
-                "['AUTHORIZATION_ENDPOINT'] must be set for login"
-            )
         query = urlencode(params, quote_via=quote, safe=_AUTHORIZE_URL_SAFE_CHARS)
         response = HttpResponseRedirect(
             add_query(
