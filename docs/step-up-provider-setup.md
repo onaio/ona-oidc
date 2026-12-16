@@ -54,9 +54,11 @@ The callback accepts the token only when all of these conditions are true:
   email, can take longer.
 - `auth_time` is not older than `MAX_AUTH_AGE_SECONDS`. The default is 300
   seconds.
-- `auth_time` is not more than 60 seconds after the time of this server. A
-  later `auth_time` fails with `auth_time_stale`. Keep the clocks of the
-  server and the provider correct.
+- `auth_time` is not more than 30 seconds after the time of this server. A
+  later `auth_time` fails with `auth_time_stale`. A provider clock that runs
+  ahead by more than 30 seconds fails each step-up with `exchange_failed`,
+  because the ID token check refuses the token first. Keep the clocks of
+  the server and the provider correct.
 - `auth_time` is after the second in which the step-up request started.
   A sign-in in that same second is a reused session. `AUTH_TIME_SKEW_SECONDS`
   allows for a slow provider clock. The default is 0.
