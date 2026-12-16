@@ -430,9 +430,17 @@ this token with `email_unverified`. Use one of these options:
   B2C then sets `sub` to the object ID of the user, which does not change.
   With "Not supported", `sub` does not name the user. Set
   `SUBJECT_CLAIM: "sub"`, and set `SUBJECT_FIELD` to the user field that
-  stores it. Login does not store `sub`. Store it in that field at each
-  login, and fill it for existing users. Before you bind `sub`, decode the
-  tokens of two test users and check that their `sub` values differ.
+  stores it. Login does not store `sub`. Set the field one time, through
+  trusted account linking: a sign-in that proves the user owns the local
+  account, or a backfill from data that you trust, such as the B2C
+  directory. At each later login, compare the `sub` of the token with the
+  stored value, and refuse a login that does not match. Change the stored
+  value only through an explicit relink that proves the account again. Do
+  not write `sub` at each login. Login finds the local user by email
+  address, so another B2C account with the same address would replace the
+  binding, and its own factor would then pass step-up. The README row for
+  these settings gives the rules. Before you bind `sub`, decode the tokens
+  of two test users and check that their `sub` values differ.
 - Set `REQUIRE_VERIFIED_EMAIL: False`. Do this only when you cannot bind
   `sub`, and only when each B2C flow proves that the user owns the address.
   The server's `CHECK_EMAIL_VERIFIED` does not check the address of a token
@@ -542,9 +550,16 @@ also leave it out, or send it for a guest account.
   user. With another app registration, each step-up fails with
   `subject_mismatch`.
 
-Login does not store `oid` or `sub`. Store the value in the user field at
-each login, and fill it for existing users. A user with no value fails each
-step-up with `subject_unverifiable`.
+Login does not store `oid` or `sub`. Set the user field one time, through
+trusted account linking: a sign-in that proves the user owns the local
+account, or a backfill from data that you trust, such as the Entra ID
+directory. At each later login, compare the value in the token with the
+stored value, and refuse a login that does not match. Change the stored
+value only through an explicit relink that proves the account again. Do not
+write the value at each login. Login finds the local user by email address,
+so another account with the same address would replace the binding, and its
+own factor would then pass step-up. A user with no value fails each step-up
+with `subject_unverifiable`.
 
 Do not bind `preferred_username`. A user or an administrator can change it,
 and the `oidc.W007` system check warns about it.
