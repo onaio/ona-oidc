@@ -512,8 +512,8 @@ def seconds_setting(
     unset, None or ``""``, or None when it is not valid.
 
     A setting of None or ``""`` gives ``default``, not None. A result of
-    None thus means a value that is not valid. The ``oidc.E003`` system
-    check and ``build_step_up_url`` refuse such a value. The callback reads
+    None thus means a value that is not valid. The step-up settings
+    rules refuse such a value. The callback reads
     the settings again, so it uses a safe default for such a value.
     """
     value = config.get(key)
@@ -524,8 +524,8 @@ def seconds_setting(
 
 def state_ttl_problem(config: dict) -> Optional[str]:
     """The problem with ``STATE_TTL_SECONDS``, or None. Unset, None and
-    ``""`` give the default, which has no problem. The ``oidc.E003`` check
-    and the builder read this one rule."""
+    ``""`` give the default, which has no problem. Every check of the
+    step-up settings reads this one rule."""
     if seconds_setting(config, "STATE_TTL_SECONDS", STEP_UP_STATE_TTL) is None:
         limit = TIME_SETTING_LIMIT_SECONDS
         return f"STEP_UP['STATE_TTL_SECONDS'] must be whole seconds from 1 to {limit}"
