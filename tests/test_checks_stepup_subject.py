@@ -18,8 +18,8 @@ from tests.stepup_fixtures import KEYCLOAK
 
 class TestSubjectFieldCheck(TestCase):
     """A field that the user model does not have fails every step-up after
-    the user proves a factor. An override of ``expected_subject`` can read
-    another value, so this is a warning."""
+    the user proves a factor. A project can read the expected value from
+    another field, so this is a warning."""
 
     def test_a_field_the_user_model_does_not_have_is_reported(self):
         """The field is the one the binding resolves, also when only the

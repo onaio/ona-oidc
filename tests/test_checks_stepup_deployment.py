@@ -489,8 +489,8 @@ class TestPlainHttpCheck(TestCase):
 
 
 class TestCheckTextNamesNoCallbackApi(TestCase):
-    """This release has no step-up callback class, so a check must tell
-    what the callback does, not name a method of one."""
+    """A check tells what a step-up callback must do, and names no class
+    or method."""
 
     def test_the_warnings_name_no_callback_class_or_method(self):
         two_issuers = ["https://a.example/v2.0", "https://b.example/v2.0"]
