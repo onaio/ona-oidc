@@ -578,6 +578,28 @@ class CheckLoginBindingCacheTestCase(TestCase):
         ):
             check_login_binding_cache()
 
+    def test_any_enforcing_server_needs_a_supported_cache(self):
+        """The check reads every server, not only the first. The first
+        server here does not enforce binding."""
+        servers = {**NON_ENFORCING_SERVERS, "other": {"CLIENT_ID": "other"}}
+        with override_settings(
+            CACHES={"default": self.UNSUPPORTED["dummy"]},
+            OPENID_CONNECT_AUTH_SERVERS=servers,
+        ):
+            with self.assertRaises(ImproperlyConfigured):
+                check_login_binding_cache()
+
+    def test_a_text_false_setting_turns_enforcement_off(self):
+        """A setting from the environment can be the text "False"."""
+        servers = {
+            "default": {"CLIENT_ID": "client", "ENFORCE_BROWSER_BINDING": "False"}
+        }
+        with override_settings(
+            CACHES={"default": self.UNSUPPORTED["dummy"]},
+            OPENID_CONNECT_AUTH_SERVERS=servers,
+        ):
+            check_login_binding_cache()
+
 
 class ClientReExportTestCase(TestCase):
     """The login binding moved out of oidc.client. Imports from oidc.client
