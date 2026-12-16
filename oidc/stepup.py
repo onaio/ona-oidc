@@ -56,7 +56,7 @@ from oidc.stepup_rules import (
     seconds_setting,
     text_problem,
 )
-from oidc.stepup_settings import server_settings, step_up_problems
+from oidc.stepup_settings import is_provider_url, server_settings, step_up_problems
 from oidc.stepup_subject import subject_binding, verify_email_verified
 from oidc.utils import (
     CacheWriteFailed,
@@ -518,7 +518,9 @@ def _exchange(
     ``stashed``. The settings can change after the flow starts, so a client
     that cannot read them gives ``client_unconfigured``. So does an
     ``ISSUER`` that the builder refuses, because without it the ID token
-    check does not compare ``iss``."""
+    check does not compare ``iss``. So does a ``TOKEN_ENDPOINT`` or
+    ``JWKS_ENDPOINT`` that the builder refuses, such as plain http to a host
+    that is not loopback."""
     if issuer_problem(server_settings(auth_server)):
         logger.error("step-up: ISSUER of %r is not usable", auth_server)
         return None, "client_unconfigured"
@@ -529,6 +531,14 @@ def _exchange(
             "step-up: OpenIDClient cannot read the settings of %r (%s)",
             auth_server,
             type(error).__name__,
+        )
+        return None, "client_unconfigured"
+    if not (
+        is_provider_url(client.token_endpoint) and is_provider_url(client.jwks_endpoint)
+    ):
+        logger.error(
+            "step-up: the TOKEN_ENDPOINT or JWKS_ENDPOINT of %r is not usable",
+            auth_server,
         )
         return None, "client_unconfigured"
     try:
