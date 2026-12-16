@@ -155,27 +155,6 @@ def text_problem(block, key: str, optional: bool = False) -> Optional[str]:
     return None
 
 
-#: Claim names that providers send in lower case. ``CLAIM`` and
-#: ``SUBJECT_CLAIM`` are compared exactly, so another case names no claim.
-KNOWN_CLAIMS = frozenset(
-    {"acr", "amr", "acrs", "tfp", "sub", "oid", "email", "emails", "upn"}
-)
-
-
-def claim_case_problem(block, key: str) -> Optional[str]:
-    """A value such as ``ACR`` or ``Email`` names a known claim in the wrong
-    case. Each step-up would then fail after the user proves a factor."""
-    value = block.get(key)
-    if not is_text(value) or value in KNOWN_CLAIMS:
-        return None
-    if value.lower() not in KNOWN_CLAIMS:
-        return None
-    return (
-        f"STEP_UP[{key!r}] must be {value.lower()!r} in lower case, because "
-        "claim names are compared exactly"
-    )
-
-
 def issuer_problem(server) -> Optional[str]:
     """Without ``ISSUER``, the ID token's ``iss`` is not checked. A user of
     another tenant of a multi-tenant provider could then hold the user's
