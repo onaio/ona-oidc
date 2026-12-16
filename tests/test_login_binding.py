@@ -577,3 +577,34 @@ class CheckLoginBindingCacheTestCase(TestCase):
             OPENID_CONNECT_AUTH_SERVERS=NON_ENFORCING_SERVERS,
         ):
             check_login_binding_cache()
+
+
+class ClientReExportTestCase(TestCase):
+    """The login binding moved out of oidc.client. Imports from oidc.client
+    must still work."""
+
+    NAMES = (
+        "LOGIN_BINDING_MAX_AGE",
+        "LOGIN_BINDING_SLOTS",
+        "check_login_binding_cache",
+        "claim_login_binding",
+        "has_login_binding",
+        "login_browser_cookie_name",
+        "login_browser_id",
+        "mint_login_browser_id",
+        "release_login_binding",
+        "set_login_binding_timeout",
+        "state_cache_key",
+    )
+
+    def test_oidc_client_re_exports_the_login_binding_names(self):
+        """Each name in oidc.client is the one in oidc.login_binding."""
+        import oidc.client
+        import oidc.login_binding
+
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                self.assertIs(
+                    getattr(oidc.client, name, None),
+                    getattr(oidc.login_binding, name),
+                )

@@ -475,6 +475,14 @@ allowlist has `prompt`, a `prompt` from the browser replaces a `prompt` in
 the endpoint. To send a reserved parameter, use the setting that controls
 it, such as `USE_PKCE`.
 
+### The login binding is in `oidc.login_binding`
+
+The login binding code moved from `oidc.client` to `oidc.login_binding`.
+Imports from `oidc.client` still work. The views now import these names
+from `oidc.login_binding`. So a test that patches
+`oidc.client.claim_login_binding`, or another binding name, no longer
+changes what a view calls. Patch the name in `oidc.viewsets` instead.
+
 ### The PKCE helpers are public
 
 `OpenIDClient._generate_pkce_code_verifier` and
