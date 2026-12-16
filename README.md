@@ -874,8 +874,8 @@ function stepUp(startFlow) {
 A resolved promise means that the step-up is verified. Its value is the
 grant, or `null` when `on_step_up_verified` did not return a string. A
 rejection gives the refusal reason, `popup_blocked`, `popup_closed`,
-the error from `startFlow`, or the error when the popup cannot go to the
-provider URL.
+`start_failed` when `startFlow` does not give a string, the error from
+`startFlow`, or the error when the popup cannot go to the provider URL.
 
 The popup does not always post a message. A server error, an error in a
 hook, a Content-Security-Policy that blocks the script, or a lost opener
