@@ -276,7 +276,9 @@ system check warns when the binding compares an address, the opt-out is
 set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Each step-up
 callback must make this check with `verify_email_verified`. It must also
 check the subject and the assurance level, because `verify_email_verified`
-does not make these checks.
+does not make these checks. A callback built on `StepUpCallbackMixin` makes
+all three checks in `complete_step_up`. See
+[Add a step-up callback](#add-a-step-up-callback).
 
 When `sub` or `oid` is read into the `email` field, step-up always applies
 the server's settings, as login does, because these claims are not
@@ -1095,7 +1097,8 @@ state in the URL nor the state that follows it. The filter cannot identify a
 bare token held under an unrecognized name. If your view assigns the state
 with `url, flow = build_step_up_url(...)`, use `@sensitive_variables("flow")`
 on that view. Apply the same approach to a grant held under a name such as
-`step_up_grant`.
+`step_up_grant`. The start view in
+[Add a step-up callback](#add-a-step-up-callback) does so.
 
 In the settings section, the filter looks into each mapping as Django
 looks into a dict. Thus a key such as `CLIENT_SECRET` is hidden also in a

@@ -1,4 +1,5 @@
-"""A step-up start view as an application writes one."""
+"""The step-up start and callback as README.md shows them. Keep the two the
+same."""
 
 import secrets
 
