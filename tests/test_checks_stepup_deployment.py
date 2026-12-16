@@ -493,6 +493,8 @@ class TestCheckTextNamesNoCallbackApi(TestCase):
     or method."""
 
     def test_the_warnings_name_no_callback_class_or_method(self):
+        """Each warning that tells what a callback must do is raised, and
+        its text names none of the callback names."""
         two_issuers = ["https://a.example/v2.0", "https://b.example/v2.0"]
         cases = {
             "oidc.W004": ({"kc": KEYCLOAK}, {"STEP_UP_POPUP_ORIGIN": ""}),

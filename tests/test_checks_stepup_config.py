@@ -798,6 +798,8 @@ class TestCacheBackendCheck(TestCase):
     the cache. A bad path then fails each step-up, so oidc.E003 names it."""
 
     def test_a_backend_that_django_cannot_use_is_an_error(self):
+        """A missing path, one that cannot be imported, and a class that is
+        not a cache backend are each one oidc.E003 error."""
         for backend in (
             False,
             None,
