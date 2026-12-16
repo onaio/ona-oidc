@@ -302,7 +302,10 @@ class TestUserModelOpenIDConnectViewset(TestCase):
             cache.get(state_cache_key(posted_state)), "posted-code-verifier"
         )
 
-    @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
     def test_attacker_state_does_not_touch_unrelated_cache_entries(self):
         """
         A form_post response carries a caller-chosen ``state``.
@@ -310,24 +313,33 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         namespace, never raw keys that other apps own.
         """
         cache.set("unrelated-app-key", "important-data")
+        cache.set(state_cache_key("unrelated-app-key"), "123")
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
-        with patch(
-            "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
-            return_value={
-                "given_name": "att",
-                "family_name": "Acker",
-                "email": "attacker@example.com",
-                "preferred_username": "att_chosen",
-            },
+        with (
+            patch.object(
+                OpenIDClient,
+                "retrieve_tokens_using_auth_code",
+                return_value={"id_token": ID_TOKEN},
+            ),
+            patch(
+                "oidc.viewsets.OpenIDClient.verify_and_decode_id_token",
+                return_value={
+                    "given_name": "att",
+                    "family_name": "Acker",
+                    "email": "attacker@example.com",
+                    "preferred_username": "att_chosen",
+                },
+            ),
         ):
             response = view(
                 self.factory.post(
-                    "/", data={"id_token": ID_TOKEN, "state": "unrelated-app-key"}
+                    "/", data={"code": "c", "state": "unrelated-app-key"}
                 ),
-                auth_server="default",
+                auth_server="pkce",
             )
 
         self.assertEqual(response.status_code, 302)
+        self.assertIsNone(cache.get(state_cache_key("unrelated-app-key")))
         self.assertEqual(cache.get("unrelated-app-key"), "important-data")
 
     @override_settings(OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG)
