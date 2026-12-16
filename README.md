@@ -565,10 +565,13 @@ user must do the step-up again. Size the cache as
    - `step_up_popup_callback(request, code, state, auth_server=None)`
      calls `complete_step_up` with `auth_server`, and returns the popup
      page as an `HttpResponse`.
-   - `step_up_popup_response(result, reason=None, request=None)` returns
-     the popup page for a result that you have, as an `HttpResponse`.
-     When the popup origin is not usable, it returns a response with
-     status 500.
+   - `step_up_popup_response(result, reason=None, request=None,
+     origin=None)` returns the popup page for a result that you have, as
+     an `HttpResponse`. Without `origin`, it reads the popup origin as the
+     callback does. When the origin is not usable, it returns a response
+     with status 500. `step_up_popup_callback` passes the origin that it
+     checked before the state was spent, so a hook that changes the origin
+     cannot make the page fail after the state is spent.
    - `step_up_auth_server(request)` returns the server to complete
      against when the caller and the state name none. The default is
      `find_step_up_auth_server()`, or `""` when it gives `None`. Override

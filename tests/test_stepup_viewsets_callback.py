@@ -738,6 +738,38 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIn('"https://other.example"', content)
         self.assertEqual(response["Cross-Origin-Opener-Policy"], "unsafe-none")
 
+    @override_settings(STEP_UP_POPUP_ORIGIN="")
+    def test_the_popup_callback_posts_to_the_origin_it_checked(self):
+        """The hook runs after the state is spent. If the page looked up the
+        origin again, a hook that changes it would leave the opener with no
+        result and no flow to retry."""
+        from oidc.stepup_viewsets import StepUpCallbackMixin
+
+        class View(StepUpCallbackMixin):
+            step_up_popup_origin = "https://app.example"
+
+            def verify_step_up_context(self, request, context):
+                return None
+
+            def on_step_up_verified(self, request, claims, context):
+                self.step_up_popup_origin = "*"
+                return "g-1"
+
+        view = View()
+        _, state = build_step_up_url("kc")
+        response = self._complete(
+            view,
+            self._fresh(acr="gold", email="ana@example.org"),
+            state,
+            method="step_up_popup_callback",
+        )
+
+        self.assertEqual(view._popup_origin(), ("*", "step_up_popup_origin"))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn('"grant": "g-1"', content)
+        self.assertIn('"https://app.example"', content)
+
     def test_the_popup_callback_with_no_usable_origin_touches_nothing(self):
         """The page could not post the result. So the callback does not read
         or spend the state, sends no token request and reaches no hook."""

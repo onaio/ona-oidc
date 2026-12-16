@@ -185,17 +185,22 @@ class StepUpCallbackMixin:
         if origin_of(origin) is None:
             return self._popup_origin_unusable(source)
         result, reason = self.complete_step_up(request, code, state, auth_server)
-        return self.step_up_popup_response(result, reason, request=request)
+        return self.step_up_popup_response(
+            result, reason, request=request, origin=origin
+        )
 
     @sensitive_variables()
     def step_up_popup_response(
-        self, result, reason: Optional[str] = None, request=None
+        self, result, reason: Optional[str] = None, request=None, origin=None
     ):
         """A page that hands the result back to the opener, the page that
         opens the popup.
 
         ``request`` supplies the Content-Security-Policy nonce. It defaults
         to ``self.request``, for a class-based view.
+
+        ``origin`` is the origin to post to. When it is None, it is read as
+        :meth:`step_up_popup_callback` reads it.
 
         Sent with ``Cross-Origin-Opener-Policy: unsafe-none``. Django's default
         ``same-origin`` cuts the popup off from an opener that does not send
@@ -212,7 +217,9 @@ class StepUpCallbackMixin:
         cache middleware stores a page marked only ``no-store``, and a replay
         of the callback URL would then get the result again.
         """
-        origin, source = self._popup_origin()
+        source = "origin"
+        if origin is None:
+            origin, source = self._popup_origin()
         request = request or getattr(self, "request", None)
         html = render_step_up_popup(
             origin,
