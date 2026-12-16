@@ -489,7 +489,8 @@ class OpenIDClient:
         A flow that keeps its own nonce passes it as ``expected_nonce``. The
         token must then carry that nonce, and the nonces that ``login()``
         caches are not read or consumed. An explicit ``None`` matches no
-        nonce.
+        nonce. The caller must spend its nonce after one use, or a replayed
+        token passes this check.
         """
         unverified_header = jwt.get_unverified_header(id_token)
 
