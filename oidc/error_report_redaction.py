@@ -27,6 +27,7 @@ HIDDEN_NAMES = frozenset(
         # The Keycloak session ID that session_state also gives.
         "sid",
         "id_token_hint",
+        "login_continuation",
     }
 )
 #: :data:`HIDDEN_NAMES` and the CSRF form field, which gives the CSRF secret.

@@ -106,6 +106,20 @@ class TestRedactParameters(SimpleTestCase):
         self.assertEqual(redacted.getlist("lang"), ["sw"])
         self.assertTrue(holds_secret("oidc_id_token=secret"))
 
+    def test_the_login_continuation_key_in_a_copied_form_is_hidden(self):
+        """The username form posts ``login_continuation``, the single-use key
+        of a verified login."""
+        redacted = redact_parameters(
+            MultiValueDict({"login_continuation": ["secret"], "username": ["ann"]})
+        )
+
+        self.assertEqual(redacted.getlist("login_continuation"), [SUBSTITUTE])
+        self.assertEqual(redacted.getlist("username"), ["ann"])
+        self.assertEqual(
+            redact_query("login_continuation=secret&lang=sw"),
+            f"login_continuation={SUBSTITUTE}&lang=sw",
+        )
+
 
 class TestRedactText(SimpleTestCase):
     """Tests for function redact_text"""
