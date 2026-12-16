@@ -4,8 +4,6 @@ started it, and namespaces the PKCE state cache keys.
 """
 
 import hashlib
-import re
-import secrets
 from typing import Mapping, Optional
 
 from django.conf import settings
@@ -16,7 +14,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 import oidc.settings as default
-from oidc.utils import str_to_bool
+from oidc.utils import is_token, new_token, str_to_bool
 
 # The prefix of the PKCE `state -> code_verifier` cache key. The caller
 # controls the raw `state`. Without the prefix, `_clear_login_states`
@@ -76,25 +74,20 @@ def login_browser_cookie_name(response_mode: str) -> str:
     return f"{_LOGIN_BROWSER_COOKIE_PREFIX}{response_mode}"
 
 
-# secrets.token_urlsafe(32) returns 43 characters of the URL-safe
-# alphabet.
-_LOGIN_BROWSER_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
-
-
 def login_browser_id(cookies: Mapping[str, str], response_mode: str) -> Optional[str]:
     """
     Return the browser identifier carried for ``response_mode``, or
     None when the browser has none or the value is malformed.
     """
     value = cookies.get(login_browser_cookie_name(response_mode))
-    if isinstance(value, str) and _LOGIN_BROWSER_ID_PATTERN.fullmatch(value):
+    if is_token(value):
         return value
     return None
 
 
 def mint_login_browser_id() -> str:
     """Return a new random browser identifier."""
-    return secrets.token_urlsafe(32)
+    return new_token()
 
 
 def _login_binding_namespace(browser_id: str) -> str:
