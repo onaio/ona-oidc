@@ -68,6 +68,7 @@ from oidc.utils import (
     get_viewset_config,
     has_email_address,
     is_safe_login_redirect,
+    is_token,
     replace_characters_in_username,
     str_to_bool,
     without_blank_emails,
