@@ -10,7 +10,7 @@ from django.test import TestCase, override_settings
 
 from oidc.checks import check_step_up_configuration
 from oidc.stepup import _step_up_state_key, build_step_up_url
-from oidc.stepup_settings import step_up_problems
+from oidc.stepup_settings import server_problems, step_up_problems
 from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _LOCMEM, _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
@@ -910,3 +910,82 @@ class TestOneRuleList(TestCase):
             self.assertIn("STEP_UP_POPUP_ORIGIN", errors[0].msg)
             for name in ("kc", "kc2"):
                 self.assertIn("STEP_UP_POPUP_ORIGIN", step_up_problems(name)[0])
+    def test_a_claim_map_that_is_not_a_dict_is_one_problem(self):
+        """The subject binding is unresolved with such a map, but the map is
+        the one bad setting."""
+        viewset_config = {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]}
+        with override_settings(**_case(OPENID_CONNECT_VIEWSET_CONFIG=viewset_config)):
+            self.assertEqual(
+                step_up_problems("kc"),
+                ["OPENID_CONNECT_VIEWSET_CONFIG['MAP_CLAIM_TO_MODEL'] must be a dict"],
+            )
+
+
+class TestServerName(TestCase):
+    """The state stores the server name, so a step-up server needs a name
+    that is text and not blank."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_a_bad_name_is_a_problem_of_that_server_only(self):
+        """Another server's bad name must not stop a valid server."""
+        for name in (5, "  "):
+            servers = {**_with_step_up(), name: KEYCLOAK}
+            with self.subTest(name=name), override_settings(**_case(servers)):
+                self.assertEqual(step_up_problems("kc"), [])
+                problems = server_problems(name)
+
+                self.assertEqual(len(problems), 1)
+                self.assertIn("must have a name that is text", problems[0])
+
+
+class TestProviderEndpointScheme(TestCase):
+    """The token request carries the code, the PKCE verifier and the client
+    secret, and the JWKS keys verify the ID token. So each provider endpoint
+    must use https, except on a loopback host."""
+
+    def setUp(self):
+        cache.clear()
+
+    def _assert_http_is_refused(self, key):
+        url = KEYCLOAK[key].replace("https://", "http://", 1)
+        with override_settings(**_case(_with_server(**{key: url}))):
+            problems = step_up_problems("kc")
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn(key, problems[0])
+        self.assertIn("https", problems[0])
+
+    def test_an_http_authorization_endpoint_is_refused(self):
+        self._assert_http_is_refused("AUTHORIZATION_ENDPOINT")
+
+    def test_an_http_token_endpoint_is_refused(self):
+        self._assert_http_is_refused("TOKEN_ENDPOINT")
+
+    def test_an_http_jwks_endpoint_is_refused(self):
+        self._assert_http_is_refused("JWKS_ENDPOINT")
+
+    def test_an_http_endpoint_on_a_loopback_host_is_accepted(self):
+        """A local test provider has no certificate."""
+        for host in ("localhost", "127.0.0.1", "127.8.9.10:8080", "[::1]:8080"):
+            endpoints = {
+                key: KEYCLOAK[key].replace("https://kc.example", f"http://{host}")
+                for key in ("AUTHORIZATION_ENDPOINT", "TOKEN_ENDPOINT", "JWKS_ENDPOINT")
+            }
+            with (
+                self.subTest(host=host),
+                override_settings(**_case(_with_server(**endpoints))),
+            ):
+                self.assertEqual(step_up_problems("kc"), [])
+
+    def test_an_http_endpoint_on_a_host_that_only_starts_like_loopback_is_refused(
+        self,
+    ):
+        for host in ("localhost.example", "127.0.0.1.example", "10.0.0.5"):
+            url = f"http://{host}/realms/r/token"
+            with (
+                self.subTest(host=host),
+                override_settings(**_case(_with_server(TOKEN_ENDPOINT=url))),
+            ):
+                self.assertEqual(len(step_up_problems("kc")), 1)

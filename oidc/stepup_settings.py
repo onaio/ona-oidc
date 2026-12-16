@@ -6,8 +6,10 @@ server such as gunicorn runs no system checks, so the builder is the only
 guard at run time.
 """
 
+import ipaddress
 from collections.abc import Mapping
 from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
 from django.conf import settings
 
@@ -21,7 +23,6 @@ from oidc.stepup_rules import (
     DEFAULT_MAX_AGE_SECONDS,
     DEFAULT_MAX_AUTH_AGE_SECONDS,
     TIME_SETTING_LIMIT_SECONDS,
-    claim_case_problem,
     client_problems,
     endpoint_query_problem,
     is_http_url,
@@ -72,6 +73,7 @@ def server_problems(auth_server: Any) -> List[str]:
     if not isinstance(block, Mapping):
         return ["STEP_UP must be a dict"]
     problems = [
+        _server_name_problem(auth_server),
         redirect_uri_problem(block, server),
         _authorization_endpoint_problem(server),
         _token_endpoint_problem(server),
@@ -80,9 +82,7 @@ def server_problems(auth_server: Any) -> List[str]:
         pkce_length_problem(server),
         *client_problems(server, _DEFAULT_SERVER["SCOPE"]),
         text_problem(block, "CLAIM"),
-        claim_case_problem(block, "CLAIM"),
         text_problem(block, "SUBJECT_CLAIM", optional=True),
-        claim_case_problem(block, "SUBJECT_CLAIM"),
         text_problem(block, "SUBJECT_FIELD", optional=True),
         _binding_problem(block),
         prompt_problem(block),
@@ -119,30 +119,18 @@ def deployment_problems() -> List[str]:
         )
     problems.extend(cache_problems())
     problems.append(claim_map_problem())
-    problems.append(_server_name_problem())
     return [problem for problem in problems if problem]
 
 
-def _server_name_problem() -> Optional[str]:
+def _server_name_problem(auth_server: Any) -> Optional[str]:
     """The state stores the server name, and the callback refuses a state
     whose name is not text with ``state_unknown``. A blank name means that
     no server is found."""
-    servers = getattr(settings, "OPENID_CONNECT_AUTH_SERVERS", None)
-    if not isinstance(servers, Mapping):
-        return None
-    bad = [
-        name
-        for name, server in servers.items()
-        if isinstance(server, Mapping)
-        and server.get("STEP_UP")
-        and not (is_text(name) and name.strip())
-    ]
-    if not bad:
+    if is_text(auth_server) and auth_server.strip():
         return None
     return (
-        "each auth server with a STEP_UP block must have a name that is text "
-        "and not blank, "
-        f"not {', '.join(repr(name) for name in bad)}"
+        "an auth server with a STEP_UP block must have a name that is text "
+        f"and not blank, not {auth_server!r}"
     )
 
 
@@ -163,8 +151,10 @@ def _binding_problem(block) -> Optional[str]:
     """``expected_subject`` reads the user field with ``getattr``, which
     raises for a field that is not text. A blank claim or field names
     nobody."""
-    if text_problem(block, "SUBJECT_CLAIM", optional=True) or text_problem(
-        block, "SUBJECT_FIELD", optional=True
+    if (
+        text_problem(block, "SUBJECT_CLAIM", optional=True)
+        or text_problem(block, "SUBJECT_FIELD", optional=True)
+        or claim_map_problem()
     ):
         return None
     claim, field = subject_binding(block)
@@ -177,36 +167,55 @@ def _binding_problem(block) -> Optional[str]:
     )
 
 
+def is_provider_url(value: Any) -> bool:
+    """Whether ``value`` is a URL that step-up can send a request to or
+    read keys from: an https URL that :func:`is_http_url` accepts, or an
+    http one on a loopback host, such as a local test provider."""
+    if not is_http_url(value):
+        return False
+    parts = urlsplit(value)
+    return parts.scheme.lower() == "https" or _is_loopback(parts.hostname)
+
+
+def _is_loopback(hostname: str) -> bool:
+    if hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+_PROVIDER_URL_RULE = (
+    "must be an absolute https URL with a valid host, no credentials and no "
+    "space or hidden character. http is allowed only on a loopback host, "
+    "such as localhost"
+)
+
+
 def _authorization_endpoint_problem(server) -> Optional[str]:
     """The popup would resolve a relative URL against the application."""
     endpoint = server.get("AUTHORIZATION_ENDPOINT")
-    if is_http_url(endpoint):
+    if is_provider_url(endpoint):
         return endpoint_query_problem(endpoint)
-    return (
-        "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
-        "valid host, no credentials and no space or hidden character"
-    )
+    return f"AUTHORIZATION_ENDPOINT {_PROVIDER_URL_RULE}"
 
 
 def _token_endpoint_problem(server) -> Optional[str]:
-    """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is."""
-    if is_http_url(server.get("TOKEN_ENDPOINT")):
+    """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
+    The request carries the code, the PKCE verifier and the client secret."""
+    if is_provider_url(server.get("TOKEN_ENDPOINT")):
         return None
-    return (
-        "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or hidden character, because "
-        "step-up uses the code flow"
-    )
+    return f"step-up uses the code flow, so TOKEN_ENDPOINT {_PROVIDER_URL_RULE}"
 
 
 def _jwks_endpoint_problem(server) -> Optional[str]:
     """The callback verifies the ID token with keys from this URL."""
-    if is_http_url(server.get("JWKS_ENDPOINT")):
+    if is_provider_url(server.get("JWKS_ENDPOINT")):
         return None
     return (
-        "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or hidden character, because "
-        "step-up verifies the ID token with its keys"
+        "step-up verifies the ID token with its keys, so JWKS_ENDPOINT "
+        f"{_PROVIDER_URL_RULE}"
     )
 
 
