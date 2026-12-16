@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 from oidc.stepup_rules import (
     as_level,
     is_http_url,
+    issuer_problem,
     origin_of,
     parse_levels,
     prompt_problem,
@@ -148,6 +149,24 @@ class TestIsHttpUrl(SimpleTestCase):
         self.assertEqual(Url.KC, GOOD_URL)
         self.assertTrue(is_http_url(GOOD_URL))
         self.assertFalse(is_http_url(Url.KC))
+
+
+class TestIssuerProblem(SimpleTestCase):
+    """Tests for function issuer_problem"""
+
+    def test_a_placeholder_in_braces_or_angle_brackets_is_refused(self):
+        """No token carries a placeholder, so the iss check would refuse
+        every token. The message names both forms."""
+        real = "https://login.microsoftonline.com/0000-1111/v2.0"
+        self.assertIsNone(issuer_problem({"ISSUER": real}))
+        for placeholder in ("<tenant-id>", "{tenantid}"):
+            with self.subTest(placeholder=placeholder):
+                problem = issuer_problem(
+                    {"ISSUER": real.replace("0000-1111", placeholder)}
+                )
+
+                self.assertIn("{tenantid}", problem)
+                self.assertIn("<tenant-id>", problem)
 
 
 class TestAsLevel(SimpleTestCase):

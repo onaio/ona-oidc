@@ -182,7 +182,8 @@ def issuer_problem(server) -> Optional[str]:
     address and pass step-up with their own factor. A list holds the
     issuer of each tenant that the app accepts. It does not bind a user to
     one tenant, because each listed tenant can issue any address. A brace
-    shows a template, such as ``{tenantid}``, that no token carries. The
+    or an angle bracket shows a placeholder, such as ``{tenantid}`` or
+    ``<tenant-id>``, that no token carries. The
     ``iss`` claim has no query and no fragment, and it is not the URL of the
     discovery document. The host must be ASCII, because a provider can
     write an international host in its ASCII form, and the check compares
@@ -194,9 +195,9 @@ def issuer_problem(server) -> Optional[str]:
     return (
         "ISSUER must be the issuer URL of the provider, or a list of them. "
         "Each must be an http or https URL with a valid ASCII host, no "
-        "credentials, no query, no fragment, no brace and no space or hidden "
-        "character, and not the discovery URL, because step-up checks the "
-        "iss claim"
+        "credentials, no query, no fragment, no placeholder such as {tenantid} "
+        "or <tenant-id>, and no space or hidden character, and not the "
+        "discovery URL, because step-up checks the iss claim"
     )
 
 
@@ -206,7 +207,7 @@ _DISCOVERY_PATH = "/.well-known/openid-configuration"
 def _is_issuer(value: Any) -> bool:
     """Whether ``value`` is an issuer URL that :func:`issuer_problem`
     accepts."""
-    if not is_http_url(value) or any(char in value for char in "{}?#"):
+    if not is_http_url(value) or any(char in value for char in "{}<>?#"):
         return False
     parts = urlsplit(value)
     if not parts.hostname.isascii():
