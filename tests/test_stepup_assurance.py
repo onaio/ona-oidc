@@ -198,6 +198,23 @@ class TestVerifyAssurance(TestCase):
         )
         self.assertEqual(verify_assurance({"acr": "gold"}, off), (True, ""))
 
+    def test_the_opt_out_still_bounds_an_auth_time_that_is_present(self):
+        """REQUIRE_AUTH_TIME False lets only a token with no auth_time pass.
+        A valid auth_time gets both bounds of the age check."""
+        off = {**KEYCLOAK["STEP_UP"], "REQUIRE_AUTH_TIME": False}
+        now = time.time()
+        too_old = now - off["MAX_AUTH_AGE_SECONDS"] - 10
+        too_new = now + AUTH_TIME_LEEWAY_SECONDS + 10
+        self.assertEqual(
+            verify_assurance({"acr": "gold", "auth_time": now}, off), (True, "")
+        )
+        for auth_time in (too_old, too_new):
+            with self.subTest(auth_time=auth_time - now):
+                self.assertEqual(
+                    verify_assurance({"acr": "gold", "auth_time": auth_time}, off),
+                    (False, "auth_time_stale"),
+                )
+
     def test_an_unset_require_auth_time_requires_auth_time(self):
         """With no REQUIRE_AUTH_TIME key, the default requires auth_time."""
         config = {"CLAIM": "acr", "SATISFIED_BY": ["gold"]}

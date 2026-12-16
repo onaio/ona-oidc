@@ -234,7 +234,7 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(step_up_state_auth_server(state), "kc")
 
     def test_a_step_up_block_that_is_not_a_dict_is_refused(self):
-        """With the same words as the oidc.E003 check, not an AttributeError."""
+        """With the same words as ``step_up_problems``, not an AttributeError."""
         for block in ("yes", ["acr"]):
             servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
             with (
