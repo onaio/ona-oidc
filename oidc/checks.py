@@ -115,9 +115,8 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
 
 def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
     """``REQUIRE_AUTH_TIME: False`` accepts a token with a missing or null
-    ``auth_time``. For a numeric ``auth_time``, it also removes the
-    maximum-age check and the check for a time in the future. The browser
-    can change ``max_age`` and ``prompt`` in the request, so only the
+    ``auth_time``. A token with an ``auth_time`` still gets every
+    ``auth_time`` check. The browser can change ``max_age`` and ``prompt`` in the request, so only the
     provider's policy can force a new sign-in. A deployment whose provider
     policy does that can silence this."""
     offenders = [
