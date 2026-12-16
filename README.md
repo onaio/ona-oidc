@@ -274,11 +274,13 @@ verified, for a binding that compares an address. With it, a provider that
 sends the address only in `emails` fails step-up. The `oidc.W006`
 system check warns when the binding compares an address, the opt-out is
 set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Each step-up
-callback must make this check with `verify_email_verified`. It must also
-check the subject and the assurance level, because `verify_email_verified`
-does not make these checks. A callback built on `StepUpCallbackMixin` makes
-all three checks in `complete_step_up`. See
-[Add a step-up callback](#add-a-step-up-callback).
+callback must make this check with `verify_email_verified`. That function
+checks only the address. The callback must also compare the subject claim
+with the user, and check the assurance claim and `auth_time`, as
+[Step-up authentication](#step-up-authentication) tells.
+`oidc.stepup.subject_binding` gives the claim and the user field to compare.
+A callback built on `StepUpCallbackMixin` makes all these checks in
+`complete_step_up`. See [Add a step-up callback](#add-a-step-up-callback).
 
 When `sub` or `oid` is read into the `email` field, step-up always applies
 the server's settings, as login does, because these claims are not
@@ -444,10 +446,10 @@ STEP_UP_POPUP_ORIGIN = "https://app.example"
 | `SATISFIED_BY` | Required. A list, tuple, set or frozenset of the claim values that are enough, with at least one value. Each is an int or text with no space or hidden character. Values are compared exactly. Azure AD B2C sends the `tfp` user-flow name in lower case, such as `b2c_1_mfa` for the flow `B2C_1_mfa`. Decode one token from your tenant and copy the value from it. |
 | `MAX_AGE` | `max_age` sent to the provider, in whole seconds up to 86400. Default `0`, which asks the provider to authenticate the user again. Keycloak does so. WSO2 Identity Server and Azure AD B2C ignore `max_age`. Microsoft does not document `max_age` for Microsoft Entra ID. Thus set `PROMPT` to `login` for these three providers. On Entra ID, also set sign-in frequency to Every time in the Conditional Access policy, as [Step-up authentication](#step-up-authentication) tells. On WSO2, also use an adaptive script that refuses `prompt=none` on the step-up path. Keep `0`. With a larger value, the provider can answer from a recent session with no prompt. Step-up refuses its `auth_time` with `auth_time_stale` if it is at or before the second in which the flow started, minus `AUTH_TIME_SKEW_SECONDS`. A more recent session can pass the freshness checks with no new factor. With `REQUIRE_AUTH_TIME` set to `False`, a token with no `auth_time` can also pass with no new factor. A token with an `auth_time` still gets every check. The `oidc.W001` system check warns about a value above `0`. |
 | `PROMPT` | `prompt` sent to the provider, for example `login` for Azure AD B2C or Microsoft Entra ID. On Entra ID, `login` makes the user enter credentials. Microsoft does not say that it also asks for a new factor. See the `MAX_AGE` row. One or more of `login`, `consent` and `select_account`, in lower case, with one space between each. It must not include `none` in any case, or `create`, which opens self-registration. Step-up refuses another value, such as `LOGIN`. `None` or `""` sends no `prompt`. |
-| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 60 seconds after the time of this server is accepted, for a provider clock that runs ahead. |
+| `MAX_AUTH_AGE_SECONDS` | How old `auth_time` may be, in whole seconds from 1 to 86400. Default `300`. An `auth_time` up to 30 seconds after the time of this server is accepted, for a provider clock that runs ahead. This is the leeway of the ID token check. A provider clock more than 30 seconds ahead fails each step-up with `exchange_failed`, because the ID token check refuses the token first. |
 | `STATE_TTL_SECONDS` | How long the user has to finish the flow at the provider, in whole seconds from 1 to 86400. Default `300`, which is five minutes. A later callback fails with `state_unknown`, and the user must start again. Set a longer time when a factor, such as a code sent by email, can take longer. |
 | `AUTH_TIME_SKEW_SECONDS` | Step-up subtracts this number of seconds from the second in which the flow started. `auth_time`, rounded down to a whole second, must be after the result. Whole seconds, less than `MAX_AUTH_AGE_SECONDS`. Default `0`: `auth_time` must be after the second in which the flow started. Providers measure `max_age` in whole seconds, so in that second they can reuse the last session with no prompt. A person cannot sign in with a factor in the same second. Also set it to the most that the provider clock can run behind this server. |
-| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with a missing or null `auth_time`. A token with an `auth_time` still gets every `auth_time` check: `MAX_AUTH_AGE_SECONDS`, the 60-second limit for a time in the future, `auth_time_invalid` for a value that is not a finite number, and `auth_time_stale` for a time that is not after the second in which the flow started, less `AUTH_TIME_SKEW_SECONDS`. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. `True` or `False` only. Unlike the login settings, text such as `"False"` is refused. |
+| `REQUIRE_AUTH_TIME` | Set to `False` only for a provider that never sends `auth_time`. Step-up then accepts a token with a missing or null `auth_time`. A token with an `auth_time` still gets every `auth_time` check: `MAX_AUTH_AGE_SECONDS`, the 30-second limit for a time in the future, `auth_time_invalid` for a value that is not a finite number, and `auth_time_stale` for a time that is not after the second in which the flow started, less `AUTH_TIME_SKEW_SECONDS`. The browser can change `max_age` and `prompt` in the request, so freshness then depends only on the policy of the provider. That policy must force a new sign-in with the factor at each step-up. The `oidc.W009` system check warns about this opt-out. `True` or `False` only. Unlike the login settings, text such as `"False"` is refused. |
 | `SUBJECT_CLAIM`, `SUBJECT_FIELD` | The claim and user field that identify the user. Each is text with no space or hidden character. `None` or `""` means unset. As for `CLAIM`, the claim name is compared exactly. With `Email`, step-up does not read the `email` claim, and each step-up fails with `subject_unverifiable`. With neither, the field is `email`. Given only the claim, the field is the one that `MAP_CLAIM_TO_MODEL` maps the claim onto. Without such an entry, the field is `email` for the claim `emails`, and has the name of the claim for any other claim. Given only the field, the claim is the last one that `MAP_CLAIM_TO_MODEL` maps onto the field. When `email` and `emails` both map onto it, `emails` is left out. Without such an entry, the claim has the name of the field. The field must be an attribute of your user model, and the `oidc.W005` system check warns when it is not. Bind a claim that the provider assigns, that is unique, and that users cannot change, such as `sub` or a verified `email`. Do not bind `preferred_username` or the user model's `USERNAME_FIELD`: login can give the user a different username, and many providers let users choose theirs. The `oidc.W007` system check warns when the claim is `preferred_username`. It also warns when the claim is not `sub`, `oid`, `email` or `emails`, and the field is `USERNAME_FIELD` or is not `email`. Step-up cannot tell if the provider assigns or verifies such a claim. The provider assigns `sub`, and Microsoft Entra ID assigns `oid`. In Azure AD B2C, set the "Subject (sub) claim" token setting of each user flow to `ObjectID`. In a custom policy, send `objectId` as `sub`, with `<OutputClaim ClaimTypeReferenceId="objectId" PartnerClaimType="sub" />`. With "Not supported", `sub` does not name the user. Before you bind `sub`, decode the tokens of two test users and check that their `sub` values differ. Login does not store `sub` or `oid`. To bind one, add a field to your user model. Set the field one time, through trusted account linking: a sign-in that proves the user owns the local account, or a backfill from data that you trust, such as the directory of the provider. At each later login, compare the `sub` or `oid` of the token with the stored value, and refuse a login that does not match. Change the stored value only through an explicit relink that proves the account again. Do not write the value at each login. Login finds the local user by email address, so another provider account with the same address would replace the binding, and its own factor would then pass step-up. Then set `SUBJECT_CLAIM` to `sub` or `oid`, and `SUBJECT_FIELD` to that field. Or set `SUBJECT_CLAIM`, and make the step-up callback compare the claim with the stored value. The field is then found as above. If it is not an attribute of your user model, `oidc.W005` warns. Silence it for this setup. Without a `MAP_CLAIM_TO_MODEL` entry that maps `sub` or `oid` onto the field, `SUBJECT_FIELD` alone is not enough: the claim then has the name of the field, no token has that claim, and each step-up fails with `subject_unverifiable`. Until you bind `sub` or `oid`, a provider that sends no `email_verified`, such as Azure AD B2C or Microsoft Entra ID, fails each step-up with the default `email` binding. WSO2 Identity Server must release `email_verified` to the client. Its `email` scope holds that claim. See [Verified email addresses](#verified-email-addresses). |
 | `REQUIRE_VERIFIED_EMAIL` | See [Verified email addresses](#verified-email-addresses). Default `True`. `True` or `False` only, as for `REQUIRE_AUTH_TIME`. |
 
@@ -483,7 +485,12 @@ write to the cache fails.
 With Django's database cache, `spend_grant` refuses a grant and step-up
 refuses to redeem a state in a transaction, because a rollback would bring
 the deleted entry back. The `oidc.W012` system check warns when the database that the
-cache writes to sets `ATOMIC_REQUESTS`, or sets `AUTOCOMMIT` to `False`.
+cache writes to sets `ATOMIC_REQUESTS`, or sets `AUTOCOMMIT` to a false
+value, such as `False`, `0` or `None`.
+
+The `oidc.W002` system check warns when `CACHES['default']` is a
+local-memory or file-based cache, or a subclass of one. Other processes or
+hosts do not share such a cache.
 
 The system checks of the cache, `oidc.W002`, `oidc.W012` and
 `oidc.E003`, run only when a server has a `STEP_UP` block. An app that
@@ -1026,22 +1033,47 @@ report show the sign-in data the form carries. Sentry reads frame locals
 itself and ignores these markers, so hosts that use Sentry need their own
 scrubbing.
 
-Sentry also sends the request URL, the query string and most request
-headers, also with `send_default_pii=False`. Thus a Sentry event from a
-step-up callback holds the `code` and the `state`, and a request with a
-step-up grant header, such as `X-Step-Up-Grant`, holds the grant. Remove
-them in a `before_send` hook: `request.url`, `request.query_string`, and
-the grant header in `request.headers`. `oidc.error_report_redaction`
+Sentry also sends the request URL, the query string, most request
+headers and the POST body. Both SDK lines do this by default. Thus a
+Sentry event from a step-up callback holds the `code` and the `state`, a
+`form_post` callback holds them in the body, and a request with a step-up
+grant header, such as `X-Step-Up-Grant`, holds the grant. Remove them in a
+`before_send` hook: `request.url`, `request.query_string`, `request.data`
+and the grant header in `request.headers`. `oidc.error_report_redaction`
 has `redact_uri` and `redact_text`, which you can use in that hook.
 Sentry's Redis integration records each cache command, with its key, in
-a breadcrumb and a span. It does so also with `send_default_pii=False`.
-The step-up cache key ends with the state. With `send_default_pii=True`, the
-breadcrumb also holds the cached value, and the step-up record holds the
-PKCE verifier and the nonce. Remove the state from the keys in
-`breadcrumbs` and in spans, and keep `send_default_pii` off.
-Sentry does not pass performance traces to `before_send`. If tracing is
-on, also give the hook as `before_send_transaction`, because a trace of
-the callback holds the same query string.
+a breadcrumb and a span. The step-up cache key ends with the state. Remove
+the state from the keys in `breadcrumbs` and in spans.
+
+On sentry-sdk 2.x, keep `send_default_pii` off. With
+`send_default_pii=True`, the Redis breadcrumb also holds the cached value,
+and the step-up record holds the PKCE verifier and the nonce. To stop the
+POST body, you can also set `max_request_body_size="never"`. Sentry 2.x
+does not pass performance traces to `before_send`. If tracing is on, also
+give the hook as `before_send_transaction`, because a trace of the callback
+holds the same query string.
+
+sentry-sdk 3.x removes `send_default_pii`. The `data_collection` option
+replaces it. Its defaults collect more than `send_default_pii=False` did:
+they record each cached value and the HTTP request bodies, and they do not
+scrub the local variables of a frame. Set these `data_collection` keys:
+
+```python
+sentry_sdk.init(
+    ...,
+    data_collection={
+        # No HTTP request or response bodies.
+        "http_bodies": [],
+        # No cache values and no SQL parameters.
+        "database_query_data": False,
+        # No local variables in stack frames.
+        "stack_frame_variables": False,
+    },
+)
+```
+
+Sentry 3.x removes `before_send_transaction`. If tracing is on, remove the
+query string and the state from span data in a `before_send_span` hook.
 
 A provider that returns to a callback with GET puts the authorization code
 and the state in the query. When an error escapes the callback, for example
@@ -1056,10 +1088,10 @@ DEFAULT_EXCEPTION_REPORTER_FILTER = (
 )
 ```
 
-They replace the values of `code`, `state`, `id_token`, `access_token`,
-`refresh_token`, `code_verifier`, `nonce`, `grant`, `client_secret`,
-`session_state`, `sid` and `id_token_hint` in those fields and in the POST
-parameters. They also replace the CSRF form field `csrfmiddlewaretoken`
+They replace the values of `code`, `state`, `id_token`, `oidc_id_token`,
+`access_token`, `refresh_token`, `code_verifier`, `nonce`, `grant`,
+`client_secret`, `session_state`, `sid`, `id_token_hint` and
+`login_continuation` in those fields and in the POST parameters. They also replace the CSRF form field `csrfmiddlewaretoken`
 there, because it gives the CSRF secret. They also hide a parameter whose
 value holds a query with one of these names, such as
 `next=%2Fcb%3Fcode%3D...`. A name after `#` or `;` also counts, such as in
@@ -1123,6 +1155,10 @@ The filter also does not find a credential in these shapes:
 - the text of a cookie header in a variable, such as
   `"sessionid=...; csrftoken=..."`
 - JSON text, such as `{"code": "..."}` or the text of a token response
+- the text of a header in a variable, such as
+  `"Authorization: Bearer ..."`
+- a header name spelled with `_` in a dict key, such as `x_step_up_grant`.
+  The filter hides `X-Step-Up-Grant` and `HTTP_X_STEP_UP_GRANT`.
 - a pair in a subclass of `tuple` that is not a namedtuple
 - a key that is a tuple, such as `("code",)`
 - text that is percent-encoded more than three times
@@ -1294,17 +1330,19 @@ endpoint to its final URL.
 
 ### New system check warnings
 
-`oidc.W007` now also warns about a binding to a claim other than `sub`,
-`oid`, `email` or `emails` that is not read into the `email` field.
-`oidc.W013` is new. It warns when the step-up servers accept more than one
-issuer. A deployment that runs `manage.py check --fail-level WARNING` fails
-on these warnings. Fix the setting, or silence the warning after you read
-its hint.
+The step-up system checks `oidc.E003`, `oidc.W001`, `oidc.W002` and
+`oidc.W004` to `oidc.W013` are new. They run only when a server has a
+`STEP_UP` block, so a deployment with no such block gets no new warning.
+A deployment that adds a block and runs
+`manage.py check --fail-level WARNING` fails on these warnings. Fix the
+setting, or silence the warning after you read its hint.
 
 ### A `STEP_UP` block checks some login settings
 
 When a server gets a `STEP_UP` block, `oidc.E003` also checks the login
-settings that step-up reads, and refuses a bad value at startup:
+settings that step-up reads. Django runs this check at `manage.py check`,
+`runserver` and `migrate`, but not when a server such as gunicorn starts.
+`build_step_up_url` also refuses each bad value, with `ValueError`:
 - `ISSUER` must be set. Login without step-up only warns when it is not.
 - `CLIENT_ID`, `CLIENT_SECRET` and `SCOPE` must be valid text.
 - Each time in `REQUESTS_TIMEOUT` must be at most 300 seconds.

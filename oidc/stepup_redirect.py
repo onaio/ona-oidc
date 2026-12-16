@@ -1,5 +1,4 @@
-"""Validation of the step-up callback URI, shared by the system check and the
-URL builder."""
+"""Validation of the step-up callback URI."""
 
 import ipaddress
 import re
@@ -119,15 +118,14 @@ def _same_path(uri: tuple) -> tuple:
 
 def _is_uri(candidate, target: tuple) -> bool:
     """Whether ``candidate`` is the URI ``target`` came from. A login URI that
-    cannot be parsed, or a host with no canonical form, is not the step-up
-    one."""
+    cannot be parsed is not the step-up one. ``target`` passed
+    :func:`is_http_url`, so its host is text, and a login host of None
+    never matches it."""
     if not isinstance(candidate, str):
         return False
     try:
         uri = _comparable_uri(candidate.strip())
     except ValueError:
-        return False
-    if uri[1] is None or target[1] is None:
         return False
     return _same_path(uri) == _same_path(target)
 

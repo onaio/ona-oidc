@@ -102,7 +102,7 @@ def subject_binding(
 def verify_subject(claims: dict, expected: Any, config: dict) -> Tuple[bool, str]:
     """``(satisfied, reason)`` for whether the token describes ``expected``.
 
-    :func:`verify_assurance` checks that a factor was proved. This checks who
+    The assurance check says that a factor was proved. This checks who
     proved it. Without it, signing in as anybody satisfies a step-up, because
     nothing else ties the token to the caller.
 
@@ -167,9 +167,9 @@ def _presented(claims: dict, claim: str) -> list:
     """The values of ``claim`` that can name the user.
 
     Blank addresses are dropped as login drops them, and ``email`` falls back
-    to ``emails`` as login does, for providers that send only the list. Only the ``emails`` list names the user if any member
-    does. A list in another claim, such as a multivalued attribute, names
-    nobody.
+    to ``emails`` as login does, for providers that send only the list. For
+    ``emails``, the list names the user when any member matches. A list in
+    another claim, such as a multivalued attribute, names nobody.
     """
     if claim in ("email", "emails"):
         cleaned = without_blank_emails(claims)

@@ -10,7 +10,7 @@ from django.test import TestCase, override_settings
 
 from oidc.checks import check_step_up_configuration
 from oidc.stepup import _step_up_state_key, build_step_up_url
-from oidc.stepup_settings import server_problems, step_up_problems
+from oidc.stepup_settings import is_loopback_host, server_problems, step_up_problems
 from oidc.stepup_subject import subject_binding
 from tests.check_fixtures import _LOCMEM, _with_step_up
 from tests.stepup_fixtures import KEYCLOAK
@@ -956,12 +956,15 @@ class TestProviderEndpointScheme(TestCase):
         self.assertIn("https", problems[0])
 
     def test_an_http_authorization_endpoint_is_refused(self):
+        """The popup would send the user to the provider in clear text."""
         self._assert_http_is_refused("AUTHORIZATION_ENDPOINT")
 
     def test_an_http_token_endpoint_is_refused(self):
+        """The token request carries the code and the client secret."""
         self._assert_http_is_refused("TOKEN_ENDPOINT")
 
     def test_an_http_jwks_endpoint_is_refused(self):
+        """A key read in clear text could be swapped on the way."""
         self._assert_http_is_refused("JWKS_ENDPOINT")
 
     def test_an_http_endpoint_on_a_loopback_host_is_accepted(self):
@@ -980,10 +983,39 @@ class TestProviderEndpointScheme(TestCase):
     def test_an_http_endpoint_on_a_host_that_only_starts_like_loopback_is_refused(
         self,
     ):
-        for host in ("localhost.example", "127.0.0.1.example", "10.0.0.5"):
+        """Only the host itself counts, not a name that starts the same."""
+        for host in (
+            "localhost.example",
+            "127.0.0.1.example",
+            "10.0.0.5",
+            "[::ffff:127.0.0.1]",
+        ):
             url = f"http://{host}/realms/r/token"
             with (
                 self.subTest(host=host),
                 override_settings(**_case(_with_server(TOKEN_ENDPOINT=url))),
             ):
                 self.assertEqual(len(step_up_problems("kc")), 1)
+
+
+class TestLoopbackHost(TestCase):
+    """Tests for function is_loopback_host"""
+
+    def test_localhost_and_the_loopback_networks_are_loopback(self):
+        """``localhost``, ``127.0.0.0/8`` and ``::1`` are loopback."""
+        for host in ("localhost", "127.0.0.1", "127.8.9.10", "::1"):
+            with self.subTest(host=host):
+                self.assertTrue(is_loopback_host(host))
+
+    def test_an_ipv4_mapped_loopback_address_is_not_loopback(self):
+        """Python 3.11 and 3.12 disagree on these, so the rule refuses them
+        on every version."""
+        for host in ("::ffff:127.0.0.1", "::ffff:7f00:1"):
+            with self.subTest(host=host):
+                self.assertFalse(is_loopback_host(host))
+
+    def test_other_hosts_are_not_loopback(self):
+        """A name or address outside the loopback networks is refused."""
+        for host in (None, "", "localhost.example", "10.0.0.5", "::2", "0.0.0.0"):
+            with self.subTest(host=host):
+                self.assertFalse(is_loopback_host(host))

@@ -798,6 +798,8 @@ class TestCacheBackendCheck(TestCase):
     the cache. A bad path then fails each step-up, so oidc.E003 names it."""
 
     def test_a_backend_that_django_cannot_use_is_an_error(self):
+        """A missing path, one that cannot be imported, and a class that is
+        not a cache backend are each one oidc.E003 error."""
         for backend in (
             False,
             None,
@@ -819,6 +821,21 @@ class TestCacheBackendCheck(TestCase):
                 # The other step-up checks read the backend too. None of
                 # them may raise and hide this error.
                 ids = [m.id for m in run_checks(tags=[Tags.security])]
+                self.assertIn("oidc.E003", ids)
+
+    def test_a_default_cache_that_is_not_a_mapping_is_an_error(self):
+        """A CACHES or CACHES['default'] that is not a mapping is an
+        oidc.E003 error, and no step-up check raises for it."""
+        for caches in ({"default": "redis"}, {"default": None}, ["default"]):
+            with (
+                self.subTest(caches=caches),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS, CACHES=caches),
+            ):
+                errors = check_step_up_configuration()
+                ids = [m.id for m in run_checks(tags=[Tags.security])]
+
+                self.assertIn("oidc.E003", [e.id for e in errors])
+                self.assertIn("CACHES['default']['BACKEND']", errors[-1].msg)
                 self.assertIn("oidc.E003", ids)
 
     def test_a_cache_backend_class_is_accepted(self):
