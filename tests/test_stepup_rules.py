@@ -14,6 +14,7 @@ from oidc.stepup_rules import (
     origin_of,
     parse_levels,
     prompt_problem,
+    requested_level_problem,
     seconds_setting,
 )
 
@@ -189,6 +190,25 @@ class TestEndpointQueryProblem(SimpleTestCase):
                 problem = endpoint_query_problem(f"{GOOD_URL}&claims={quote(claims)}")
 
                 self.assertIn(f"more than once: {name!r}", problem)
+
+
+class TestRequestedLevelProblem(SimpleTestCase):
+    """Tests for function requested_level_problem"""
+
+    def test_a_scalar_values_member_is_refused(self):
+        """OpenID Connect defines values as an array, and the endpoint
+        claims go to the provider as written. A list passes."""
+        for values, accepted in (('["gold"]', True), ('"gold"', False)):
+            claims = quote(f'{{"id_token":{{"acr":{{"values":{values}}}}}}}')
+            with self.subTest(values=values):
+                problem = requested_level_problem(
+                    f"{GOOD_URL}&claims={claims}", "acr", ("gold",)
+                )
+
+                if accepted:
+                    self.assertIsNone(problem)
+                else:
+                    self.assertIn("as a JSON array", problem)
 
 
 class TestAsLevel(SimpleTestCase):

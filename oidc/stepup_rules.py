@@ -348,7 +348,12 @@ def requested_level_problem(
     asked = [request["value"]] if "value" in request else []
     if "values" in request:
         values = request["values"]
-        asked.extend(values if isinstance(values, list) else [values])
+        if not isinstance(values, list):
+            return (
+                "the claims query of AUTHORIZATION_ENDPOINT must set values "
+                f"for {claim} as a JSON array"
+            )
+        asked.extend(values)
     if all(as_level(value) in levels for value in asked):
         return None
     return (
