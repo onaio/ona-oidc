@@ -1234,6 +1234,19 @@ class OpenIDClientTestCase(TestCase):
         self.assertFalse(hasattr(logs.records[0], "token_response"))
         self._assert_secret_not_exposed(mock_requests_post, logs, raised)
 
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=QUERY_MODE_AUTH_SERVERS)
+    @patch.object(requests, "post")
+    def test_retrieve_tokens_unparseable_redirect_location_is_a_failure(
+        self, mock_requests_post
+    ):
+        """Requests parses the Location of a 3xx even when it does not follow
+        it. ``http://[::1/x`` raises a ValueError, not a RequestException."""
+        mock_requests_post.side_effect = ValueError("Invalid IPv6 URL")
+
+        logged, _logs, _raised = self._retrieve_tokens_expecting_failure()
+
+        self.assertIn("ValueError", logged)
+
     @patch.object(requests, "post")
     def test_retrieve_tokens_failure_omits_encoded_echo(self, mock_requests_post):
         """
@@ -1430,6 +1443,33 @@ class OpenIDClientTestCase(TestCase):
         self.assertEqual(str(ctx.exception), "Userinfo request failed: InvalidHeader")
         self.assertIsNone(ctx.exception.__cause__)
         self.assertTrue(ctx.exception.__suppress_context__)
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_redirect_to_an_unparseable_location_is_a_provider_failure(
+        self, mock_requests_get
+    ):
+        """Requests parses the Location of a 3xx even when it does not follow
+        it. ``http://[::1/x`` raises a ValueError, not a RequestException."""
+        mock_requests_get.side_effect = ValueError("Invalid IPv6 URL")
+        client = OpenIDClient("default")
+
+        with self.assertRaises(NoJSONWebKeyFound) as jwks_ctx:
+            client._retrieve_jwks_related_to_kid("kid")
+        with self.assertRaises(UserInfoRequestFailed) as userinfo_ctx:
+            client.retrieve_user_info("access_token_value")
+
+        self.assertEqual(str(jwks_ctx.exception), "JWKS request failed: ValueError")
+        self.assertEqual(
+            str(userinfo_ctx.exception), "Userinfo request failed: ValueError"
+        )
 
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
