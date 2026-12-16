@@ -446,7 +446,7 @@ OPENID_IMPORT_USER = {
 
 ## Upgrading
 
-### Login nonces have one shape
+### Login nonces and states have one shape
 
 `login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
 check looks up only a nonce of that shape. A subclass that overrides
@@ -454,6 +454,9 @@ check looks up only a nonce of that shape. A subclass that overrides
 login while `USE_NONCES` is on. While it is off, such a subclass loses the
 `next` redirect that it stores under the nonce. Make the nonce with
 `new_token()`.
+
+The callback also looks up the PKCE verifier only for a `state` of that
+shape. With `USE_PKCE` on, a login whose `state` has another shape fails.
 
 ### The token, JWKS and userinfo requests follow no redirect
 
