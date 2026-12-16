@@ -454,6 +454,8 @@ To fix it, set `TOKEN_ENDPOINT` to the final URL. A redirect can point to a URL 
 curl -sS -o /dev/null -L -X POST -w '%{url_effective}\n' <TOKEN_ENDPOINT>
 ```
 
+The discovery `token_endpoint` can also redirect, for example behind a TLS proxy with a bad configuration. If that URL also redirects, use the URL that the curl command prints. Do not copy a `Location` header that has a query string. When `REQUEST_MODE` is `query`, that query string can contain the client secret.
+
 ### Users created by 2.10.0 and earlier have a usable empty password
 
 ona-oidc 2.10.0 and earlier created SSO users with an empty password. Django treats an empty password as usable, so those users can set a local password through the password reset flow. Later releases give new SSO users an unusable password. Existing users keep the empty one.
