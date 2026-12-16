@@ -1,4 +1,3 @@
-import logging
 import math
 import re
 import secrets
@@ -16,8 +15,6 @@ import jwt
 from jwt.exceptions import InvalidTokenError
 
 import oidc.settings as default
-
-logger = logging.getLogger(__name__)
 
 
 @sensitive_variables()
@@ -125,7 +122,7 @@ def email_claim_is_unverified(claims: dict, require_claim: Any) -> bool:
     ``require_claim`` is set. Some providers send the claim as a string.
     """
     if "email_verified" not in claims:
-        return bool(require_claim)
+        return bool(str_to_bool(require_claim))
     verified = claims["email_verified"]
     return not (
         verified is True
