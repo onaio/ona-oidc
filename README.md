@@ -209,6 +209,7 @@ rendering of that response carries the same key.
   positive. With `USE_PKCE`, the re-submit
   also needs the PKCE verifier, which expires `PKCE_CODE_CHALLENGE_TIMEOUT`
   seconds after the login started.
+
 ### Browser binding (login CSRF)
 
 Every login carries a `state` value, and the login start records it
