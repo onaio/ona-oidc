@@ -444,6 +444,12 @@ OPENID_IMPORT_USER = {
 
 ## Upgrading
 
+### A token endpoint that redirects now fails every sign-in
+
+ona-oidc no longer follows a redirect from `TOKEN_ENDPOINT`. Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. The log shows `Token request failed: HTTP <status>`, for example `HTTP 308`.
+
+To fix it, set `TOKEN_ENDPOINT` to the URL that the redirect points to.
+
 ### Users created by 2.10.0 and earlier have a usable empty password
 
 ona-oidc 2.10.0 and earlier created SSO users with an empty password. Django treats an empty password as usable, so those users can set a local password through the password reset flow. Later releases give new SSO users an unusable password. Existing users keep the empty one.
