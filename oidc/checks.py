@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.cache.backends.base import BaseCache
 from django.core.cache.backends.db import DatabaseCache
 from django.core.cache.backends.filebased import FileBasedCache
 from django.core.cache.backends.locmem import LocMemCache
@@ -577,6 +578,23 @@ def check_step_up_trusts_one_issuer(app_configs=None, **kwargs):
     ]
 
 
+def _cache_backend_problem() -> Optional[str]:
+    """Django imports the backend only when the cache is first used, so a
+    bad path would fail each step-up after the user proves a factor."""
+    caches = getattr(settings, "CACHES", None)
+    default = caches.get("default") if isinstance(caches, Mapping) else None
+    path = default.get("BACKEND") if isinstance(default, Mapping) else None
+    try:
+        if isinstance(path, str) and issubclass(import_string(path), BaseCache):
+            return None
+    except (ImportError, TypeError):
+        pass
+    return (
+        "CACHES['default']['BACKEND'] must be the import path of a Django "
+        f"cache backend class, not {path!r}"
+    )
+
+
 def check_step_up_configuration(app_configs=None, **kwargs):
     """Settings that would otherwise fail only after the user has proved a
     factor at the provider. :mod:`oidc.stepup_settings` holds the rules."""
@@ -587,7 +605,9 @@ def check_step_up_configuration(app_configs=None, **kwargs):
         f"{name}: {problem}" for name in blocks for problem in server_problems(name)
     ]
     problems.extend(deployment_problems())
+    problems.append(_cache_backend_problem())
     return [
         Error(f"Step-up is misconfigured: {problem}.", id="oidc.E003")
         for problem in problems
+        if problem
     ]

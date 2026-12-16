@@ -472,6 +472,11 @@ and `build_step_up_url` raises `ValueError` for them. `issue_grant` raises
 `CacheWriteFailed`, and `spend_grant` returns `False`, so a server that
 runs no system checks issues and spends no grant with them. The step-up
 callback refuses with `storage_failed` before the code exchange.
+`oidc.E003` also refuses a `CACHES['default']['BACKEND']` that is not the
+import path of a Django cache backend class. Django imports that path only
+when it first uses the cache, so the error otherwise comes after the user
+proves a factor. `build_step_up_url` does not check the path. Its first
+write to the cache fails.
 
 The system checks of the cache, `oidc.W002`, `oidc.W012` and
 `oidc.E003`, run only when a server has a `STEP_UP` block. An app that
