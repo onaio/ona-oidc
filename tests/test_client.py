@@ -15,6 +15,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponseRedirect
 from django.test import TestCase
 from django.test.utils import override_settings
+from django.utils.functional import lazy
 
 import jwt
 import requests
@@ -637,6 +638,20 @@ class OpenIDClientTestCase(TestCase):
             ):
                 OpenIDClient("pkce").login(redirect_after="/next")
         mock_cache_set.assert_not_called()
+
+    def test_login_with_a_lazy_authorization_endpoint_redirects(self):
+        """A ``reverse_lazy`` endpoint is a lazy string, not a ``str``."""
+        server = OPENID_CONNECT_AUTH_SERVERS["default"]
+        endpoint = lazy(lambda: server["AUTHORIZATION_ENDPOINT"], str)()
+        self.assertNotIsInstance(endpoint, str)
+        with override_settings(
+            OPENID_CONNECT_AUTH_SERVERS={
+                "default": {**server, "AUTHORIZATION_ENDPOINT": endpoint}
+            }
+        ):
+            response = OpenIDClient("default").login()
+
+        self.assertTrue(response.url.startswith(server["AUTHORIZATION_ENDPOINT"] + "?"))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={

@@ -15,6 +15,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponseRedirect
+from django.utils.functional import Promise
 from django.views.decorators.debug import sensitive_variables
 
 import jwt
@@ -736,6 +737,8 @@ class OpenIDClient:
         Redirects the user to the authorization endpoint for Authorization
         """
         endpoint = self.authorization_endpoint
+        if isinstance(endpoint, Promise):
+            endpoint = str(endpoint)
         if (
             not isinstance(endpoint, str)
             or not endpoint.strip()
@@ -801,7 +804,7 @@ class OpenIDClient:
         query = urlencode(params, quote_via=quote, safe=_AUTHORIZE_URL_SAFE_CHARS)
         response = HttpResponseRedirect(
             add_query(
-                self.authorization_endpoint,
+                endpoint,
                 RESERVED_AUTHORIZE_PARAMS.union(name for name, _ in params),
                 query,
             )
