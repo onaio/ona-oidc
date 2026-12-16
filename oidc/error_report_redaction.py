@@ -155,8 +155,7 @@ def redact_bytes(value):
 
 def redact_key(key):
     """``key`` through :func:`redact_text` when it is text or bytes. A key
-    can be a URL, such as the first item of ``build_step_up_url``'s
-    result."""
+    can be a URL."""
     if isinstance(key, str):
         return redact_text(key)
     if isinstance(key, (bytes, bytearray)):
