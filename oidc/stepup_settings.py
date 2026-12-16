@@ -6,8 +6,10 @@ server such as gunicorn runs no system checks, so the builder is the only
 guard at run time.
 """
 
+import ipaddress
 from collections.abc import Mapping
 from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
 from django.conf import settings
 
@@ -168,36 +170,55 @@ def _binding_problem(block) -> Optional[str]:
     )
 
 
+def is_provider_url(value: Any) -> bool:
+    """Whether ``value`` is a URL that step-up can send a request to or
+    read keys from: an https URL that :func:`is_http_url` accepts, or an
+    http one on a loopback host, such as a local test provider."""
+    if not is_http_url(value):
+        return False
+    parts = urlsplit(value)
+    return parts.scheme.lower() == "https" or _is_loopback(parts.hostname)
+
+
+def _is_loopback(hostname: str) -> bool:
+    if hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+_PROVIDER_URL_RULE = (
+    "must be an absolute https URL with a valid host, no credentials and no "
+    "space or hidden character. http is allowed only on a loopback host, "
+    "such as localhost"
+)
+
+
 def _authorization_endpoint_problem(server) -> Optional[str]:
     """The popup would resolve a relative URL against the application."""
     endpoint = server.get("AUTHORIZATION_ENDPOINT")
-    if is_http_url(endpoint):
+    if is_provider_url(endpoint):
         return endpoint_query_problem(endpoint)
-    return (
-        "AUTHORIZATION_ENDPOINT must be an absolute http or https URL with a "
-        "valid host, no credentials and no space or hidden character"
-    )
+    return f"AUTHORIZATION_ENDPOINT {_PROVIDER_URL_RULE}"
 
 
 def _token_endpoint_problem(server) -> Optional[str]:
-    """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is."""
-    if is_http_url(server.get("TOKEN_ENDPOINT")):
+    """Step-up always uses the code flow, whatever login's RESPONSE_TYPE is.
+    The request carries the code, the PKCE verifier and the client secret."""
+    if is_provider_url(server.get("TOKEN_ENDPOINT")):
         return None
-    return (
-        "TOKEN_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or hidden character, because "
-        "step-up uses the code flow"
-    )
+    return f"step-up uses the code flow, so TOKEN_ENDPOINT {_PROVIDER_URL_RULE}"
 
 
 def _jwks_endpoint_problem(server) -> Optional[str]:
     """The callback verifies the ID token with keys from this URL."""
-    if is_http_url(server.get("JWKS_ENDPOINT")):
+    if is_provider_url(server.get("JWKS_ENDPOINT")):
         return None
     return (
-        "JWKS_ENDPOINT must be an absolute http or https URL with a valid "
-        "host, no credentials and no space or hidden character, because "
-        "step-up verifies the ID token with its keys"
+        "step-up verifies the ID token with its keys, so JWKS_ENDPOINT "
+        f"{_PROVIDER_URL_RULE}"
     )
 
 
