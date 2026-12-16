@@ -72,3 +72,13 @@ class TestOneRuleList(TestCase):
                 override_settings(**_case(_with_server(REQUESTS_TIMEOUT=timeout))),
             ):
                 self.assertEqual(step_up_problems("kc"), [])
+
+    def test_a_claim_map_that_is_not_a_dict_is_one_problem(self):
+        """The subject binding is unresolved with such a map, but the map is
+        the one bad setting."""
+        viewset_config = {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]}
+        with override_settings(**_case(OPENID_CONNECT_VIEWSET_CONFIG=viewset_config)):
+            self.assertEqual(
+                step_up_problems("kc"),
+                ["OPENID_CONNECT_VIEWSET_CONFIG['MAP_CLAIM_TO_MODEL'] must be a dict"],
+            )

@@ -163,8 +163,10 @@ def _binding_problem(block) -> Optional[str]:
     """``expected_subject`` reads the user field with ``getattr``, which
     raises for a field that is not text. A blank claim or field names
     nobody."""
-    if text_problem(block, "SUBJECT_CLAIM", optional=True) or text_problem(
-        block, "SUBJECT_FIELD", optional=True
+    if (
+        text_problem(block, "SUBJECT_CLAIM", optional=True)
+        or text_problem(block, "SUBJECT_FIELD", optional=True)
+        or claim_map_problem()
     ):
         return None
     claim, field = subject_binding(block)

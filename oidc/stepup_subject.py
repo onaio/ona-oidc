@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def claim_map_problem() -> Optional[str]:
     """The problem with the claim map that the subject binding reads, or
-    None. :func:`subject_binding` reads a map that is not a dict as empty."""
+    None."""
     configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", None)
     if configured is None:
         return None
@@ -64,17 +64,20 @@ def subject_binding(
     Given only one of them, the other is found through ``MAP_CLAIM_TO_MODEL``.
     ``None`` and ``""`` mean unset.
 
-    When either is set but is not text, this gives ``(None, None)``, which
-    no token matches. The default binding would match the token, but the
-    settings name another binding. The settings can change after a flow
-    starts, and oidc.E003 reports such a value.
+    This gives ``(None, None)``, which no token matches, when either is
+    set but is not text, or when one of them must be found and
+    :func:`claim_map_problem` reports the claim map. A fallback binding
+    could match a token that the configured binding refuses. The settings
+    can change after a flow starts, and oidc.E003 reports such a value.
     """
     config = config or {}
     configured = (config.get("SUBJECT_CLAIM"), config.get("SUBJECT_FIELD"))
     if any(value not in (None, "") and not is_text(value) for value in configured):
         return None, None
-    mapping = _claim_map()
     claim, field = (value or None for value in configured)
+    if not (claim and field) and claim_map_problem():
+        return None, None
+    mapping = _claim_map()
     if claim and not field:
         # Login reads an unmapped ``emails`` list into the email field.
         field = mapping.get(claim, "email" if claim == "emails" else claim)

@@ -464,10 +464,13 @@ class TestSubjectBinding(TestCase):
         reads an unmapped emails list instead."""
         self.assertEqual(subject_binding({}), ("emails", "email"))
 
-    def test_a_claim_map_that_is_not_a_dict_is_read_as_empty(self):
-        """It must not raise in the callback after the state is spent.
-        oidc.E003 and build_step_up_url refuse it. A dict map is followed,
-        as the tests above show."""
+    def test_a_claim_map_that_is_not_a_dict_leaves_an_inferred_binding_unresolved(
+        self,
+    ):
+        """A flow can start with a valid map and end with a malformed one.
+        A fallback binding could then accept a token that the first binding
+        refuses. It must not raise in the callback after the state is spent.
+        oidc.E003 and build_step_up_url refuse such a map."""
         for viewset_config in (
             ["MAP_CLAIM_TO_MODEL"],
             {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]},
@@ -476,9 +479,17 @@ class TestSubjectBinding(TestCase):
                 self.subTest(viewset_config=viewset_config),
                 override_settings(OPENID_CONNECT_VIEWSET_CONFIG=viewset_config),
             ):
-                self.assertEqual(subject_binding({}), ("email", "email"))
+                self.assertEqual(subject_binding({}), (None, None))
                 self.assertEqual(
-                    subject_binding({"SUBJECT_CLAIM": "upn"}), ("upn", "upn")
+                    subject_binding({"SUBJECT_CLAIM": "upn"}), (None, None)
+                )
+                self.assertEqual(
+                    subject_binding({"SUBJECT_FIELD": "email"}), (None, None)
+                )
+                self.assertFalse(verify_subject({"email": "a@x.org"}, "a@x.org", {})[0])
+                self.assertEqual(
+                    subject_binding({"SUBJECT_CLAIM": "oid", "SUBJECT_FIELD": "email"}),
+                    ("oid", "email"),
                 )
 
     def test_verify_subject_reads_the_defaulted_claim(self):
