@@ -188,6 +188,8 @@ def default_cache_is(backend_class) -> bool:
     path that cannot be imported gives False."""
     caches = getattr(settings, "CACHES", {}) or {}
     path = caches.get("default", {}).get("BACKEND", "")
+    if not isinstance(path, str):
+        return False
     try:
         return issubclass(import_string(path), backend_class)
     except (ImportError, TypeError):
