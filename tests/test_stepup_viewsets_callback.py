@@ -624,10 +624,12 @@ class TestStepUpCallbackMixin(TestCase):
             def on_step_up_verified(self, request, claims, context):
                 return None
 
+        _, state = build_step_up_url("kc")
         claims = self._fresh(acr="gold", email="ana@example.org")
-        _, state = build_step_up_url("kc")
         result, reason = self._complete(View(), claims, state)
+        # Each flow needs a token newer than its own start.
         _, state = build_step_up_url("kc")
+        claims = self._fresh(acr="gold", email="ana@example.org")
         response = self._complete(
             View(), claims, state, method="step_up_popup_callback"
         )
