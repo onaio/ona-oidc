@@ -79,6 +79,9 @@ class StepUpCallbackMixin:
         Raise :class:`oidc.utils.CacheWriteFailed` when the result cannot be
         stored, as :func:`oidc.stepup_grants.issue_grant` does. The callback
         then refuses with ``storage_failed``.
+
+        Without an override, :meth:`complete_step_up` refuses with
+        ``step_up_unavailable`` before it reads the state.
         """
         raise NotImplementedError
 
@@ -128,6 +131,11 @@ class StepUpCallbackMixin:
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
         returns."""
+        if type(self).on_step_up_verified is StepUpCallbackMixin.on_step_up_verified:
+            logger.error(
+                "step-up: override on_step_up_verified on %s", type(self).__name__
+            )
+            return None, "step_up_unavailable"
         if auth_server is None:
             stashed = step_up_state_auth_server(state, unreadable=_STATE_UNREADABLE)
             if stashed is _STATE_UNREADABLE:

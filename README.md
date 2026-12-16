@@ -532,7 +532,9 @@ user must do the step-up again. Size the cache as
    `verify_step_up_context` to compare the stored `context` with the
    request. The default refuses every callback with `state_unbound`.
    Override `on_step_up_verified` to return what the proven factor gives,
-   for example `oidc.stepup_grants.issue_grant(user.pk, action)`.
+   for example `oidc.stepup_grants.issue_grant(user.pk, action)`. Without
+   it, each callback refuses with `step_up_unavailable` before it reads
+   the state.
    Override `expected_subject(request, claims, config)` when the value
    that identifies the user is not the `SUBJECT_FIELD` attribute of
    `request.user`. `config` is the `STEP_UP` block of the server. Read the
@@ -724,8 +726,9 @@ These reasons show a configuration problem. A new flow fails in the same
 way until you change the settings or the provider:
 
 - `step_up_unavailable`: no auth server has a `STEP_UP` block, an
-  override of `step_up_auth_server` returned a blank value, or the caller
-  passed a blank `auth_server`.
+  override of `step_up_auth_server` returned a blank value, the caller
+  passed a blank `auth_server`, or the view does not override
+  `on_step_up_verified`.
 - `claim_unconfigured`: `CLAIM` or `SATISFIED_BY` is not valid.
 - `client_unconfigured`: `OpenIDClient` cannot read the login settings of
   the server, such as `NONCE_CACHE_TIMEOUT`, or `ISSUER` is not usable.
