@@ -224,12 +224,32 @@ def build_step_up_url(
             "nonce": nonce,
             # The token request must send the URI that this request sent.
             "redirect_uri": redirect_uri,
+            **_provider_of(client),
         },
         ttl,
         "step-up state",
     )
 
     return url, state
+
+
+def _provider_of(client: OpenIDClient) -> dict:
+    """What identifies the provider of a flow. Redemption refuses a client
+    that differs, so a code is not sent to a provider that did not issue it."""
+    return {
+        "issuer": client.issuer,
+        "client_id": client.client_id,
+        "token_endpoint": client.token_endpoint,
+    }
+
+
+def _same_provider(stashed: dict, client: OpenIDClient) -> bool:
+    """Whether ``client`` is the provider that the flow started with. A state
+    that does not record a field does not match."""
+    return all(
+        name in stashed and stashed[name] == value
+        for name, value in _provider_of(client).items()
+    )
 
 
 def _checked_context(context: Any) -> Mapping:
@@ -520,7 +540,8 @@ def _exchange(
     ``ISSUER`` that the builder refuses, because without it the ID token
     check does not compare ``iss``. So does a ``TOKEN_ENDPOINT`` or
     ``JWKS_ENDPOINT`` that the builder refuses, such as plain http to a host
-    that is not loopback."""
+    that is not loopback. A provider that is not the one the flow started
+    with gives ``state_unknown``, and the user starts a new step-up."""
     if issuer_problem(server_settings(auth_server)):
         logger.error("step-up: ISSUER of %r is not usable", auth_server)
         return None, "client_unconfigured"
@@ -541,6 +562,11 @@ def _exchange(
             auth_server,
         )
         return None, "client_unconfigured"
+    if not _same_provider(stashed, client):
+        logger.warning(
+            "step-up: the provider of %r changed after the flow started", auth_server
+        )
+        return None, "state_unknown"
     try:
         # In the body whatever REQUEST_MODE login uses, because access logs
         # keep the URL, with the code, the verifier and the secret.
