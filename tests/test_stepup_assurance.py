@@ -7,6 +7,7 @@ from django.core.cache import cache
 from django.test import TestCase
 from django.test.utils import override_settings
 
+from oidc.client import ID_TOKEN_LEEWAY_SECONDS
 from oidc.stepup import (
     AUTH_TIME_LEEWAY_SECONDS,
     _auth_time_not_after_start,
@@ -144,6 +145,26 @@ class TestVerifyAssurance(TestCase):
 
         self.assertFalse(satisfied)
         self.assertEqual(reason, "auth_time_stale")
+
+    def test_the_clock_leeway_is_the_id_token_leeway(self):
+        """The ID token check refuses an ``iat`` past its leeway first, and
+        ``auth_time`` is never after ``iat``. A larger leeway here could
+        never apply."""
+        now = time.time()
+        ahead = {
+            30: (True, ""),
+            45: (False, "auth_time_stale"),
+        }
+        for seconds, expected in ahead.items():
+            with self.subTest(seconds=seconds):
+                self.assertEqual(
+                    verify_assurance(
+                        {"acr": "gold", "auth_time": now + seconds},
+                        KEYCLOAK["STEP_UP"],
+                    ),
+                    expected,
+                )
+        self.assertEqual(AUTH_TIME_LEEWAY_SECONDS, ID_TOKEN_LEEWAY_SECONDS)
 
     def test_an_auth_time_that_is_not_a_finite_number_is_invalid(self):
         """auth_time is a JSON number (OpenID Connect Core 2). Text of a

@@ -416,7 +416,7 @@ class TestRedeemStepUpAuthTimeAndNonce(ClearsCache, TestCase):
         lookup does not give the ``unreadable`` value."""
         unreadable = object()
         with self.assertRaises(InvalidCacheKey):
-            cache.get(_step_up_state_key("a b"))
+            cache.get("a b")
         _, good = build_step_up_url("kc")
         self.assertEqual(step_up_state_auth_server(good), "kc")
 
