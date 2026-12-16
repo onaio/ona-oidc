@@ -147,8 +147,8 @@ def _client_problem(auth_server: Any) -> Optional[str]:
 
 
 def _binding_problem(block) -> Optional[str]:
-    """``expected_subject`` reads the user field with ``getattr``, which
-    raises for a field that is not text. A blank claim or field names
+    """A callback reads the user field with ``getattr``, which raises for
+    a field that is not text. A blank claim or field names
     nobody."""
     if (
         text_problem(block, "SUBJECT_CLAIM", optional=True)
