@@ -9,7 +9,6 @@ from oidc.checks import (
     check_step_up_configuration,
     check_step_up_demands_fresh_authentication,
 )
-from oidc.stepup import build_step_up_url
 from tests.check_fixtures import _with_step_up
 from tests.stepup_fixtures import KEYCLOAK, SERVERS
 
@@ -415,7 +414,7 @@ class TestStepUpConfigurationCheck(TestCase):
             "kc": {
                 **_with_step_up()["kc"],
                 "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
-                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+                "TOKEN_ENDPOINT": "https://10.0.0.5:8080/realms/r/token",
                 "JWKS_ENDPOINT": "https://kc.example:8443/realms/r/certs",
             }
         }
@@ -494,38 +493,15 @@ class TestStepUpConfigurationCheck(TestCase):
             self.assertEqual([e.id for e in errors], ["oidc.E003"])
             self.assertIn("STEP_UP_POPUP_ORIGIN", errors[0].msg)
 
-    def test_a_known_claim_in_another_case_is_an_error(self):
-        """Claim names are compared exactly, and providers send these in
-        lower case. ``ACR`` would fail each step-up with ``claim_absent``,
-        and ``Email`` with ``subject_unverifiable``. Another claim keeps
-        its case. The builder applies the same rule."""
+    def test_a_claim_name_in_any_case_is_accepted_as_written(self):
+        """OpenID Connect compares claim names exactly, so step-up reads the
+        claim that the setting names. A provider can send a claim whose name
+        is not in lower case."""
         for key, value in (
             ("CLAIM", "ACR"),
-            ("CLAIM", "Amr"),
-            ("CLAIM", "TFP"),
-            ("CLAIM", "Acrs"),
-            ("SUBJECT_CLAIM", "Email"),
-            ("SUBJECT_CLAIM", "EMAILS"),
-            ("SUBJECT_CLAIM", "Sub"),
-            ("SUBJECT_CLAIM", "OID"),
-            ("SUBJECT_CLAIM", "UPN"),
-        ):
-            servers = _with_step_up(**{key: value})
-            with (
-                self.subTest(key=key, value=value),
-                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
-            ):
-                errors = check_step_up_configuration()
-
-                self.assertEqual([e.id for e in errors], ["oidc.E003"])
-                self.assertIn(f"STEP_UP['{key}']", errors[0].msg)
-                self.assertIn(repr(value.lower()), errors[0].msg)
-                with self.assertRaisesMessage(ValueError, f"STEP_UP['{key}']"):
-                    build_step_up_url("kc")
-        for key, value in (
             ("CLAIM", "amr"),
-            ("CLAIM", "tfp"),
             ("CLAIM", "Custom_Level"),
+            ("SUBJECT_CLAIM", "Email"),
             ("SUBJECT_CLAIM", "sub"),
             ("SUBJECT_CLAIM", "EmployeeId"),
         ):
@@ -534,9 +510,7 @@ class TestStepUpConfigurationCheck(TestCase):
                 self.subTest(key=key, value=value),
                 override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
             ):
-                messages = [e.msg for e in check_step_up_configuration()]
-
-                self.assertEqual([m for m in messages if key in m], [])
+                self.assertEqual(check_step_up_configuration(), [])
 
     def test_a_jwks_endpoint_that_is_not_an_http_url_is_an_error(self):
         """The callback verifies the ID token with keys from this URL, so it
