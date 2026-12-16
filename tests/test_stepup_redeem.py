@@ -15,6 +15,7 @@ from oidc.stepup import (
     _step_up_state_key,
     build_step_up_url,
     redeem_step_up,
+    step_up_config,
     step_up_state_auth_server,
 )
 from tests.caches import needs_test_redis, use_test_redis
@@ -712,3 +713,23 @@ class TestRedeemStepUpOnRedis(TestCase):
     test_two_racing_callbacks_cannot_both_exchange = (
         TestRedeemStepUp.test_two_racing_callbacks_cannot_both_exchange
     )
+
+
+class TestStepUpConfig(TestCase):
+    """Tests for function step_up_config"""
+
+    def test_a_step_up_block_that_is_not_a_dict_is_empty(self):
+        """The settings can change after a flow starts. A block of another
+        type, even a true one, must not reach ``config.get``."""
+        for block in (None, "x", ["gold"], 7):
+            servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
+            with (
+                self.subTest(block=block),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                self.assertEqual(step_up_config("kc"), {})
+
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=SERVERS)
+    def test_a_step_up_block_that_is_a_dict_is_given_as_it_is(self):
+        """The counterpart of the test above."""
+        self.assertEqual(step_up_config("kc"), KEYCLOAK["STEP_UP"])

@@ -27,6 +27,7 @@ Applications keep what is theirs: which actions are gated, what to do with the
 result, and how to remember that a step-up happened.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -41,7 +42,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.views.decorators.debug import sensitive_variables
 
-from oidc.client import NonceVerificationFailed, OpenIDClient
+from oidc.client import ID_TOKEN_LEEWAY_SECONDS, NonceVerificationFailed, OpenIDClient
 from oidc.stepup_rules import (
     CLIENT_SETTING_ERRORS,
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
@@ -72,10 +73,11 @@ from oidc.utils import (
 logger = logging.getLogger(__name__)
 
 #: How far ``auth_time`` may be after the time of this server, for a provider
-#: clock that runs ahead. It applies only to the age check of
-#: :func:`verify_assurance`. ``AUTH_TIME_SKEW_SECONDS`` is the allowance for
-#: a provider clock that runs behind.
-AUTH_TIME_LEEWAY_SECONDS = 60
+#: clock that runs ahead. The ID token check refuses an ``iat`` past
+#: ``ID_TOKEN_LEEWAY_SECONDS`` first, so a larger value could never apply.
+#: ``AUTH_TIME_SKEW_SECONDS`` is the allowance for a provider clock that runs
+#: behind.
+AUTH_TIME_LEEWAY_SECONDS = ID_TOKEN_LEEWAY_SECONDS
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
@@ -88,9 +90,11 @@ def _step_up_state_key(state: str) -> str:
     """Namespaced away from the login flow's own state.
 
     A step-up state redeemable at the login callback, or the reverse, would
-    let one flow's authorization be spent by the other.
+    let one flow's authorization be spent by the other. The key holds a hash
+    of the state, because cache keys reach logs that values do not.
     """
-    return f"{_STEP_UP_STATE_PREFIX}{state}"
+    digest = hashlib.sha256(state.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{_STEP_UP_STATE_PREFIX}{digest}"
 
 
 def step_up_config(auth_server: str) -> Mapping:
