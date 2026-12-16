@@ -624,8 +624,8 @@ class OpenIDClient:
         :param code_verifier: Code verifier used in PKCE flow
         :param redirect_uri: Overrides the configured one. RFC 6749 4.1.3
             requires it to match the value sent on the authorize request, so
-            a flow that used a different callback, such as step-up, must pass
-            it here or the provider rejects the exchange.
+            a flow that used another callback must pass it here or the
+            provider rejects the exchange.
         :param request_mode: Overrides ``REQUEST_MODE``, for this request
             only.
         :return: ID Token as a string
