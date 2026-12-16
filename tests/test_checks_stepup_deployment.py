@@ -131,9 +131,10 @@ class TestGrantCacheCheck(TestCase):
         self.assertIn("complete a step-up callback", warnings[0].msg)
 
     def test_the_database_cache_without_autocommit_is_reported(self):
-        """With AUTOCOMMIT False, the connection is never in autocommit
+        """With AUTOCOMMIT off, the connection is never in autocommit
         mode, so ``spend_grant`` refuses every grant, as in a transaction.
-        Only an explicit False warns: a missing AUTOCOMMIT means True."""
+        Django turns autocommit off for any false value, such as 0 or None.
+        A missing AUTOCOMMIT means True."""
         database_cache = {
             "default": {
                 "BACKEND": "django.core.cache.backends.db.DatabaseCache",
@@ -152,13 +153,17 @@ class TestGrantCacheCheck(TestCase):
         ):
             with override_settings(DATABASES=databases(AUTOCOMMIT=True)):
                 autocommit = check_step_up_grants_use_a_shared_cache()
-            with override_settings(DATABASES=databases(AUTOCOMMIT=False)):
-                warnings = check_step_up_grants_use_a_shared_cache()
+            off = []
+            for value in (False, 0, None):
+                with override_settings(DATABASES=databases(AUTOCOMMIT=value)):
+                    off.append((value, check_step_up_grants_use_a_shared_cache()))
 
         self.assertEqual(autocommit, [])
-        self.assertEqual([w.id for w in warnings], ["oidc.W012"])
-        self.assertIn("AUTOCOMMIT", warnings[0].msg)
-        self.assertIn("complete a step-up callback", warnings[0].msg)
+        for value, warnings in off:
+            with self.subTest(AUTOCOMMIT=value):
+                self.assertEqual([w.id for w in warnings], ["oidc.W012"])
+                self.assertIn(f"AUTOCOMMIT {value!r}", warnings[0].msg)
+                self.assertIn("complete a step-up callback", warnings[0].msg)
 
     def test_atomic_requests_on_a_database_without_the_cache_is_not_reported(
         self,

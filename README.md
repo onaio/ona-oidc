@@ -481,7 +481,8 @@ write to the cache fails.
 With Django's database cache, `spend_grant` refuses a grant and step-up
 refuses to redeem a state in a transaction, because a rollback would bring
 the deleted entry back. The `oidc.W012` system check warns when the database that the
-cache writes to sets `ATOMIC_REQUESTS`, or sets `AUTOCOMMIT` to `False`.
+cache writes to sets `ATOMIC_REQUESTS`, or sets `AUTOCOMMIT` to a false
+value, such as `False`, `0` or `None`.
 
 The system checks of the cache, `oidc.W002`, `oidc.W012` and
 `oidc.E003`, run only when a server has a `STEP_UP` block. An app that

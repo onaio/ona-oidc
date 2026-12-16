@@ -150,15 +150,15 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     host, so a step-up grant or state created on one worker can be unknown
     to the next. With the database cache, ``spend_grant`` refuses a grant
     and the callback refuses its state in a transaction.
-    ``ATOMIC_REQUESTS`` runs each view in one, and with ``AUTOCOMMIT``
-    False the connection is always in one."""
+    ``ATOMIC_REQUESTS`` runs each view in one, and with a false
+    ``AUTOCOMMIT``, such as 0 or None, the connection is always in one."""
     if not _step_up_blocks():
         return []
     if default_cache_is(DatabaseCache):
         alias = router.db_for_write(cache.cache_model_class)
         database = settings.DATABASES.get(alias, {})
-        if database.get("AUTOCOMMIT") is False:
-            setting = "AUTOCOMMIT False"
+        if not database.get("AUTOCOMMIT", True):
+            setting = f"AUTOCOMMIT {database['AUTOCOMMIT']!r}"
         elif database.get("ATOMIC_REQUESTS"):
             setting = "ATOMIC_REQUESTS"
         else:
