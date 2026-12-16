@@ -446,9 +446,13 @@ OPENID_IMPORT_USER = {
 
 ### A token endpoint that redirects now fails every sign-in
 
-ona-oidc no longer follows a redirect from `TOKEN_ENDPOINT`. Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. The log shows `Token request failed: HTTP <status>`, for example `HTTP 308`.
+The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. `OPENID_IMPORT_USER` is not changed yet. Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. Users see the error page "Unable to retrieve ID Token". The log shows `Token request failed: HTTP <status>`, for example `HTTP 308`.
 
-To fix it, set `TOKEN_ENDPOINT` to the URL that the redirect points to.
+To fix it, set `TOKEN_ENDPOINT` to the final URL. A redirect can point to a URL that also redirects. To find the final URL, use the `token_endpoint` value from the provider's `/.well-known/openid-configuration` document. Or run this command and use the URL that it prints:
+
+```sh
+curl -sS -o /dev/null -L -X POST -w '%{url_effective}\n' <TOKEN_ENDPOINT>
+```
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 
