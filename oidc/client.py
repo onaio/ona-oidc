@@ -790,7 +790,7 @@ class OpenIDClient:
                 params=data if self.request_mode == "query" else None,
                 headers=headers,
                 timeout=self.requests_timeout,
-                # A 307 or 308 would send the code and secret on again.
+                # Any redirect can send the code and secret to another URL.
                 allow_redirects=False,
             )
             response.raise_for_status()

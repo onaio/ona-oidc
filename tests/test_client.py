@@ -816,20 +816,25 @@ class OpenIDClientTestCase(TestCase):
         response._content = content
         return response
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
+    @override_settings(OPENID_CONNECT_AUTH_SERVERS=QUERY_MODE_AUTH_SERVERS)
     @patch.object(requests, "post")
     def test_retrieve_tokens_does_not_follow_a_redirect(self, mock_requests_post):
-        """A 307 or 308 redirect would send the code, the PKCE verifier and
-        the client secret again to the new location. The client does not
-        follow it, and a redirect with a JSON body is a failed request."""
-        for status_code in (301, 302, 303, 307, 308):
-            with self.subTest(status_code=status_code):
+        """Any redirect can send the code, the PKCE verifier and the client
+        secret to another URL. The client does not follow it, and any answer
+        outside 2xx is a failed request, whatever its body."""
+        bodies = (b'{"id_token": "from-the-redirect"}', b"<html>Moved</html>")
+        statuses = (100, 300, 301, 302, 303, 305, 307, 308)
+        for status_code, body in product(statuses, bodies):
+            with self.subTest(status_code=status_code, body=body):
                 mock_requests_post.reset_mock()
-                mock_requests_post.return_value = self._token_response(
-                    status_code, b'{"id_token": "from-the-redirect"}'
+                response = self._token_response(status_code, body)
+                response.headers["Location"] = (
+                    f"https://other.example.com/token?client_secret={LEAKY_SECRET}"
                 )
+                mock_requests_post.return_value = response
+
                 with self.assertLogs("oidc.client", level="ERROR") as logs:
-                    with self.assertRaises(TokenVerificationFailed):
+                    with self.assertRaises(TokenVerificationFailed) as raised:
                         OpenIDClient("pkce").retrieve_tokens_using_auth_code(
                             "auth_code", "123"
                         )
@@ -837,7 +842,13 @@ class OpenIDClientTestCase(TestCase):
                 self.assertFalse(
                     mock_requests_post.call_args.kwargs["allow_redirects"]
                 )
-                self.assertIn(f"HTTP {status_code}", logs.output[0])
+                self.assertEqual(
+                    logs.records[0].getMessage(),
+                    f"Token request failed: HTTP {status_code}",
+                )
+                self._assert_secret_not_exposed(
+                    mock_requests_post, logs, raised.exception
+                )
 
     def _retrieve_tokens_expecting_failure(self):
         with self.assertLogs("oidc.client", level="DEBUG") as logs:
