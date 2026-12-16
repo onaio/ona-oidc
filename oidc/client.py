@@ -781,7 +781,9 @@ class OpenIDClient:
             )
             params.append(("nonce", nonce))
 
-        if not isinstance(self.authorization_endpoint, str):
+        if not isinstance(self.authorization_endpoint, str) or not (
+            self.authorization_endpoint.strip()
+        ):
             raise ImproperlyConfigured(
                 f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
                 "['AUTHORIZATION_ENDPOINT'] must be set for login"

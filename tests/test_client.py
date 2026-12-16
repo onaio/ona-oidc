@@ -579,6 +579,26 @@ class OpenIDClientTestCase(TestCase):
         with self.assertRaisesMessage(ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"):
             OpenIDClient("default").login()
 
+    def test_login_with_a_blank_authorization_endpoint_is_improperly_configured(
+        self,
+    ):
+        """An empty or whitespace-only endpoint gives a relative redirect,
+        which does not reach the provider."""
+        server = OPENID_CONNECT_AUTH_SERVERS["default"]
+        for endpoint in ("", "   ", "\t\n"):
+            with (
+                self.subTest(endpoint=endpoint),
+                override_settings(
+                    OPENID_CONNECT_AUTH_SERVERS={
+                        "default": {**server, "AUTHORIZATION_ENDPOINT": endpoint}
+                    }
+                ),
+                self.assertRaisesMessage(
+                    ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"
+                ),
+            ):
+                OpenIDClient("default").login()
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")
