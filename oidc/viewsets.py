@@ -260,7 +260,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 is_new_browser = browser_id is None
                 if is_new_browser:
                     browser_id = mint_login_browser_id()
-                if not claim_login_binding(browser_id, state):
+                if not self._claim_login_binding(browser_id, state):
                     self._forget_login_start(login_query)
                     logger.warning(
                         "Refused login start for auth_server=%r: the browser "
@@ -705,12 +705,26 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
             template_name="oidc/oidc_unrecoverable_error.html",
         )
 
+    @staticmethod
+    def _claim_login_binding(browser_id: str, state: str) -> bool:
+        """A cache error refuses the start, as a failed claim does. The
+        cache backends raise no common error type."""
+        try:
+            return claim_login_binding(browser_id, state)
+        except Exception as exc:
+            logger.warning("Login binding claim failed: %s", type(exc).__name__)
+            return False
+
     def _forget_login_start(self, login_query: dict) -> None:
-        """Delete the state and nonce entries that login() cached."""
-        self._clear_login_states({"state": login_query["state"][0]})
+        """Delete the state and nonce entries that login() cached. When the
+        cache is down, the entries expire on their own."""
         nonce = login_query.get("nonce", [None])[0]
-        if is_token(nonce):
-            cache.delete(nonce)
+        try:
+            self._clear_login_states({"state": login_query["state"][0]})
+            if is_token(nonce):
+                cache.delete(nonce)
+        except Exception as exc:
+            logger.warning("Login start cleanup failed: %s", type(exc).__name__)
 
     def _clear_login_states(self, server_response: dict) -> None:
         """Clear cached login states

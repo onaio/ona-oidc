@@ -3818,6 +3818,39 @@ class LoginBrowserBindingTestCase(TestCase):
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
+            "default": {**BINDING_AUTH_SERVERS["default"], "USE_PKCE": True}
+        }
+    )
+    def test_a_cache_error_on_the_claim_refuses_the_start(self):
+        """As a failed claim does: no 500, and no cookie. The start is
+        refused even when the cleanup cannot reach the cache either."""
+        state = "S" * 43
+        for delete_fails in (False, True):
+            with (
+                self.subTest(delete_fails=delete_fails),
+                patch(
+                    "oidc.viewsets.claim_login_binding",
+                    side_effect=ConnectionError("cache down"),
+                ),
+                patch("oidc.client.secrets.token_urlsafe", return_value=state),
+                patch.object(
+                    cache,
+                    "delete",
+                    side_effect=ConnectionError("cache down") if delete_fails else None,
+                    wraps=cache.delete,
+                ),
+                self.assertLogs("oidc", "WARNING") as logs,
+            ):
+                response = self._login_response({})
+
+                self.assertEqual(response.status_code, 429)
+                self.assertEqual(self._binding_cookies(response), {})
+                self.assertIn("ConnectionError", "\n".join(logs.output))
+                if not delete_fails:
+                    self.assertIsNone(cache.get(state_cache_key(state)))
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
             "default": {**BINDING_AUTH_SERVERS["default"], "USE_NONCES": True}
         }
     )
