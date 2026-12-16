@@ -834,7 +834,9 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                     template_name="oidc/oidc_unrecoverable_error.html",
                 )
             bound.update(client=client, state=state_value)
-            if client.use_pkce and state_value:
+            # The username form re-submit exchanges no code, so it needs no
+            # verifier; its single-use continuation already ties it to the login.
+            if client.use_pkce and state_value and continuation is None:
                 # Get the original code verifier for PKCE flow. We only
                 # consult the namespaced key — never the raw state value
                 # — so an attacker who reaches this branch with a

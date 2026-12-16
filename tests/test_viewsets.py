@@ -2539,6 +2539,73 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
+    def test_a_failed_callback_does_not_end_a_login_at_the_username_form(self):
+        """A failing callback for the same state, sent while the username
+        form is open (a duplicate POST, or the back button in query mode),
+        does not stop the form's re-submit from signing in."""
+        view = UserModelOpenIDConnectViewset.as_view(
+            {"get": "callback", "post": "callback"}
+        )
+        for number, mode in enumerate(("form_post", "query"), start=14):
+            state = f"pkce_form_{mode}"
+            claims = {"given_name": "Jane", "email": f"{number}@example.com"}
+            servers = {
+                **OPENID_CONNECT_AUTH_SERVERS,
+                "pkce": {**OPENID_CONNECT_AUTH_SERVERS["pkce"], "RESPONSE_MODE": mode},
+            }
+            params = {"state": state, "code": "c"}
+            callback = (
+                self.factory.post("/", data=params)
+                if mode == "form_post"
+                else self.factory.get("/", data=params)
+            )
+            with (
+                self.subTest(mode=mode),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+            ):
+                cache.set(state_cache_key(state), "123")
+                with (
+                    patch.object(
+                        OpenIDClient,
+                        "retrieve_tokens_using_auth_code",
+                        return_value={"id_token": "id_token"},
+                    ),
+                    patch.object(
+                        OpenIDClient, "verify_and_decode_id_token", return_value=claims
+                    ),
+                ):
+                    form = view(callback, auth_server="pkce")
+                self.assertEqual(form.status_code, 200)
+                self.assertIn(LOGIN_CONTINUATION_FIELD, form.data)
+
+                with patch.object(
+                    OpenIDClient,
+                    "retrieve_tokens_using_auth_code",
+                    side_effect=TokenVerificationFailed("code already used"),
+                ):
+                    failed = view(callback, auth_server="pkce")
+                self.assertEqual(failed.status_code, 401)
+
+                resubmit = view(
+                    self.factory.post(
+                        "/",
+                        data={
+                            LOGIN_CONTINUATION_FIELD: form.data[
+                                LOGIN_CONTINUATION_FIELD
+                            ],
+                            "username": f"jane_{mode}",
+                            USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                        },
+                    ),
+                    auth_server="pkce",
+                )
+                self.assertEqual(resubmit.status_code, 302)
+                self.assertTrue(User.objects.filter(username=f"jane_{mode}").exists())
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
     def test_username_form_on_a_pkce_server_keeps_the_verifier(self):
         """Showing the username form keeps the PKCE verifier, so the re-submit
         signs in; the sign-in then removes the verifier."""
