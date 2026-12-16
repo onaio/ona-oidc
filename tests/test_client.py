@@ -1336,6 +1336,41 @@ class OpenIDClientTestCase(TestCase):
             allow_redirects=False,
         )
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {
+                **OPENID_CONNECT_AUTH_SERVERS["default"],
+                "USER_INFO_ENDPOINT": "https://example.com/oauth2/userinfo",
+            }
+        }
+    )
+    @patch.object(requests, "get")
+    def test_a_location_header_that_is_not_utf8_is_a_provider_failure(
+        self, mock_requests_get
+    ):
+        """``requests`` decodes the ``Location`` header of a redirect even
+        when it does not follow it, and raises ``UnicodeDecodeError``. Each
+        GET gives its own provider error, not a server error."""
+        mock_requests_get.side_effect = UnicodeDecodeError(
+            "utf-8", b"\xff", 0, 1, "invalid start byte"
+        )
+        client = OpenIDClient("default")
+        calls = {
+            "JWKS request failed: UnicodeDecodeError": (
+                NoJSONWebKeyFound,
+                lambda: client._retrieve_jwks_related_to_kid("kid"),
+            ),
+            "Userinfo request failed: UnicodeDecodeError": (
+                UserInfoRequestFailed,
+                lambda: client.retrieve_user_info("access_token_value"),
+            ),
+        }
+        for reason, (error, call) in calls.items():
+            with self.subTest(reason):
+                with self.assertRaises(error) as ctx:
+                    call()
+                self.assertEqual(str(ctx.exception), reason)
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(requests, "get")
     def test_a_jwks_body_that_is_not_a_key_set_is_a_signing_key_failure(

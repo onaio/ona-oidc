@@ -306,7 +306,7 @@ class OpenIDClient:
                 timeout=self.requests_timeout,
                 allow_redirects=False,
             )
-        except requests.RequestException as exc:
+        except (requests.RequestException, UnicodeError) as exc:
             raise NoJSONWebKeyFound(
                 f"JWKS request failed: {type(exc).__name__}"
             ) from exc
@@ -338,7 +338,7 @@ class OpenIDClient:
                 timeout=self.requests_timeout,
                 allow_redirects=False,
             )
-        except requests.RequestException as exc:
+        except (requests.RequestException, UnicodeError) as exc:
             raise UserInfoRequestFailed(
                 f"Userinfo request failed: {type(exc).__name__}"
             ) from exc
