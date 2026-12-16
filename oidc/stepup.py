@@ -41,7 +41,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.views.decorators.debug import sensitive_variables
 
-from oidc.client import NonceVerificationFailed, OpenIDClient
+from oidc.client import ID_TOKEN_LEEWAY_SECONDS, NonceVerificationFailed, OpenIDClient
 from oidc.stepup_rules import (
     CLIENT_SETTING_ERRORS,
     DEFAULT_AUTH_TIME_SKEW_SECONDS,
@@ -72,10 +72,11 @@ from oidc.utils import (
 logger = logging.getLogger(__name__)
 
 #: How far ``auth_time`` may be after the time of this server, for a provider
-#: clock that runs ahead. It applies only to the age check of
-#: :func:`verify_assurance`. ``AUTH_TIME_SKEW_SECONDS`` is the allowance for
-#: a provider clock that runs behind.
-AUTH_TIME_LEEWAY_SECONDS = 60
+#: clock that runs ahead. The ID token check refuses an ``iat`` past
+#: ``ID_TOKEN_LEEWAY_SECONDS`` first, so a larger value could never apply.
+#: ``AUTH_TIME_SKEW_SECONDS`` is the allowance for a provider clock that runs
+#: behind.
+AUTH_TIME_LEEWAY_SECONDS = ID_TOKEN_LEEWAY_SECONDS
 
 _STEP_UP_STATE_PREFIX = "oidc:step-up:"
 
