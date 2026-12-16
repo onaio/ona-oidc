@@ -384,9 +384,13 @@ def redeem_step_up(
 ) -> Tuple[Optional[dict], dict, Optional[str]]:
     """Exchange ``code`` and return ``(claims, context, reason)``.
 
-    Internal. :meth:`oidc.stepup_viewsets.StepUpCallbackMixin.complete_step_up`
-    calls it, and then checks the subject, the address and the assurance
-    level. An application completes a step-up with ``complete_step_up``.
+    The claims that this returns are not yet proof of anything. The caller
+    must bind the callback to the session that started the flow with
+    ``check_context``. Then the caller must check that the subject is the
+    signed-in user with :func:`oidc.stepup_subject.verify_subject`, apply
+    the email policy with :func:`verify_email_verified`, and check the
+    assurance level with :func:`verify_assurance`. Only then can it grant
+    access.
 
     On failure ``claims`` is ``None`` and ``reason`` is ``state_unknown``,
     ``storage_failed`` when the cache cannot be reached or cannot make the
@@ -402,9 +406,6 @@ def redeem_step_up(
     the session that started it, so it is required. A refused callback leaves
     the state and gets ``{}`` as the context. So a callback from another
     session cannot cancel the flow or read its context.
-
-    The claims that this returns are not yet proof of anything.
-    ``complete_step_up`` makes the other checks.
     """
     stashed, context, reason = _spend_state(auth_server, state, check_context)
     if reason is not None:
