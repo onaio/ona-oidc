@@ -2,7 +2,6 @@
 System checks for the oidc app
 """
 
-import ipaddress
 from collections.abc import Mapping
 from typing import List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -31,7 +30,7 @@ from oidc.stepup_rules import (
     seconds_setting,
     text_problem,
 )
-from oidc.stepup_settings import deployment_problems, server_problems
+from oidc.stepup_settings import deployment_problems, is_loopback_host, server_problems
 from oidc.stepup_subject import (
     OPAQUE_CLAIMS,
     compares_an_address,
@@ -352,21 +351,6 @@ _STEP_UP_URL_SETTINGS = (
     "JWKS_ENDPOINT",
     "ISSUER",
 )
-_LOOPBACK_NETWORKS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-)
-
-
-def _is_loopback(host: str) -> bool:
-    """``localhost``, an address in ``127.0.0.0/8``, or ``::1``."""
-    if host == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return any(address in network for network in _LOOPBACK_NETWORKS)
 
 
 def _is_plain_http(value) -> bool:
@@ -375,7 +359,7 @@ def _is_plain_http(value) -> bool:
     if not is_http_url(value):
         return False
     parts = urlsplit(value)
-    return parts.scheme.lower() == "http" and not _is_loopback(parts.hostname)
+    return parts.scheme.lower() == "http" and not is_loopback_host(parts.hostname)
 
 
 def _plain_http_settings(server, block) -> List[str]:
