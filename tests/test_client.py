@@ -599,6 +599,32 @@ class OpenIDClientTestCase(TestCase):
             ):
                 OpenIDClient("default").login()
 
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "pkce": {
+                **{
+                    key: value
+                    for key, value in OPENID_CONNECT_AUTH_SERVERS["pkce"].items()
+                    if key != "AUTHORIZATION_ENDPOINT"
+                },
+                "USE_NONCES": True,
+            }
+        }
+    )
+    @patch.object(cache, "set")
+    def test_login_without_an_authorization_endpoint_caches_nothing(
+        self, mock_cache_set
+    ):
+        """The PKCE verifier and the nonce are not stored for a login that
+        cannot start."""
+        client = OpenIDClient("pkce")
+        self.assertTrue(client.use_pkce and client.cache_nonces)
+
+        with self.assertRaisesMessage(ImproperlyConfigured, "AUTHORIZATION_ENDPOINT"):
+            client.login(redirect_after="/next")
+
+        mock_cache_set.assert_not_called()
+
     @override_settings(OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS)
     @patch.object(cache, "set")
     @patch.object(secrets, "token_urlsafe")

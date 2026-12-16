@@ -730,6 +730,14 @@ class OpenIDClient:
         """
         Redirects the user to the authorization endpoint for Authorization
         """
+        if not isinstance(self.authorization_endpoint, str) or not (
+            self.authorization_endpoint.strip()
+        ):
+            raise ImproperlyConfigured(
+                f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
+                "['AUTHORIZATION_ENDPOINT'] must be set for login"
+            )
+
         params: list[tuple[str, Any]] = [
             ("client_id", self.client_id),
             ("redirect_uri", self.redirect_uri),
@@ -781,13 +789,6 @@ class OpenIDClient:
             )
             params.append(("nonce", nonce))
 
-        if not isinstance(self.authorization_endpoint, str) or not (
-            self.authorization_endpoint.strip()
-        ):
-            raise ImproperlyConfigured(
-                f"OPENID_CONNECT_AUTH_SERVERS[{self.auth_server!r}]"
-                "['AUTHORIZATION_ENDPOINT'] must be set for login"
-            )
         query = urlencode(params, quote_via=quote, safe=_AUTHORIZE_URL_SAFE_CHARS)
         response = HttpResponseRedirect(
             add_query(
