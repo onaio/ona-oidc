@@ -131,11 +131,8 @@ def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
         Warning(
             "Step-up accepts a token with a missing or null auth_time, for: "
             f"{_names(offenders)}. For such a token, step-up cannot show "
-            "that the user signed in again. For a numeric auth_time, step-up "
-            "does not apply MAX_AUTH_AGE_SECONDS, and accepts a time more "
-            "than 60 seconds in the future. It still refuses an auth_time "
-            "that is not a finite number, and a time that is not after the "
-            "second in which the flow started, less AUTH_TIME_SKEW_SECONDS.",
+            "that the user signed in again. A token with an auth_time still "
+            "gets every auth_time check.",
             hint=(
                 "The browser can change max_age and prompt in the request. "
                 "Freshness then depends only on the policy of the provider. "

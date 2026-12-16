@@ -296,9 +296,9 @@ class TestAuthTimeOptOutCheck(TestCase):
         self.assertEqual(warning.id, "oidc.W009")
         self.assertIn("for: b2c.", warning.msg)
         self.assertIn("policy", warning.hint)
-        # The opt-out also removes two checks of a numeric auth_time.
-        self.assertIn("MAX_AUTH_AGE_SECONDS", warning.msg)
-        self.assertIn("more than 60 seconds in the future", warning.msg)
+        # The opt-out applies only to a token with no auth_time.
+        self.assertIn("still gets every auth_time check", warning.msg)
+        self.assertNotIn("does not apply MAX_AUTH_AGE_SECONDS", warning.msg)
 
     def test_only_false_is_reported(self):
         """verify_assurance turns off the auth_time check only for False. A
