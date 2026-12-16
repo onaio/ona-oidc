@@ -491,7 +491,7 @@ class TestSubjectBinding(TestCase):
         """A flow can start with a valid map and end with a malformed one.
         A fallback binding could then accept a token that the first binding
         refuses. It must not raise in the callback after the state is spent.
-        oidc.E003 and build_step_up_url refuse such a map."""
+        The step-up settings rules refuse such a map."""
         for viewset_config in (
             ["MAP_CLAIM_TO_MODEL"],
             {"MAP_CLAIM_TO_MODEL": [["upn", "email"]]},
@@ -840,8 +840,8 @@ class TestEmailOptOutWithServerChecks(TestCase):
                     self.assertEqual(self._verify(server, claims, config), expected)
 
     def test_with_the_server_checks_off_nothing_is_refused(self):
-        """The opt-out with the server defaults checks no address. The
-        oidc.W006 system check warns about it."""
+        """The opt-out with the server defaults checks no address.
+        A settings check can warn about it."""
         claims = {"emails": ["mallory@a.example", self.VICTIM], "email_verified": True}
         for config in (_OPTED_OUT, _BY_EMAILS_OPTED_OUT):
             with self.subTest(config=config):

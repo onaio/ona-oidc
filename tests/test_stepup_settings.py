@@ -36,9 +36,7 @@ class TestServerSettings(TestCase):
 
 
 class TestOneRuleList(TestCase):
-    """The ``oidc.E003`` check and ``build_step_up_url`` read one list of
-    rules. A server such as gunicorn runs no system checks, so the builder
-    is the only guard at run time."""
+    """``step_up_problems`` is the one list of rules for a step-up server."""
 
     def setUp(self):
         cache.clear()
