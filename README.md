@@ -920,6 +920,7 @@ rendering of that response carries the same key.
   positive. With `USE_PKCE`, the re-submit
   also needs the PKCE verifier, which expires `PKCE_CODE_CHALLENGE_TIMEOUT`
   seconds after the login started.
+
 ### Browser binding (login CSRF)
 
 Every login carries a `state` value, and the login start records it
@@ -1313,7 +1314,7 @@ OPENID_IMPORT_USER = {
 
 ## Upgrading
 
-### Login nonces have one shape
+### Login nonces and states have one shape
 
 `login()` now makes its nonce with `oidc.utils.new_token()`, and the ID token
 check looks up only a nonce of that shape. A subclass that overrides
@@ -1321,6 +1322,9 @@ check looks up only a nonce of that shape. A subclass that overrides
 login while `USE_NONCES` is on. While it is off, such a subclass loses the
 `next` redirect that it stores under the nonce. Make the nonce with
 `new_token()`.
+
+The callback also looks up the PKCE verifier only for a `state` of that
+shape. With `USE_PKCE` on, a login whose `state` has another shape fails.
 
 ### The token, JWKS and userinfo requests follow no redirect
 
@@ -1359,17 +1363,31 @@ Fix these settings before you add the block.
 
 `login()` keeps a query in `AUTHORIZATION_ENDPOINT`, but drops a parameter
 with the name of a login parameter, or of a reserved one such as
-`code_challenge` that login does not send. To send such a parameter, use
-the setting that controls it, such as `USE_PKCE`.
+`code_challenge` that login does not send. A login parameter is one that
+`login()` sends. These are the parameters it makes, such as `state`, and
+the `extra_params` it gets. The login view passes the browser parameters
+that `LOGIN_QUERY_PARAM_ALLOWLIST` allows as `extra_params`. So when the
+allowlist has `prompt`, a `prompt` from the browser replaces a `prompt` in
+the endpoint. To send a reserved parameter, use the setting that controls
+it, such as `USE_PKCE`.
+
+### The login binding is in `oidc.login_binding`
+
+The login binding code moved from `oidc.client` to `oidc.login_binding`.
+Imports of its public names from `oidc.client` still work. The private
+names, such as `_state_digest` and `_login_binding_key`, are only in
+`oidc.login_binding` now. The binding code reads the cache of
+`oidc.login_binding`, so a test that patches `oidc.client.cache` no longer
+changes it. Patch `oidc.login_binding.cache` instead.
 
 ### The PKCE helpers are public
 
 `OpenIDClient._generate_pkce_code_verifier` and
 `_generate_pkce_code_challenge` are now `generate_pkce_code_verifier` and
-`generate_pkce_code_challenge`. The old names still work for one release.
-Each call to an old name gives a `DeprecationWarning`. ona-oidc calls only
-the new names, so an override of an old name is no longer called. Rename
-such overrides.
+`generate_pkce_code_challenge`. The old names still work, and a later
+release removes them. Each call to an old name gives a
+`DeprecationWarning`. ona-oidc calls only the new names, so an override of
+an old name is no longer called. Rename such overrides.
 
 ### Users created by 2.10.0 and earlier have a usable empty password
 
