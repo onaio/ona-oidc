@@ -953,11 +953,6 @@ class OpenIDClientTestCase(TestCase):
                     )
         mock_requests_post.assert_not_called()
 
-    def test_an_empty_expected_nonce_matches_nothing(self):
-        """A missing stored nonce must not match an empty token nonce."""
-        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
-        self.assertFalse(_nonce_matches("", ""))
-
     @patch.object(requests, "post")
     def test_the_request_mode_argument_overrides_the_setting(self, mock_post):
         """A ``request_mode`` argument wins over the server's mode, in both
@@ -2035,6 +2030,19 @@ class NonceLookupTestCase(TestCase):
                 self.assertRaises(NonceVerificationFailed),
             ):
                 self.decode(nonce, "pkce", expected_nonce=None)
+
+    def test_an_empty_expected_nonce_matches_nothing(self, *_mocks):
+        """A missing stored nonce must not match an empty token nonce."""
+        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
+        self.assertFalse(_nonce_matches("", ""))
+
+    def test_an_expected_nonce_that_is_not_ascii_text_matches_nothing(self, *_mocks):
+        """``compare_digest`` raises on bytes or non-ASCII text, which would
+        be a server error, not a refusal."""
+        self.assertTrue(_nonce_matches(LOGIN_NONCE, LOGIN_NONCE))
+        for expected in (5, b"x", LOGIN_NONCE.encode(), "\u00e9" * 43):
+            with self.subTest(expected=expected):
+                self.assertFalse(_nonce_matches(LOGIN_NONCE, expected))
 
     def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
         """The entry is this server's, so only the shape check refuses it."""
