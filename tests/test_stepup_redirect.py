@@ -143,8 +143,6 @@ class TestRedirectUriProblem(SimpleTestCase):
             ("/oidc/kc/%2E/callback", True),
             ("/oidc/kc/%2e%2E/kc/callback", True),
             ("/step-up/..", True),
-            ("/x\\..\\oidc\\kc\\callback", True),
-            ("/step-up\\callback", True),
             ("/step.up/callback", False),
             ("/step-up/.well/x", False),
             ("/step-up/.../x", False),
@@ -157,6 +155,16 @@ class TestRedirectUriProblem(SimpleTestCase):
                     self.assertIn("dot segment", problem or "")
                 else:
                     self.assertIsNone(problem)
+
+    def test_a_literal_backslash_in_the_path_is_refused(self):
+        """A browser reads a backslash as a slash, so ``\\..`` would act as a
+        dot segment. The URL rule refuses a literal backslash first."""
+        for path in ("/x\\..\\oidc\\kc\\callback", "/step-up\\callback"):
+            block = {**LOGIN_ROUTE, "REDIRECT_URI": f"https://app.example{path}"}
+            with self.subTest(path=path):
+                problem = redirect_uri_problem(block, KEYCLOAK)
+
+                self.assertIn("absolute http or https URL", problem or "")
 
     def test_a_query_with_an_oauth_response_name_is_refused(self):
         """A provider adds its response to the callback query. A configured
