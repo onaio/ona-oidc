@@ -298,6 +298,16 @@ class TestEmailClaimIsUnverified(TestCase):
         self.assertIs(email_claim_is_unverified({}, None), False)
         self.assertIs(email_claim_is_unverified({}, 1), True)
 
+    def test_a_text_false_counts_as_unset_or_unverified(self):
+        """A setting or a claim given as the text "False" is not true."""
+        for text in ("False", "false"):
+            with self.subTest(text=text):
+                self.assertIs(email_claim_is_unverified({}, text), False)
+                self.assertIs(
+                    email_claim_is_unverified({"email_verified": text}, False), True
+                )
+        self.assertIs(email_claim_is_unverified({}, "True"), True)
+
 
 class TestTokens(TestCase):
     """``is_token`` decides whether a value from a request reaches a cache key."""
