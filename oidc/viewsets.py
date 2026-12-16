@@ -256,7 +256,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 if is_new_browser:
                     browser_id = mint_login_browser_id()
                 if not claim_login_binding(browser_id, state):
-                    self._clear_login_states({"state": state})
+                    self._clear_login_states(client, {"state": state})
                     logger.warning(
                         "Refused login start for auth_server=%r: the browser "
                         "has too many pending logins, or the cache write failed",
@@ -707,14 +707,22 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
             template_name="oidc/oidc_unrecoverable_error.html",
         )
 
-    def _clear_login_states(self, server_response: dict) -> None:
-        """Clear cached login states
+    def _clear_login_states(self, client: OpenIDClient, server_response: dict) -> None:
+        """Delete the PKCE verifier cached under the response's state.
 
-        :param server_response: Response from authorization server
+        A cache error is logged, not raised, so it cannot change the
+        response the caller sends.
         """
         state = server_response.get("state")
-        if state:
+        if not client.use_pkce or not state:
+            return
+        try:
             cache.delete(state_cache_key(state))
+        except Exception as e:
+            logger.warning(
+                "Could not delete a PKCE verifier from the cache: %s",
+                type(e).__name__,
+            )
 
     @staticmethod
     def _expire_login_binding(
@@ -751,6 +759,11 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
             continues = isinstance(data, dict) and LOGIN_CONTINUATION_FIELD in data
             return response
         finally:
+            # No step after the token exchange reads the verifier. With
+            # binding off, nothing else stops a replay of the same code and
+            # state.
+            if bound:
+                self._clear_login_states(bound["client"], {"state": bound["state"]})
             if bound and not continues:
                 self._expire_login_binding(
                     bound["client"], request.COOKIES, bound["state"]
@@ -791,9 +804,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 if continuation is None:
                     return self._retry_authentication_response()
                 # The stashed `state` binds the re-submit to the login that
-                # rendered the form, and lets the success path's
-                # _clear_login_states drop the PKCE cache entry that
-                # client.login() wrote.
+                # rendered the form.
                 server_response = {
                     "id_token": continuation["id_token"],
                     "state": continuation.get("state"),
@@ -830,7 +841,9 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                     template_name="oidc/oidc_unrecoverable_error.html",
                 )
             bound.update(client=client, state=state_value)
-            if client.use_pkce and state_value:
+            # The username form re-submit exchanges no code, so it needs no
+            # verifier. Its single-use continuation ties it to the login.
+            if client.use_pkce and state_value and continuation is None:
                 # Get the original code verifier for PKCE flow. We only
                 # consult the namespaced key — never the raw state value
                 # — so an attacker who reaches this branch with a
@@ -911,7 +924,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                         user_data.update({"username": provided_username})
                     if self._email_is_unverified(client, user_claims, user_data):
                         logger.warning("Login rejected: email address not verified")
-                        self._clear_login_states(server_response)
                         return self._unverified_email_response()
                     filter_kwargs = None
                     q_objects = Q()
@@ -936,7 +948,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                         user = self.user_model.objects.get(q_objects)
 
                     if not user and not self.auto_create_user:
-                        self._clear_login_states(server_response)
                         response = Response(
                             {
                                 "error": _(
@@ -1054,7 +1065,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                     if user:
                         user.last_login = timezone.now()
                         user.save(update_fields=["last_login"])
-                        self._clear_login_states(server_response)
                         response = self.generate_successful_response(
                             request,
                             user,

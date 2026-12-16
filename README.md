@@ -205,9 +205,9 @@ rendering of that response carries the same key.
   warning.
 - The form lasts `NONCE_CACHE_TIMEOUT` seconds at most, and never longer
   than the ID token would still verify. `NONCE_CACHE_TIMEOUT` must be
-  positive. With `USE_PKCE`, the re-submit
-  also needs the PKCE verifier, which expires `PKCE_CODE_CHALLENGE_TIMEOUT`
-  seconds after the login started.
+  positive. With `USE_PKCE`, the callback removes the PKCE verifier when
+  it shows the form. The re-submit does not read the verifier, so
+  `PKCE_CODE_CHALLENGE_TIMEOUT` does not limit the form.
 ### Browser binding (login CSRF)
 
 Every login carries a `state` value, and the login start records it
@@ -238,7 +238,13 @@ it unchanged. The recorded logins are kept in Django's cache.
   server. Set it to `False` only for deployments whose logins do not
   start at this application's login endpoint, such as IdP-initiated
   logins from the provider's own portal. Those logins can never carry
-  the cookie, so the callback would always reject them.
+  the cookie, so the callback would always reject them. With binding
+  off and `USE_PKCE` on, a failed callback ends the login, and anyone
+  who knows a pending login's `state` can make its callback fail. The
+  user must then start a new login; a re-send of the same callback
+  logs "PKCE code verifier not found in cache". This does not apply
+  after the username form shows. Then a failed callback does not end
+  the login, and the form can still sign the user in.
 - With `RESPONSE_MODE=form_post` the IdP delivers the response as a
   cross-site POST, so the cookie carries `SameSite=None; Secure` and
   the deployment must run over HTTPS. `query` mode uses
