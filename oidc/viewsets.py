@@ -68,6 +68,7 @@ from oidc.utils import (
     get_viewset_config,
     has_email_address,
     is_safe_login_redirect,
+    is_token,
     replace_characters_in_username,
     str_to_bool,
     without_blank_emails,
@@ -253,13 +254,14 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 extra_params=extra_params,
             )
             if client.enforce_browser_binding:
-                state = parse_qs(urlparse(response.url).query)["state"][0]
+                login_query = parse_qs(urlparse(response.url).query)
+                state = login_query["state"][0]
                 browser_id = login_browser_id(request.COOKIES, client.response_mode)
                 is_new_browser = browser_id is None
                 if is_new_browser:
                     browser_id = mint_login_browser_id()
                 if not claim_login_binding(browser_id, state):
-                    self._clear_login_states({"state": state})
+                    self._forget_login_start(login_query)
                     logger.warning(
                         "Refused login start for auth_server=%r: the browser "
                         "has too many pending logins, or the cache write failed",
@@ -702,6 +704,13 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
             status=status.HTTP_401_UNAUTHORIZED,
             template_name="oidc/oidc_unrecoverable_error.html",
         )
+
+    def _forget_login_start(self, login_query: dict) -> None:
+        """Delete the state and nonce entries that login() cached."""
+        self._clear_login_states({"state": login_query["state"][0]})
+        nonce = login_query.get("nonce", [None])[0]
+        if is_token(nonce):
+            cache.delete(nonce)
 
     def _clear_login_states(self, server_response: dict) -> None:
         """Clear cached login states
