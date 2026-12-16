@@ -34,6 +34,7 @@ from oidc.client import (
     NonceVerificationFailed,
     OpenIDClient,
     TokenVerificationFailed,
+    UserInfoRequestFailed,
     state_cache_key,
 )
 from oidc.viewsets import (
@@ -2379,6 +2380,59 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 "Kindly retry authentication process."
             ),
         )
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
+    def test_a_failed_login_clears_its_code_verifier(self):
+        """A failed login removes its PKCE verifier, so the same state cannot
+        be used again. The "pkce" server has browser binding off, so nothing
+        else spends the state."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        failures = {
+            "token request": (
+                "retrieve_tokens_using_auth_code",
+                TokenVerificationFailed("HTTP 307"),
+            ),
+            "nonce": (
+                "verify_and_decode_id_token",
+                NonceVerificationFailed("nonce"),
+            ),
+            "signing key": (
+                "verify_and_decode_id_token",
+                NoJSONWebKeyFound("kid"),
+            ),
+            "ID token": (
+                "verify_and_decode_id_token",
+                TokenVerificationFailed("signature"),
+            ),
+            "userinfo": (
+                "verify_and_decode_id_token",
+                UserInfoRequestFailed("userinfo"),
+            ),
+        }
+        for case, (method, error) in failures.items():
+            with (
+                self.subTest(case),
+                patch.object(
+                    OpenIDClient,
+                    "retrieve_tokens_using_auth_code",
+                    return_value={"id_token": "id_token"},
+                ),
+                patch.object(OpenIDClient, method, side_effect=error),
+            ):
+                state = f"pkce_{case.replace(' ', '_')}"
+                cache.set(state_cache_key(state), "123")
+                self.assertEqual(cache.get(state_cache_key(state)), "123")
+
+                response = view(
+                    self.factory.post("/", data={"state": state, "code": "c"}),
+                    auth_server="pkce",
+                )
+
+                self.assertEqual(response.status_code, 401)
+                self.assertIsNone(cache.get(state_cache_key(state)))
 
     def test_nonce_and_key_failures_show_a_fixed_message(self):
         """A nonce or signing-key failure shows a fixed message and logs the

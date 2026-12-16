@@ -850,6 +850,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                         server_response.get("code"), code_verifier=code_verifier
                     )
                 except TokenVerificationFailed:
+                    self._clear_login_states(server_response)
                     return Response(
                         {
                             "error": _(
@@ -1049,6 +1050,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                     UserInfoRequestFailed,
                 ) as e:
                     logger.warning("Login rejected: %s", e)
+                    self._clear_login_states(server_response)
                     return self._retry_authentication_response()
                 else:
                     if user:
