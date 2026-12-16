@@ -442,6 +442,10 @@ The filter also does not find a credential in these shapes:
 - the text of a cookie header in a variable, such as
   `"sessionid=...; csrftoken=..."`
 - JSON text, such as `{"code": "..."}` or the text of a token response
+- the text of a header in a variable, such as
+  `"Authorization: Bearer ..."`
+- a header name spelled with `_` in a dict key, such as `x_step_up_grant`.
+  The filter hides `X-Step-Up-Grant` and `HTTP_X_STEP_UP_GRANT`.
 - a pair in a subclass of `tuple` that is not a namedtuple
 - a key that is a tuple, such as `("code",)`
 - text that is percent-encoded more than three times
