@@ -2385,36 +2385,127 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
-    def test_a_failed_login_clears_its_code_verifier(self):
-        """A failed login removes its PKCE verifier, so the same state cannot
-        be used again. The "pkce" server has browser binding off, so nothing
-        else spends the state."""
+    def test_a_failed_login_cannot_be_replayed(self):
+        """Every failing end of the callback removes the PKCE verifier, so a
+        replay of the same code and state gets 401 and makes no second token
+        request. The "pkce" server has browser binding off, so nothing else
+        spends the state."""
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        id_token = jwt.encode({"sub": "user@example.com"}, "k", algorithm="HS256")
+        failures = {
+            "token request": (
+                401,
+                "retrieve_tokens_using_auth_code",
+                {"side_effect": TokenVerificationFailed("HTTP 307")},
+            ),
+            "nonce": (
+                401,
+                "verify_and_decode_id_token",
+                {"side_effect": NonceVerificationFailed("nonce")},
+            ),
+            "signing key": (
+                401,
+                "verify_and_decode_id_token",
+                {"side_effect": NoJSONWebKeyFound("kid")},
+            ),
+            "bad ID token signature": (
+                401,
+                "verify_and_decode_id_token",
+                {"side_effect": jwt.exceptions.InvalidSignatureError("sig")},
+            ),
+            "expired ID token": (
+                401,
+                "verify_and_decode_id_token",
+                {"side_effect": jwt.exceptions.ExpiredSignatureError("exp")},
+            ),
+            "JWKS answer not JSON": (
+                401,
+                "_retrieve_jwks_related_to_kid",
+                {"side_effect": ValueError("not JSON")},
+            ),
+            "access token at_hash": (
+                401,
+                "tokens_to_user_info",
+                {"side_effect": TokenVerificationFailed("at_hash")},
+            ),
+            "userinfo request": (
+                401,
+                "tokens_to_user_info",
+                {"side_effect": UserInfoRequestFailed("userinfo")},
+            ),
+            "userinfo not an object": (
+                401,
+                "tokens_to_user_info",
+                {"return_value": ["not", "an", "object"]},
+            ),
+            "missing required fields": (
+                400,
+                "tokens_to_user_info",
+                {"return_value": {"given_name": "Jane"}},
+            ),
+        }
+        succeeding = {
+            "retrieve_tokens_using_auth_code": {"return_value": {"id_token": id_token}},
+            "verify_and_decode_id_token": {"return_value": {"sub": "user@example.com"}},
+        }
+        for case, (first_status, method, behaviour) in failures.items():
+            # The JWKS fetch runs inside verify_and_decode_id_token, so that
+            # case needs the real method.
+            patches = {
+                **{
+                    name: kwargs
+                    for name, kwargs in succeeding.items()
+                    if method != "_retrieve_jwks_related_to_kid"
+                    or name != "verify_and_decode_id_token"
+                },
+                method: behaviour,
+            }
+            with self.subTest(case), ExitStack() as stack:
+                mocks = {
+                    name: stack.enter_context(
+                        patch.object(OpenIDClient, name, **kwargs)
+                    )
+                    for name, kwargs in patches.items()
+                }
+                token_request = mocks["retrieve_tokens_using_auth_code"]
+                state = f"pkce_{case.replace(' ', '_')}"
+                cache.set(state_cache_key(state), "123")
+                self.assertEqual(cache.get(state_cache_key(state)), "123")
+                data = {"state": state, "code": "c"}
+
+                first = view(self.factory.post("/", data=data), auth_server="pkce")
+                replay = view(self.factory.post("/", data=data), auth_server="pkce")
+
+                self.assertEqual(first.status_code, first_status)
+                self.assertIsNone(cache.get(state_cache_key(state)))
+                self.assertEqual(replay.status_code, 401)
+                self.assertEqual(token_request.call_count, 1)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}},
+    )
+    def test_a_malformed_state_gets_401_on_a_memcached_cache_without_pkce(self):
+        """A server without PKCE makes no cache call with the posted state, so
+        a state that memcached refuses as a key gives 401, not 500. The
+        "default" server has browser binding off."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        malformed = {"too long": "a" * 240, "space": "a b", "not a string": {"a": 1}}
         failures = {
             "token request": (
                 "retrieve_tokens_using_auth_code",
-                TokenVerificationFailed("HTTP 307"),
+                TokenVerificationFailed("HTTP 502"),
             ),
-            "nonce": (
-                "verify_and_decode_id_token",
-                NonceVerificationFailed("nonce"),
-            ),
-            "signing key": (
-                "verify_and_decode_id_token",
-                NoJSONWebKeyFound("kid"),
-            ),
-            "ID token": (
-                "verify_and_decode_id_token",
-                TokenVerificationFailed("signature"),
-            ),
-            "userinfo": (
-                "verify_and_decode_id_token",
-                UserInfoRequestFailed("userinfo"),
-            ),
+            "signing key": ("verify_and_decode_id_token", NoJSONWebKeyFound("kid")),
         }
-        for case, (method, error) in failures.items():
+        for (shape, state), (case, (method, error)) in (
+            (item, failure)
+            for item in malformed.items()
+            for failure in failures.items()
+        ):
             with (
-                self.subTest(case),
+                self.subTest(shape=shape, case=case),
                 patch.object(
                     OpenIDClient,
                     "retrieve_tokens_using_auth_code",
@@ -2422,17 +2513,73 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 ),
                 patch.object(OpenIDClient, method, side_effect=error),
             ):
-                state = f"pkce_{case.replace(' ', '_')}"
-                cache.set(state_cache_key(state), "123")
-                self.assertEqual(cache.get(state_cache_key(state)), "123")
-
-                response = view(
-                    self.factory.post("/", data={"state": state, "code": "c"}),
-                    auth_server="pkce",
+                request = self.factory.post(
+                    "/", data={"state": state, "code": "c"}, format="json"
                 )
-
+                response = view(request, auth_server="default")
                 self.assertEqual(response.status_code, 401)
-                self.assertIsNone(cache.get(state_cache_key(state)))
+
+        state = "s" * 43
+        cache.set(state_cache_key(state), "123")
+        self.assertEqual(cache.get(state_cache_key(state)), "123")
+        with patch.object(
+            OpenIDClient,
+            "retrieve_tokens_using_auth_code",
+            side_effect=TokenVerificationFailed("HTTP 502"),
+        ) as token_request:
+            response = view(
+                self.factory.post("/", data={"state": state, "code": "c"}),
+                auth_server="pkce",
+            )
+        self.assertEqual(response.status_code, 401)
+        token_request.assert_called_once_with("c", code_verifier="123")
+        self.assertIsNone(cache.get(state_cache_key(state)))
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
+    def test_username_form_on_a_pkce_server_keeps_the_verifier(self):
+        """Showing the username form keeps the PKCE verifier, so the re-submit
+        signs in; the sign-in then removes the verifier."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        state = "pkce_username_form"
+        cache.set(state_cache_key(state), "123")
+        claims = {"given_name": "Jane", "email": "12@example.com"}
+        with (
+            patch.object(
+                OpenIDClient,
+                "retrieve_tokens_using_auth_code",
+                return_value={"id_token": "id_token"},
+            ),
+            patch.object(
+                OpenIDClient, "verify_and_decode_id_token", return_value=claims
+            ),
+        ):
+            form = view(
+                self.factory.post("/", data={"state": state, "code": "c"}),
+                auth_server="pkce",
+            )
+
+        self.assertEqual(form.status_code, 200)
+        self.assertIn(LOGIN_CONTINUATION_FIELD, form.data)
+        self.assertEqual(cache.get(state_cache_key(state)), "123")
+
+        resubmit = view(
+            self.factory.post(
+                "/",
+                data={
+                    LOGIN_CONTINUATION_FIELD: form.data[LOGIN_CONTINUATION_FIELD],
+                    "username": "jane_chosen",
+                    USERNAME_FORM_MARKER_FIELD: USERNAME_FORM_MARKER_VALUE,
+                },
+            ),
+            auth_server="pkce",
+        )
+
+        self.assertEqual(resubmit.status_code, 302)
+        self.assertTrue(User.objects.filter(username="jane_chosen").exists())
+        self.assertIsNone(cache.get(state_cache_key(state)))
 
     def test_nonce_and_key_failures_show_a_fixed_message(self):
         """A nonce or signing-key failure shows a fixed message and logs the

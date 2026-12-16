@@ -755,6 +755,10 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 self._expire_login_binding(
                     bound["client"], request.COOKIES, bound["state"]
                 )
+                # A finished login must not leave its verifier: with binding
+                # off, nothing else stops a replay of the same code and state.
+                if bound["client"].use_pkce:
+                    self._clear_login_states({"state": bound["state"]})
 
     @sensitive_variables()
     def _callback_response(  # noqa
@@ -850,7 +854,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                         server_response.get("code"), code_verifier=code_verifier
                     )
                 except TokenVerificationFailed:
-                    self._clear_login_states(server_response)
                     return Response(
                         {
                             "error": _(
@@ -1050,7 +1053,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                     UserInfoRequestFailed,
                 ) as e:
                     logger.warning("Login rejected: %s", e)
-                    self._clear_login_states(server_response)
                     return self._retry_authentication_response()
                 else:
                     if user:

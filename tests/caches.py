@@ -1,5 +1,6 @@
 """Cache backends that reproduce real backends' failure modes in tests."""
 
+from django.core.cache.backends.base import InvalidCacheKey, memcache_key_warnings
 from django.core.cache.backends.locmem import LocMemCache
 
 
@@ -11,3 +12,14 @@ class SilentSetFailureCache(LocMemCache):
 
     def set(self, *args, **kwargs):
         return None
+
+
+class MemcachedKeyRulesCache(LocMemCache):
+    """
+    Raises ``InvalidCacheKey`` for a key memcached refuses, as Django's
+    memcached backends do.
+    """
+
+    def validate_key(self, key):
+        for warning in memcache_key_warnings(key):
+            raise InvalidCacheKey(warning)
