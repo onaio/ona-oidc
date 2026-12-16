@@ -106,12 +106,9 @@ class TestChecksAreRegistered(TestCase):
         self.assertIn("oidc.W010", ids)
 
     @override_settings(
-        OPENID_CONNECT_AUTH_SERVERS={
-            "kc": {
-                **_with_step_up()["kc"],
-                "TOKEN_ENDPOINT": "http://kc.example/realms/r/token",
-            }
-        }
+        OPENID_CONNECT_AUTH_SERVERS=_with_step_up(
+            REDIRECT_URI="http://app.example/oidc/kc/step-up/callback"
+        )
     )
     def test_the_app_registers_its_plain_http_check(self):
         """Through run_checks, so removing a register call fails this test."""

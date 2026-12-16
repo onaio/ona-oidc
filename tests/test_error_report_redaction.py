@@ -5,9 +5,11 @@ from urllib.parse import quote
 
 from django.http import HttpResponseRedirect
 from django.test import SimpleTestCase, override_settings
+from django.utils.datastructures import MultiValueDict
 
 from oidc.error_report_redaction import (
     SUBSTITUTE,
+    ExceptionSummary,
     holds_secret,
     is_hidden_cookie,
     is_hidden_meta_name,
@@ -15,7 +17,9 @@ from oidc.error_report_redaction import (
     is_other_sequence,
     is_request_header_name,
     meta_header_name,
+    redact_cause,
     redact_key,
+    redact_parameters,
     redact_query,
     redact_text,
     redirect_summary,
@@ -26,6 +30,13 @@ _Pair = namedtuple("_Pair", "name value")
 
 class _TupleSubclass(tuple):
     """A tuple subclass that is not a namedtuple."""
+
+
+class _UnprintableError(Exception):
+    """An error whose text cannot be made."""
+
+    def __str__(self):
+        raise ValueError("no text")
 
 
 def _encoded(text: str, times: int) -> str:
@@ -90,6 +101,35 @@ class TestRedactQuery(SimpleTestCase):
         self.assertIs(redact_query(query), query)
 
 
+class TestRedactParameters(SimpleTestCase):
+    """Tests for function redact_parameters"""
+
+    def test_the_id_token_in_a_copied_session_is_hidden(self):
+        """The callback keeps the raw ID token as ``oidc_id_token`` in the
+        session for logout."""
+        redacted = redact_parameters(
+            MultiValueDict({"oidc_id_token": ["secret"], "lang": ["sw"]})
+        )
+
+        self.assertEqual(redacted.getlist("oidc_id_token"), [SUBSTITUTE])
+        self.assertEqual(redacted.getlist("lang"), ["sw"])
+        self.assertTrue(holds_secret("oidc_id_token=secret"))
+
+    def test_the_login_continuation_key_in_a_copied_form_is_hidden(self):
+        """The username form posts ``login_continuation``, the single-use key
+        of a verified login."""
+        redacted = redact_parameters(
+            MultiValueDict({"login_continuation": ["secret"], "username": ["ann"]})
+        )
+
+        self.assertEqual(redacted.getlist("login_continuation"), [SUBSTITUTE])
+        self.assertEqual(redacted.getlist("username"), ["ann"])
+        self.assertEqual(
+            redact_query("login_continuation=secret&lang=sw"),
+            f"login_continuation={SUBSTITUTE}&lang=sw",
+        )
+
+
 class TestRedactText(SimpleTestCase):
     """Tests for function redact_text"""
 
@@ -129,6 +169,34 @@ class TestRedactText(SimpleTestCase):
                 redacted = redact_text(f"{quote_mark}code=abc&lang=sw")
                 self.assertNotIn("abc", redacted)
                 self.assertIn("lang=sw", redacted)
+
+    def test_text_after_a_quoted_url_keeps_its_diagnosis(self):
+        """An error can quote the callback URL and then say what failed. Only
+        the quoted part is a query, so the text after it stays."""
+        for quote_mark in ("'", '"'):
+            message = (
+                f"callback {quote_mark}https://app.example/cb?code=abc&state=xyz"
+                f"{quote_mark} failed: the session store was down"
+            )
+            with self.subTest(quote_mark=quote_mark):
+                redacted = redact_text(message)
+
+                self.assertNotIn("abc", redacted)
+                self.assertNotIn("xyz", redacted)
+                self.assertTrue(
+                    redacted.endswith(
+                        f"{quote_mark} failed: the session store was down"
+                    ),
+                    redacted,
+                )
+
+    def test_a_credential_outside_the_quotes_is_hidden(self):
+        """When text outside the quotes also assigns a credential, the whole
+        text is read as a query."""
+        redacted = redact_text("'note' code=abc&lang=sw")
+
+        self.assertNotIn("abc", redacted)
+        self.assertIn("lang=sw", redacted)
 
 
 class TestRedactKey(SimpleTestCase):
@@ -202,6 +270,13 @@ class TestIsHiddenCookie(SimpleTestCase):
             with self.subTest(key=key):
                 self.assertTrue(is_hidden_cookie(key))
 
+    def test_the_login_browser_cookies_are_hidden(self):
+        """The callback checks these values to find the browser that started
+        a login."""
+        for key in ("oidc_login_browser_query", "oidc_login_browser_form_post"):
+            with self.subTest(key=key):
+                self.assertTrue(is_hidden_cookie(key))
+
     def test_other_cookies_and_keys_that_are_not_text_are_shown(self):
         """Such as a language cookie, or the cookie name as bytes."""
         for key in ("lang", "sso", b"sessionid", None):
@@ -255,6 +330,21 @@ class TestRedirectSummary(SimpleTestCase):
                 self.assertNotIn("secret", summary)
                 self.assertIn("HttpResponseRedirect: 302", summary)
 
+    def test_a_credential_in_the_fragment_keeps_the_query(self):
+        """The query and the fragment are redacted apart, so the report keeps
+        each name and each value that holds no credential."""
+        summary = redirect_summary(
+            HttpResponseRedirect("/callback?lang=en#id_token=secret&lang=sw")
+        )
+
+        self.assertIn(f"/callback?lang=en#id_token={SUBSTITUTE}&lang=sw", summary)
+
+    def test_a_credential_in_both_parts_is_hidden(self):
+        """Each part hides its own credential."""
+        summary = redirect_summary(HttpResponseRedirect("/cb?code=one#nonce=two"))
+
+        self.assertIn(f"/cb?code={SUBSTITUTE}#nonce={SUBSTITUTE}", summary)
+
     def test_a_url_with_no_credential_is_shown(self):
         """The report keeps the URL for debugging."""
         summary = redirect_summary(HttpResponseRedirect("/cb?lang=en#top"))
@@ -294,3 +384,35 @@ class TestIsOtherSequence(SimpleTestCase):
         for value in (deque([1, 2]), _TupleSubclass((1, 2))):
             with self.subTest(shape=type(value).__name__):
                 self.assertTrue(is_other_sequence(value))
+
+
+class TestExceptionSummary(SimpleTestCase):
+    """Tests for class ExceptionSummary"""
+
+    def test_the_text_of_an_error_is_redacted(self):
+        """The repr keeps the type name."""
+        summary = ExceptionSummary(ValueError("/cb?code=secret"))
+
+        self.assertEqual(repr(summary), f"ValueError('/cb?code={SUBSTITUTE}')")
+
+    def test_an_error_with_no_text_gives_its_type_name(self):
+        """An error whose ``__str__`` raises must not stop the report."""
+        self.assertEqual(
+            repr(ExceptionSummary(_UnprintableError())), "_UnprintableError"
+        )
+
+
+class TestRedactCause(SimpleTestCase):
+    """Tests for function redact_cause"""
+
+    def test_a_cause_with_a_credential_gives_its_redacted_text(self):
+        """A cause with no credential stays as it is."""
+        plain = ValueError("lang=sw")
+
+        self.assertEqual(redact_cause(ValueError("code=secret")), f"code={SUBSTITUTE}")
+        self.assertIs(redact_cause(plain), plain)
+        self.assertIsNone(redact_cause(None))
+
+    def test_a_cause_with_no_text_gives_its_type_name(self):
+        """A cause whose ``__str__`` raises must not stop the report."""
+        self.assertEqual(redact_cause(_UnprintableError()), "_UnprintableError")

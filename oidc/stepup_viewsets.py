@@ -41,7 +41,7 @@ class StepUpCallbackMixin:
     the caller is not on ``request.user``.
     """
 
-    #: The origin the popup posts its result to. When it is unset,
+    #: The origin the popup posts its result to. When it is None,
     #: ``STEP_UP_POPUP_ORIGIN`` is read. Neither has a default. Only an http
     #: or https URL that :func:`oidc.stepup_rules.is_http_url` accepts is
     #: used, and only its origin, so a deployment cannot leave it open with
@@ -118,7 +118,7 @@ class StepUpCallbackMixin:
 
     def _popup_origin(self) -> Tuple[Any, str]:
         """``(origin, source)``, where ``source`` names where it was read."""
-        if self.step_up_popup_origin:
+        if self.step_up_popup_origin is not None:
             return self.step_up_popup_origin, "step_up_popup_origin"
         return getattr(settings, "STEP_UP_POPUP_ORIGIN", ""), "STEP_UP_POPUP_ORIGIN"
 
@@ -128,7 +128,7 @@ class StepUpCallbackMixin:
     ) -> Tuple[Any, Optional[str]]:
         """``(result, reason)``, where ``result`` is what ``on_step_up_verified``
         returns."""
-        if not auth_server:
+        if auth_server is None:
             stashed = step_up_state_auth_server(state, unreadable=_STATE_UNREADABLE)
             if stashed is _STATE_UNREADABLE:
                 return None, "storage_failed"
@@ -185,17 +185,22 @@ class StepUpCallbackMixin:
         if origin_of(origin) is None:
             return self._popup_origin_unusable(source)
         result, reason = self.complete_step_up(request, code, state, auth_server)
-        return self.step_up_popup_response(result, reason, request=request)
+        return self.step_up_popup_response(
+            result, reason, request=request, origin=origin
+        )
 
     @sensitive_variables()
     def step_up_popup_response(
-        self, result, reason: Optional[str] = None, request=None
+        self, result, reason: Optional[str] = None, request=None, origin=None
     ):
         """A page that hands the result back to the opener, the page that
         opens the popup.
 
         ``request`` supplies the Content-Security-Policy nonce. It defaults
         to ``self.request``, for a class-based view.
+
+        ``origin`` is the origin to post to. When it is None, it is read as
+        :meth:`step_up_popup_callback` reads it.
 
         Sent with ``Cross-Origin-Opener-Policy: unsafe-none``. Django's default
         ``same-origin`` cuts the popup off from an opener that does not send
@@ -212,7 +217,9 @@ class StepUpCallbackMixin:
         cache middleware stores a page marked only ``no-store``, and a replay
         of the callback URL would then get the result again.
         """
-        origin, source = self._popup_origin()
+        source = "origin"
+        if origin is None:
+            origin, source = self._popup_origin()
         request = request or getattr(self, "request", None)
         html = render_step_up_popup(
             origin,

@@ -1,5 +1,6 @@
 """Tests for module oidc.stepup_viewsets: the callback mixin"""
 
+import math
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,16 +12,10 @@ from django.views.debug import SafeExceptionReporterFilter
 from django.views.decorators.debug import sensitive_variables
 
 from oidc import stepup
-from oidc.stepup import build_step_up_url, step_up_state_auth_server
+from oidc.stepup import _step_up_state_key, build_step_up_url, step_up_state_auth_server
 from oidc.utils import new_token
 from tests.error_reports import escaped_frames, reported_locals
-from tests.stepup_fixtures import (
-    BY_USERNAME,
-    KEYCLOAK,
-    SERVERS,
-    flow_nonce,
-    next_second,
-)
+from tests.stepup_fixtures import BY_USERNAME, KEYCLOAK, SERVERS, flow_nonce
 
 #: What django.utils.cache.add_never_cache_headers sends.
 NEVER_CACHE = {"no-cache", "no-store", "must-revalidate", "private", "max-age=0"}
@@ -28,6 +23,13 @@ NEVER_CACHE = {"no-cache", "no-store", "must-revalidate", "private", "max-age=0"
 
 def cache_directives(response):
     return {part.strip() for part in response["Cache-Control"].split(",")}
+
+
+def first_fresh_auth_time(state):
+    """The earliest ``auth_time`` that redemption of ``state`` accepts: the
+    second after the flow started. ``None`` for a state that is not stored."""
+    started_at = (cache.get(_step_up_state_key(state)) or {}).get("started_at")
+    return None if started_at is None else math.floor(started_at) + 1
 
 
 BY_EMAILS = {
@@ -68,6 +70,12 @@ class TestStepUpCallbackMixin(TestCase):
         request = SimpleNamespace(
             user=SimpleNamespace(email="ana@example.org", username="ana")
         )
+        auth_time = first_fresh_auth_time(state)
+        token = {
+            "nonce": flow_nonce(state),
+            **({} if auth_time is None else {"auth_time": auth_time}),
+            **claims,
+        }
         with (
             patch(
                 "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code",
@@ -75,14 +83,16 @@ class TestStepUpCallbackMixin(TestCase):
             ),
             patch(
                 "oidc.stepup.OpenIDClient.verify_and_decode_id_token",
-                return_value={"nonce": flow_nonce(state), **claims},
+                return_value=token,
             ),
         ):
             return getattr(view, method)(request, "code", state, auth_server)
 
     @staticmethod
     def _fresh(**claims):
-        return {"auth_time": next_second(), "email_verified": True, **claims}
+        """Claims that pass the email check. :meth:`_complete` adds an
+        ``auth_time`` from the flow's own start, unless the claims set one."""
+        return {"email_verified": True, **claims}
 
     def test_a_satisfying_token_reaches_the_application(self):
         """A token that passes every check calls on_step_up_verified."""
@@ -590,6 +600,35 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertEqual(reason, "step_up_unavailable")
         self.assertIn("no auth server", logs.output[-1])
 
+    def test_an_empty_auth_server_from_the_caller_is_unavailable(self):
+        """Only None selects the server. A caller whose own lookup failed
+        and gave "" must not complete against the server in the state."""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+
+        with (
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as exchange,
+            self.assertLogs("oidc", "WARNING") as logs,
+        ):
+            outcome = self._view().complete_step_up(
+                SimpleNamespace(user=None), "code", state, ""
+            )
+
+        self.assertEqual(outcome, (None, "step_up_unavailable"))
+        self.assertIn("no auth server", logs.output[-1])
+        exchange.assert_not_called()
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+        self.assertEqual(
+            self._complete(
+                self._view(),
+                self._fresh(acr="gold", email="ana@example.org"),
+                state,
+                auth_server=None,
+            ),
+            ("granted:reveal", None),
+        )
+
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_request_can_be_passed_in(self):
         """A view that is not class-based has no ``self.request``."""
@@ -627,9 +666,7 @@ class TestStepUpCallbackMixin(TestCase):
         _, state = build_step_up_url("kc")
         claims = self._fresh(acr="gold", email="ana@example.org")
         result, reason = self._complete(View(), claims, state)
-        # Each flow needs a token newer than its own start.
         _, state = build_step_up_url("kc")
-        claims = self._fresh(acr="gold", email="ana@example.org")
         response = self._complete(
             View(), claims, state, method="step_up_popup_callback"
         )
@@ -701,6 +738,38 @@ class TestStepUpCallbackMixin(TestCase):
         self.assertIn('"https://other.example"', content)
         self.assertEqual(response["Cross-Origin-Opener-Policy"], "unsafe-none")
 
+    @override_settings(STEP_UP_POPUP_ORIGIN="")
+    def test_the_popup_callback_posts_to_the_origin_it_checked(self):
+        """The hook runs after the state is spent. If the page looked up the
+        origin again, a hook that changes it would leave the opener with no
+        result and no flow to retry."""
+        from oidc.stepup_viewsets import StepUpCallbackMixin
+
+        class View(StepUpCallbackMixin):
+            step_up_popup_origin = "https://app.example"
+
+            def verify_step_up_context(self, request, context):
+                return None
+
+            def on_step_up_verified(self, request, claims, context):
+                self.step_up_popup_origin = "*"
+                return "g-1"
+
+        view = View()
+        _, state = build_step_up_url("kc")
+        response = self._complete(
+            view,
+            self._fresh(acr="gold", email="ana@example.org"),
+            state,
+            method="step_up_popup_callback",
+        )
+
+        self.assertEqual(view._popup_origin(), ("*", "step_up_popup_origin"))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn('"grant": "g-1"', content)
+        self.assertIn('"https://app.example"', content)
+
     def test_the_popup_callback_with_no_usable_origin_touches_nothing(self):
         """The page could not post the result. So the callback does not read
         or spend the state, sends no token request and reaches no hook."""
@@ -730,6 +799,33 @@ class TestStepUpCallbackMixin(TestCase):
                 context_check.assert_not_called()
                 hook.assert_not_called()
             self.assertEqual(step_up_state_auth_server(state), "kc")
+
+    @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
+    def test_an_empty_view_attribute_does_not_fall_back_to_the_setting(self):
+        """Only None means unset. An empty override is a bad origin, so the
+        callback refuses before it reads or spends the state."""
+        view = self._view()
+        view.step_up_popup_origin = ""
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+
+        with (
+            patch("oidc.stepup._read_state", wraps=stepup._read_state) as read,
+            self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs,
+        ):
+            response = view.step_up_popup_callback(
+                SimpleNamespace(user=None), "code", state
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("step_up_popup_origin is not", logs.output[0])
+        read.assert_not_called()
+        self.assertEqual(step_up_state_auth_server(state), "kc")
+        self.assertEqual(
+            self._complete(
+                self._view(), self._fresh(acr="gold", email="ana@example.org"), state
+            ),
+            ("granted:reveal", None),
+        )
 
     @override_settings(STEP_UP_POPUP_ORIGIN="https://app.example")
     def test_the_view_attribute_sets_the_target_origin(self):
@@ -773,8 +869,6 @@ class TestStepUpCallbackMixin(TestCase):
 
         for failure in ({"return_value": False}, {"side_effect": ConnectionError}):
             _, state = build_step_up_url("kc", context={"audience": "reveal"})
-            # A token from before this flow started is auth_time_stale.
-            claims = self._fresh(acr="gold", email="ana@example.org")
             with (
                 self.subTest(failure=failure),
                 patch("oidc.utils.cache.add", **failure),

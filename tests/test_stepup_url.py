@@ -135,7 +135,7 @@ class TestBuildStepUpUrl(TestCase):
             "kc": {
                 **KEYCLOAK,
                 "AUTHORIZATION_ENDPOINT": "https://kc.example:8443/realms/r/auth",
-                "TOKEN_ENDPOINT": "http://10.0.0.5:8080/realms/r/token",
+                "TOKEN_ENDPOINT": "https://10.0.0.5:8080/realms/r/token",
                 "JWKS_ENDPOINT": "https://kc.example:8443/realms/r/certs",
             }
         }
@@ -234,7 +234,7 @@ class TestBuildStepUpUrl(TestCase):
         self.assertEqual(step_up_state_auth_server(state), "kc")
 
     def test_a_step_up_block_that_is_not_a_dict_is_refused(self):
-        """With the same words as the oidc.E003 check, not an AttributeError."""
+        """With the same words as ``step_up_problems``, not an AttributeError."""
         for block in ("yes", ["acr"]):
             servers = {"kc": {**KEYCLOAK, "STEP_UP": block}}
             with (

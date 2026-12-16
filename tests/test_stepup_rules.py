@@ -1,15 +1,21 @@
 """Tests for module oidc.stepup_rules"""
 
 import enum
+import sys
+from urllib.parse import quote
 
 from django.test import SimpleTestCase
 
 from oidc.stepup_rules import (
     as_level,
+    endpoint_query_problem,
     is_http_url,
+    issuer_problem,
     origin_of,
     parse_levels,
+    pkce_length_problem,
     prompt_problem,
+    requested_level_problem,
     seconds_setting,
 )
 
@@ -129,6 +135,14 @@ class TestIsHttpUrl(SimpleTestCase):
             with self.subTest(url=url):
                 self.assertIs(is_http_url(url), accepted)
 
+    def test_a_literal_backslash_is_refused_and_an_encoded_one_is_not(self):
+        """A browser reads a backslash in the path as a slash, but Requests
+        encodes it, so the two can reach different provider routes."""
+        self.assertTrue(is_http_url("https://idp.example/a%5Cb"))
+        for url in ("https://idp.example/a\\b", "https://idp.example\\a/b"):
+            with self.subTest(url=url):
+                self.assertFalse(is_http_url(url))
+
     def test_an_enum_member_is_refused(self):
         """str() and urlencode give "Url.KC" for a member of an enum that
         mixes in str, so the provider would not get the URL."""
@@ -139,6 +153,78 @@ class TestIsHttpUrl(SimpleTestCase):
         self.assertEqual(Url.KC, GOOD_URL)
         self.assertTrue(is_http_url(GOOD_URL))
         self.assertFalse(is_http_url(Url.KC))
+
+
+class TestIssuerProblem(SimpleTestCase):
+    """Tests for function issuer_problem"""
+
+    def test_a_placeholder_in_braces_or_angle_brackets_is_refused(self):
+        """No token carries a placeholder, so the iss check would refuse
+        every token. The message names both forms."""
+        real = "https://login.microsoftonline.com/0000-1111/v2.0"
+        self.assertIsNone(issuer_problem({"ISSUER": real}))
+        for placeholder in ("<tenant-id>", "{tenantid}"):
+            with self.subTest(placeholder=placeholder):
+                problem = issuer_problem(
+                    {"ISSUER": real.replace("0000-1111", placeholder)}
+                )
+
+                self.assertIn("{tenantid}", problem)
+                self.assertIn("<tenant-id>", problem)
+
+
+class TestEndpointQueryProblem(SimpleTestCase):
+    """Tests for function endpoint_query_problem"""
+
+    def test_a_repeated_member_name_in_the_claims_query_is_refused(self):
+        """json.loads keeps the last member, so a claim of the first one
+        would be lost. The message names the member. The same claims with
+        no repeat pass."""
+        good = '{"id_token":{"email":{"essential":true},"acr":null}}'
+        self.assertIsNone(endpoint_query_problem(f"{GOOD_URL}&claims={quote(good)}"))
+        for claims, name in (
+            ('{"id_token":{"email":null},"id_token":{"acr":null}}', "id_token"),
+            ('{"id_token":{"acr":null,"acr":{"value":"gold"}}}', "acr"),
+            ('{"id_token":{"acr":{"value":"a","value":"b"}}}', "value"),
+        ):
+            with self.subTest(claims=claims):
+                problem = endpoint_query_problem(f"{GOOD_URL}&claims={quote(claims)}")
+
+                self.assertIn(f"more than once: {name!r}", problem)
+
+
+class TestRequestedLevelProblem(SimpleTestCase):
+    """Tests for function requested_level_problem"""
+
+    def test_a_scalar_values_member_is_refused(self):
+        """OpenID Connect defines values as an array, and the endpoint
+        claims go to the provider as written. A list passes."""
+        for values, accepted in (('["gold"]', True), ('"gold"', False)):
+            claims = quote(f'{{"id_token":{{"acr":{{"values":{values}}}}}}}')
+            with self.subTest(values=values):
+                problem = requested_level_problem(
+                    f"{GOOD_URL}&claims={claims}", "acr", ("gold",)
+                )
+
+                if accepted:
+                    self.assertIsNone(problem)
+                else:
+                    self.assertIn("as a JSON array", problem)
+
+
+class TestPkceLengthProblem(SimpleTestCase):
+    """Tests for function pkce_length_problem"""
+
+    def test_a_length_that_int_cannot_read_is_refused(self):
+        """OpenIDClient reads the length with int(), which refuses text of
+        more digits than the limit, also when most are leading zeros."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
+        self.assertIsNone(pkce_length_problem({"PKCE_CODE_VERIFIER_LENGTH": "064"}))
+
+        problem = pkce_length_problem({"PKCE_CODE_VERIFIER_LENGTH": "0" * 5000 + "64"})
+
+        self.assertIn("PKCE_CODE_VERIFIER_LENGTH must be", problem)
 
 
 class TestAsLevel(SimpleTestCase):
@@ -156,6 +242,8 @@ class TestAsLevel(SimpleTestCase):
         """Python refuses to write an int of more than 4300 digits as text. A
         setting with one is not a level; it does not raise. A token cannot
         hold one, because the JSON parser refuses it."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
         self.assertEqual(as_level(10**10), "10000000000")
         self.assertIsNone(as_level(10**5000))
 

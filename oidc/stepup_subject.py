@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def claim_map_problem() -> Optional[str]:
     """The problem with the claim map that the subject binding reads, or
-    None. :func:`subject_binding` reads a map that is not a dict as empty."""
+    None."""
     configured = getattr(settings, "OPENID_CONNECT_VIEWSET_CONFIG", None)
     if configured is None:
         return None
@@ -48,7 +48,9 @@ def subject_binding(
     Defaults to the email field, because login finds the account by email.
     The claim is the last one that ``MAP_CLAIM_TO_MODEL`` maps onto the
     field. When ``email`` and ``emails`` both map onto it, ``email`` is
-    read, and it falls back to ``emails``. Login keeps the value of the
+    read, and it falls back to ``emails``. When ``email`` maps onto another
+    field and ``emails`` is unmapped, ``emails`` is read, as login reads
+    it. Login keeps the value of the
     mapped claim that comes last in the token, so with more than one such
     claim, set ``SUBJECT_CLAIM``. A
     username is not safe to default to: login rewrites it, lets
@@ -64,17 +66,21 @@ def subject_binding(
     Given only one of them, the other is found through ``MAP_CLAIM_TO_MODEL``.
     ``None`` and ``""`` mean unset.
 
-    When either is set but is not text, this gives ``(None, None)``, which
-    no token matches. The default binding would match the token, but the
-    settings name another binding. The settings can change after a flow
-    starts, and oidc.E003 reports such a value.
+    This gives ``(None, None)``, which no token matches, when either is
+    set but is not text, or when one of them must be found and
+    :func:`claim_map_problem` reports the claim map. A fallback binding
+    could match a token that the configured binding refuses. The settings
+    can change after a flow starts, and :mod:`oidc.stepup_settings` reports
+    such a value.
     """
     config = config or {}
     configured = (config.get("SUBJECT_CLAIM"), config.get("SUBJECT_FIELD"))
     if any(value not in (None, "") and not is_text(value) for value in configured):
         return None, None
-    mapping = _claim_map()
     claim, field = (value or None for value in configured)
+    if not (claim and field) and claim_map_problem():
+        return None, None
+    mapping = _claim_map()
     if claim and not field:
         # Login reads an unmapped ``emails`` list into the email field.
         field = mapping.get(claim, "email" if claim == "emails" else claim)
@@ -85,6 +91,10 @@ def subject_binding(
         # it serves providers that send either one.
         if "email" in mapped:
             mapped = [c for c in mapped if c != "emails"]
+        email_is_remapped = "email" in mapping and not mapped
+        if field == "email" and email_is_remapped and "emails" not in mapping:
+            # Login then looks the account up with the ``emails`` list.
+            mapped = ["emails"]
         claim = mapped[-1] if mapped else field
     return claim, field
 
@@ -236,8 +246,8 @@ def verify_email_verified(
     passes.
 
     When the server settings apply and ``OpenIDClient`` cannot read them,
-    this refuses with ``client_unconfigured``. The ``oidc.E003`` system
-    check reports such settings.
+    this refuses with ``client_unconfigured``. The rules in
+    :mod:`oidc.stepup_settings` report such settings.
 
     ``config`` None is the same as ``{}``, as for :func:`verify_subject`.
     """
