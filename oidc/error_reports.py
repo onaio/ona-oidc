@@ -69,12 +69,15 @@ class CallbackExceptionReporterFilter(SafeExceptionReporterFilter):
     def cleanse_setting(self, key, value):
         """Django looks only into a ``dict``. Another mapping, such as a
         ``MappingProxyType``, is read as a dict, so that a key such as
-        ``CLIENT_SECRET`` in it is hidden too."""
-        if isinstance(value, Mapping) and not isinstance(value, dict):
-            try:
+        ``CLIENT_SECRET`` in it is hidden too. A value under a name that
+        Django hides is not read, because a lazy value can raise when read."""
+        if isinstance(key, str) and self.hidden_settings.search(key):
+            return self.cleansed_substitute
+        try:
+            if isinstance(value, Mapping) and not isinstance(value, dict):
                 value = dict(value.items())
-            except Exception:  # pylint: disable=broad-exception-caught
-                value = f"<{type(value).__name__}: not readable>"
+        except Exception:  # pylint: disable=broad-exception-caught
+            value = f"<{type(value).__name__}: not readable>"
         return super().cleanse_setting(key, value)
 
     def get_safe_request_meta(self, request):

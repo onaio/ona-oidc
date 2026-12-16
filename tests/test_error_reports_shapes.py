@@ -14,6 +14,7 @@ from django.forms.utils import ErrorList
 from django.http import HttpResponseRedirect, QueryDict
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import ImmutableList, MultiValueDict
+from django.utils.functional import SimpleLazyObject
 from django.views.debug import SafeExceptionReporterFilter
 
 from rest_framework import serializers
@@ -503,6 +504,26 @@ class TestErrorReportRedaction(SimpleTestCase):
 
         self.assertNotIn(secret, report)
         self.assertIn("<_DownMapping: not readable>", report)
+
+    def test_a_lazy_setting_whose_loader_raises_does_not_stop_the_report(self):
+        """Django hides a value by its key without reading it. A value under
+        another key that cannot be read shows only its type."""
+
+        loaded = []
+
+        def _load(name):
+            loaded.append(name)
+            raise ConnectionError("the config store is down")
+
+        config = {"MY_AUTH_CONFIG": SimpleLazyObject(lambda: _load("auth"))}
+        loader = {"LOADER": SimpleLazyObject(lambda: _load("loader"))}
+        with override_settings(OIDC_NESTED=config, OIDC_LOADER=loader):
+            report = self._report(self._request())
+
+        self.assertNotIn("auth", loaded)
+        self.assertIn("loader", loaded)
+        self.assertIn(f"'MY_AUTH_CONFIG': '{SUBSTITUTE}'", report)
+        self.assertIn("'LOADER': '<SimpleLazyObject: not readable>'", report)
 
     def test_values_a_reader_needs_stay(self):
         """The rules hide credentials, not the setup that a reader checks."""
