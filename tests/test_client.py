@@ -1443,18 +1443,24 @@ class OpenIDClientTestCase(TestCase):
             }
         }
     )
+    @patch.object(requests, "post")
     @patch.object(requests, "get")
     def test_a_location_header_that_is_not_utf8_is_a_provider_failure(
-        self, mock_requests_get
+        self, mock_requests_get, mock_requests_post
     ):
         """``requests`` decodes the ``Location`` header of a redirect even
         when it does not follow it, and raises ``UnicodeDecodeError``. Each
-        GET gives its own provider error, not a server error."""
+        request gives its own provider error, not a server error."""
         mock_requests_get.side_effect = UnicodeDecodeError(
             "utf-8", b"\xff", 0, 1, "invalid start byte"
         )
+        mock_requests_post.side_effect = mock_requests_get.side_effect
         client = OpenIDClient("default")
         calls = {
+            "Failed to retrieve ID Token": (
+                TokenVerificationFailed,
+                lambda: client.retrieve_tokens_using_auth_code("auth_code"),
+            ),
             "JWKS request failed: UnicodeDecodeError": (
                 NoJSONWebKeyFound,
                 lambda: client._retrieve_jwks_related_to_kid("kid"),
