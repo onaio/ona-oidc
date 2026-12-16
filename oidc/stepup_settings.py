@@ -173,16 +173,26 @@ def is_provider_url(value: Any) -> bool:
     if not is_http_url(value):
         return False
     parts = urlsplit(value)
-    return parts.scheme.lower() == "https" or _is_loopback(parts.hostname)
+    return parts.scheme.lower() == "https" or is_loopback_host(parts.hostname)
 
 
-def _is_loopback(hostname: str) -> bool:
-    if hostname == "localhost":
+_LOOPBACK_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+)
+
+
+def is_loopback_host(host: Any) -> bool:
+    """Whether ``host`` is ``localhost``, an address in ``127.0.0.0/8``, or
+    ``::1``. The networks are fixed here because ``is_loopback`` gives a
+    different answer for an IPv4-mapped address on Python 3.11 and 3.12."""
+    if host == "localhost":
         return True
     try:
-        return ipaddress.ip_address(hostname).is_loopback
+        address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    return any(address in network for network in _LOOPBACK_NETWORKS)
 
 
 _PROVIDER_URL_RULE = (

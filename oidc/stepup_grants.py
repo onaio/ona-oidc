@@ -11,7 +11,7 @@ their grants. The audience is the application's own name for what was proved,
 as text.
 
 Grants are optional. An application can instead act on the verified claims
-the callback mixin hands over, for example by setting a session flag.
+of a step-up callback, for example by setting a session flag.
 """
 
 import hashlib
