@@ -274,6 +274,25 @@ def _finite_float(text: str) -> float:
     return value
 
 
+class _RepeatedMember(ValueError):
+    """A JSON object names a member more than once."""
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.name = name
+
+
+def _refuse_repeated_member(pairs: list) -> dict:
+    """``json.loads`` keeps only the last of two members with one name, so
+    a claim that the first one asks for would be lost."""
+    seen = set()
+    for name, _ in pairs:
+        if name in seen:
+            raise _RepeatedMember(name)
+        seen.add(name)
+    return dict(pairs)
+
+
 def _claims_query_problem(pairs: list) -> Optional[str]:
     """Step-up merges ``auth_time`` into the ``claims`` of the endpoint. A
     value that it cannot merge would be lost, with a claim that the subject
@@ -283,8 +302,14 @@ def _claims_query_problem(pairs: list) -> Optional[str]:
     try:
         claims = json.loads(
             pairs[0][1],
+            object_pairs_hook=_refuse_repeated_member,
             parse_constant=_refuse_json_constant,
             parse_float=_finite_float,
+        )
+    except _RepeatedMember as error:
+        return (
+            "the claims query of AUTHORIZATION_ENDPOINT must not name a JSON "
+            f"member more than once: {error.name!r}"
         )
     except (ValueError, RecursionError):
         # RecursionError: nesting deeper than Python's recursion limit.

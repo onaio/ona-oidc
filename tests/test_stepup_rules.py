@@ -2,11 +2,13 @@
 
 import enum
 import sys
+from urllib.parse import quote
 
 from django.test import SimpleTestCase
 
 from oidc.stepup_rules import (
     as_level,
+    endpoint_query_problem,
     is_http_url,
     issuer_problem,
     origin_of,
@@ -167,6 +169,26 @@ class TestIssuerProblem(SimpleTestCase):
 
                 self.assertIn("{tenantid}", problem)
                 self.assertIn("<tenant-id>", problem)
+
+
+class TestEndpointQueryProblem(SimpleTestCase):
+    """Tests for function endpoint_query_problem"""
+
+    def test_a_repeated_member_name_in_the_claims_query_is_refused(self):
+        """json.loads keeps the last member, so a claim of the first one
+        would be lost. The message names the member. The same claims with
+        no repeat pass."""
+        good = '{"id_token":{"email":{"essential":true},"acr":null}}'
+        self.assertIsNone(endpoint_query_problem(f"{GOOD_URL}&claims={quote(good)}"))
+        for claims, name in (
+            ('{"id_token":{"email":null},"id_token":{"acr":null}}', "id_token"),
+            ('{"id_token":{"acr":null,"acr":{"value":"gold"}}}', "acr"),
+            ('{"id_token":{"acr":{"value":"a","value":"b"}}}', "value"),
+        ):
+            with self.subTest(claims=claims):
+                problem = endpoint_query_problem(f"{GOOD_URL}&claims={quote(claims)}")
+
+                self.assertIn(f"more than once: {name!r}", problem)
 
 
 class TestAsLevel(SimpleTestCase):
