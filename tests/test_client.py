@@ -789,15 +789,16 @@ class OpenIDClientTestCase(TestCase):
             allow_redirects=False,
         )
 
-    def _assert_secret_not_exposed(self, mock_requests_post, logs, raised):
-        # Only query mode puts the secret in the URL. Without it, the checks
-        # below cannot fail.
+    def _assert_secret_not_exposed(
+        self, mock_requests_post, logs, raised, sent_in="params"
+    ):
+        # The secret must reach the request, or the checks below cannot fail.
         self.assertIn(
-            LEAKY_SECRET, mock_requests_post.call_args.kwargs["params"].values()
+            LEAKY_SECRET, mock_requests_post.call_args.kwargs[sent_in].values()
         )
         self.assertTrue(all(record.exc_info is None for record in logs.records))
         self.assertNotIn(LEAKY_SECRET, "\n".join(logs.output))
-        reported = [getattr(r, "token_response", {}) for r in logs.records]
+        reported = [vars(r) for r in logs.records]
         self.assertNotIn(LEAKY_SECRET, str(reported))
         formatted = "".join(
             traceback.format_exception(type(raised), raised, raised.__traceback__)
@@ -816,16 +817,16 @@ class OpenIDClientTestCase(TestCase):
         response._content = content
         return response
 
-    @override_settings(OPENID_CONNECT_AUTH_SERVERS=QUERY_MODE_AUTH_SERVERS)
     @patch.object(requests, "post")
     def test_retrieve_tokens_does_not_follow_a_redirect(self, mock_requests_post):
         """Any redirect can send the code, the PKCE verifier and the client
         secret to another URL. The client does not follow it, and any answer
         outside 2xx is a failed request, whatever its body."""
         bodies = (b'{"id_token": "from-the-redirect"}', b"<html>Moved</html>")
-        statuses = (100, 300, 301, 302, 303, 305, 307, 308)
-        for status_code, body in product(statuses, bodies):
-            with self.subTest(status_code=status_code, body=body):
+        statuses = (100, 300, 301, 302, 303, 305, 307, 308, 600, 999)
+        for mode, status_code, body in product(REQUEST_MODES, statuses, bodies):
+            server = {**QUERY_MODE_AUTH_SERVERS["pkce"], "REQUEST_MODE": mode}
+            with self.subTest(mode=mode, status_code=status_code, body=body):
                 mock_requests_post.reset_mock()
                 response = self._token_response(status_code, body)
                 response.headers["Location"] = (
@@ -833,21 +834,25 @@ class OpenIDClientTestCase(TestCase):
                 )
                 mock_requests_post.return_value = response
 
-                with self.assertLogs("oidc.client", level="ERROR") as logs:
-                    with self.assertRaises(TokenVerificationFailed) as raised:
-                        OpenIDClient("pkce").retrieve_tokens_using_auth_code(
-                            "auth_code", "123"
-                        )
+                with override_settings(OPENID_CONNECT_AUTH_SERVERS={"pkce": server}):
+                    with self.assertLogs("oidc.client", level="DEBUG") as logs:
+                        with self.assertRaises(TokenVerificationFailed) as raised:
+                            OpenIDClient("pkce").retrieve_tokens_using_auth_code(
+                                "auth_code", "123"
+                            )
 
-                self.assertFalse(
-                    mock_requests_post.call_args.kwargs["allow_redirects"]
-                )
+                kwargs = mock_requests_post.call_args.kwargs
+                self.assertFalse(kwargs["allow_redirects"])
+                sent_in = "data" if mode == "form_post" else "params"
+                other = "params" if mode == "form_post" else "data"
+                self.assertIsNone(kwargs[other])
+                self.assertEqual(len(logs.records), 1)
                 self.assertEqual(
                     logs.records[0].getMessage(),
                     f"Token request failed: HTTP {status_code}",
                 )
                 self._assert_secret_not_exposed(
-                    mock_requests_post, logs, raised.exception
+                    mock_requests_post, logs, raised.exception, sent_in
                 )
 
     def _retrieve_tokens_expecting_failure(self):
