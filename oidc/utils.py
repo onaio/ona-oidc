@@ -182,12 +182,19 @@ def parse_bounded_int(value: Any, maximum: int, minimum: int = 1) -> Optional[in
     return int(value) if minimum <= value <= maximum else None
 
 
+def _default_cache_settings() -> Mapping:
+    """``CACHES['default']``, or ``{}`` when it or ``CACHES`` is not a
+    mapping. The ``oidc.E003`` check reports such a value."""
+    caches = getattr(settings, "CACHES", None)
+    default = caches.get("default") if isinstance(caches, Mapping) else None
+    return default if isinstance(default, Mapping) else {}
+
+
 def default_cache_is(backend_class) -> bool:
     """Whether the backend of ``CACHES['default']`` is ``backend_class`` or
     a subclass of it. ``backend_class`` can be a tuple of classes. A backend
     path that cannot be imported gives False."""
-    caches = getattr(settings, "CACHES", {}) or {}
-    path = caches.get("default", {}).get("BACKEND", "")
+    path = _default_cache_settings().get("BACKEND", "")
     if not isinstance(path, str):
         return False
     try:
@@ -207,8 +214,7 @@ def cache_problems() -> List[str]:
     grant or redeem one state. The dummy cache reports success and stores
     nothing, so every step-up fails after the user proves a factor.
     """
-    caches = getattr(settings, "CACHES", {}) or {}
-    options = caches.get("default", {}).get("OPTIONS") or {}
+    options = _default_cache_settings().get("OPTIONS") or {}
     problems = []
     if isinstance(options, Mapping) and options.get("default_noreply"):
         problems.append("CACHES['default'] must not set OPTIONS['default_noreply']")

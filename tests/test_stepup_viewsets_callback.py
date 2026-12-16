@@ -142,6 +142,36 @@ class TestStepUpCallbackMixin(TestCase):
             ],
         )
 
+    def test_a_view_without_the_success_hook_refuses_before_the_spend(self):
+        """Otherwise the user proves a factor, the state is spent, and only
+        then does the missing hook fail."""
+        from oidc.stepup_viewsets import StepUpCallbackMixin
+
+        class NoHookView(StepUpCallbackMixin):
+            def verify_step_up_context(self, request, context):
+                return None
+
+        _, state = build_step_up_url("kc", context={"audience": "reveal"})
+        with (
+            patch(
+                "oidc.stepup.OpenIDClient.retrieve_tokens_using_auth_code"
+            ) as exchange,
+            self.assertLogs("oidc.stepup_viewsets", "ERROR") as logs,
+        ):
+            outcome = NoHookView().complete_step_up(
+                SimpleNamespace(user=None), "code", state, "kc"
+            )
+
+        self.assertEqual(outcome, (None, "step_up_unavailable"))
+        self.assertIn("on_step_up_verified on NoHookView", logs.output[-1])
+        exchange.assert_not_called()
+        self.assertEqual(
+            self._complete(
+                self._view(), self._fresh(acr="gold", email="ana@example.org"), state
+            ),
+            ("granted:reveal", None),
+        )
+
     def test_a_callback_from_another_session_leaves_the_flow_open(self):
         """Otherwise any session that gets the state can cancel the flow of
         the user who started it."""
@@ -574,6 +604,9 @@ class TestStepUpCallbackMixin(TestCase):
             def step_up_auth_server(self, request):
                 seen.append(request)
                 return request.tenant_server
+
+            def on_step_up_verified(self, request, claims, context):
+                return "granted"
 
         request = SimpleNamespace(user=None, tenant_server="kc2")
         with patch(

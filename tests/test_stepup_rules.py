@@ -284,7 +284,7 @@ class TestParseLevels(SimpleTestCase):
         self.assertEqual(parse_levels({"silver", "gold"}), ("gold", "silver"))
 
     def test_values_that_are_not_levels_raise(self):
-        """Each problem raises, so the system check can name it."""
+        """Each problem raises, so a caller can name it."""
         for value in ("gold", 2, None, [], ["gold", ""], ["a b"], [True], [1.5]):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_levels(value)
@@ -305,7 +305,7 @@ class TestSecondsSetting(SimpleTestCase):
         self.assertEqual(seconds_setting({"T": "60"}, "T", 300), 60)
 
     def test_a_bad_value_gives_none_not_the_default(self):
-        """None lets the system check report a value that is set but wrong."""
+        """None lets a caller report a value that is set but wrong."""
         for value in (0, -1, "1.5", True, 86401, " 60"):
             with self.subTest(value=value):
                 self.assertIsNone(seconds_setting({"T": value}, "T", 300))

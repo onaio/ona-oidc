@@ -2,7 +2,6 @@
 System checks for the oidc app
 """
 
-import ipaddress
 from collections.abc import Mapping
 from typing import List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -31,7 +30,7 @@ from oidc.stepup_rules import (
     seconds_setting,
     text_problem,
 )
-from oidc.stepup_settings import deployment_problems, server_problems
+from oidc.stepup_settings import deployment_problems, is_loopback_host, server_problems
 from oidc.stepup_subject import (
     OPAQUE_CLAIMS,
     compares_an_address,
@@ -115,9 +114,8 @@ def check_step_up_demands_fresh_authentication(app_configs=None, **kwargs):
 
 def check_step_up_accepts_no_auth_time(app_configs=None, **kwargs):
     """``REQUIRE_AUTH_TIME: False`` accepts a token with a missing or null
-    ``auth_time``. For a numeric ``auth_time``, it also removes the
-    maximum-age check and the check for a time in the future. The browser
-    can change ``max_age`` and ``prompt`` in the request, so only the
+    ``auth_time``. A token with an ``auth_time`` still gets every
+    ``auth_time`` check. The browser can change ``max_age`` and ``prompt`` in the request, so only the
     provider's policy can force a new sign-in. A deployment whose provider
     policy does that can silence this."""
     offenders = [
@@ -150,15 +148,15 @@ def check_step_up_grants_use_a_shared_cache(app_configs=None, **kwargs):
     host, so a step-up grant or state created on one worker can be unknown
     to the next. With the database cache, ``spend_grant`` refuses a grant
     and the callback refuses its state in a transaction.
-    ``ATOMIC_REQUESTS`` runs each view in one, and with ``AUTOCOMMIT``
-    False the connection is always in one."""
+    ``ATOMIC_REQUESTS`` runs each view in one, and with a false
+    ``AUTOCOMMIT``, such as 0 or None, the connection is always in one."""
     if not _step_up_blocks():
         return []
     if default_cache_is(DatabaseCache):
         alias = router.db_for_write(cache.cache_model_class)
         database = settings.DATABASES.get(alias, {})
-        if database.get("AUTOCOMMIT") is False:
-            setting = "AUTOCOMMIT False"
+        if not database.get("AUTOCOMMIT", True):
+            setting = f"AUTOCOMMIT {database['AUTOCOMMIT']!r}"
         elif database.get("ATOMIC_REQUESTS"):
             setting = "ATOMIC_REQUESTS"
         else:
@@ -353,21 +351,6 @@ _STEP_UP_URL_SETTINGS = (
     "JWKS_ENDPOINT",
     "ISSUER",
 )
-_LOOPBACK_NETWORKS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-)
-
-
-def _is_loopback(host: str) -> bool:
-    """``localhost``, an address in ``127.0.0.0/8``, or ``::1``."""
-    if host == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return any(address in network for network in _LOOPBACK_NETWORKS)
 
 
 def _is_plain_http(value) -> bool:
@@ -376,7 +359,7 @@ def _is_plain_http(value) -> bool:
     if not is_http_url(value):
         return False
     parts = urlsplit(value)
-    return parts.scheme.lower() == "http" and not _is_loopback(parts.hostname)
+    return parts.scheme.lower() == "http" and not is_loopback_host(parts.hostname)
 
 
 def _plain_http_settings(server, block) -> List[str]:

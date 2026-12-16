@@ -13,7 +13,11 @@ from django.http.request import HttpHeaders
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils.datastructures import MultiValueDict
 from django.utils.functional import SimpleLazyObject
-from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
+from django.views.debug import (
+    ExceptionReporter,
+    SafeExceptionReporterFilter,
+    get_default_exception_reporter_filter,
+)
 
 from rest_framework.request import Request
 
@@ -458,6 +462,10 @@ class TestCallbackErrorReports(SimpleTestCase):
     def test_a_report_with_no_request_hides_the_code_in_the_error_text(self):
         """Django makes a report with no request for a logged error that
         has none. The report still renders."""
+        # Django caches the default filter, and a settings override does not
+        # clear the cache.
+        get_default_exception_reporter_filter.cache_clear()
+        self.addCleanup(get_default_exception_reporter_filter.cache_clear)
         try:
             raise RuntimeError(f"/stepup/callback?code={self.code}&lang=sw")
         except RuntimeError:
@@ -465,6 +473,7 @@ class TestCallbackErrorReports(SimpleTestCase):
 
         report = reporter.get_traceback_text()
 
+        self.assertIsInstance(reporter.filter, CallbackExceptionReporterFilter)
         self.assertIn("RuntimeError", report)
         self.assertIn("lang=sw", report)
         self.assertNotIn(self.code, report)

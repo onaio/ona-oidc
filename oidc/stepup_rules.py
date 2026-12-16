@@ -1,5 +1,4 @@
-"""Rules for STEP_UP settings, shared by the system check and the URL
-builder."""
+"""Rules that check the values of the STEP_UP settings."""
 
 import ipaddress
 import json
@@ -512,9 +511,8 @@ def seconds_setting(
     unset, None or ``""``, or None when it is not valid.
 
     A setting of None or ``""`` gives ``default``, not None. A result of
-    None thus means a value that is not valid. The step-up settings
-    rules refuse such a value. The callback reads
-    the settings again, so it uses a safe default for such a value.
+    None thus means a value that is not valid, so a caller can tell it
+    apart from an unset value.
     """
     value = config.get(key)
     if value is None or value == "":

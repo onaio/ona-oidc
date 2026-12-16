@@ -19,6 +19,7 @@ from oidc.stepup import (
     step_up_state_auth_server,
     verify_assurance,
 )
+from oidc.utils import add_to_cache
 from tests.error_reports import escaped_frames, reported_locals
 from tests.stepup_fixtures import (
     KEYCLOAK,
@@ -36,6 +37,18 @@ class TestBuildStepUpUrl(TestCase):
 
     def setUp(self):
         cache.clear()
+
+    def test_the_state_is_not_in_its_cache_key(self):
+        """Cache keys reach logs that values do not, such as Redis MONITOR
+        and slow query logs, so the key holds a hash of the state."""
+        with patch("oidc.stepup.add_to_cache", wraps=add_to_cache) as store:
+            url, state = build_step_up_url("kc")
+
+        key = store.call_args.args[0]
+        self.assertEqual(parse_qs(urlparse(url).query)["state"], [state])
+        self.assertNotIn(state, key)
+        self.assertEqual(key, _step_up_state_key(state))
+        self.assertIsNotNone(cache.get(key))
 
     @override_settings(
         OPENID_CONNECT_AUTH_SERVERS={
