@@ -293,6 +293,21 @@ class TestRedirectSummary(SimpleTestCase):
                 self.assertNotIn("secret", summary)
                 self.assertIn("HttpResponseRedirect: 302", summary)
 
+    def test_a_credential_in_the_fragment_keeps_the_query(self):
+        """The query and the fragment are redacted apart, so the report keeps
+        each name and each value that holds no credential."""
+        summary = redirect_summary(
+            HttpResponseRedirect("/callback?lang=en#id_token=secret&lang=sw")
+        )
+
+        self.assertIn(f"/callback?lang=en#id_token={SUBSTITUTE}&lang=sw", summary)
+
+    def test_a_credential_in_both_parts_is_hidden(self):
+        """Each part hides its own credential."""
+        summary = redirect_summary(HttpResponseRedirect("/cb?code=one#nonce=two"))
+
+        self.assertIn(f"/cb?code={SUBSTITUTE}#nonce={SUBSTITUTE}", summary)
+
     def test_a_url_with_no_credential_is_shown(self):
         """The report keeps the URL for debugging."""
         summary = redirect_summary(HttpResponseRedirect("/cb?lang=en#top"))

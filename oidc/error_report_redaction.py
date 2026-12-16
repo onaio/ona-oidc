@@ -292,5 +292,6 @@ def redirect_summary(response) -> str:
     """The type, status and URL of a redirect response, with each
     credential in the query or the fragment hidden. Its repr would show
     the whole URL."""
-    url = redact_text(response.url)
+    location, separator, fragment = response.url.partition("#")
+    url = f"{redact_text(location)}{separator}{redact_text(fragment)}"
     return f"<{type(response).__name__}: {response.status_code} {url!r}>"
