@@ -1,5 +1,4 @@
-"""Validation of the step-up callback URI, shared by the system check and the
-URL builder."""
+"""Validation of the step-up callback URI."""
 
 import ipaddress
 import re
