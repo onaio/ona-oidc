@@ -1838,13 +1838,27 @@ class NonceLookupTestCase(TestCase):
     def setUp(self):
         cache.clear()
 
-    def decode(self, nonce, expected_nonce=None):
-        """Decode a token that carries ``nonce`` for the default server."""
+    def decode(self, nonce, auth_server="default", **kwargs):
+        """Decode a token that carries ``nonce``. ``kwargs`` go to the
+        client unchanged, so a test can leave ``expected_nonce`` out."""
         claims = {"sub": "1"} if nonce is None else {"sub": "1", "nonce": nonce}
         with patch("oidc.client.jwt.decode", return_value=claims):
-            return OpenIDClient("default").verify_and_decode_id_token(
-                "h.p.s", expected_nonce=expected_nonce
+            return OpenIDClient(auth_server).verify_and_decode_id_token(
+                "h.p.s", **kwargs
             )
+
+    def test_an_explicit_none_expected_nonce_is_a_mismatch(self, *_mocks):
+        """A caller that lost its stored nonce must not fall back to the
+        login check, which accepts a token with no nonce when
+        ``USE_NONCES`` is False."""
+        self.assertFalse(OpenIDClient("pkce").cache_nonces)
+        self.assertEqual(self.decode(None, "pkce")["sub"], "1")
+        for nonce in (None, LOGIN_NONCE):
+            with (
+                self.subTest(nonce=nonce),
+                self.assertRaises(NonceVerificationFailed),
+            ):
+                self.decode(nonce, "pkce", expected_nonce=None)
 
     def test_a_nonce_of_another_shape_is_not_looked_up(self, *_mocks):
         """The entry is this server's, so only the shape check refuses it."""
@@ -1881,25 +1895,29 @@ class NonceLookupTestCase(TestCase):
         entry = {"auth_server": "default", "redirect_after": "/x"}
         cache.set(LOGIN_NONCE, entry)
 
-        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        self.assertEqual(
+            self.decode(LOGIN_NONCE, expected_nonce=LOGIN_NONCE)["sub"], "1"
+        )
         for nonce in ("m" * 43, None):
             with (
                 self.subTest(nonce=nonce),
                 self.assertRaises(NonceVerificationFailed),
             ):
-                self.decode(nonce, LOGIN_NONCE)
+                self.decode(nonce, expected_nonce=LOGIN_NONCE)
         self.assertEqual(cache.get(LOGIN_NONCE), entry)
 
     def test_a_nonce_that_is_not_ascii_is_a_mismatch(self, *_mocks):
         """A lone surrogate cannot be encoded. It must fail as a nonce
         mismatch, not raise ``UnicodeEncodeError``."""
-        self.assertEqual(self.decode(LOGIN_NONCE, LOGIN_NONCE)["sub"], "1")
+        self.assertEqual(
+            self.decode(LOGIN_NONCE, expected_nonce=LOGIN_NONCE)["sub"], "1"
+        )
         for nonce in ("\ud800" * 43, "\u00e9" * 43, "n" * 42 + "\u212a"):
             with (
                 self.subTest(nonce=ascii(nonce[-1])),
                 self.assertRaises(NonceVerificationFailed),
             ):
-                self.decode(nonce, LOGIN_NONCE)
+                self.decode(nonce, expected_nonce=LOGIN_NONCE)
 
     def test_the_expected_nonce_is_hidden_in_error_reports(self, *_mocks):
         """A caller can pass the nonce of its flow. A bare decorator hides
