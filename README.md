@@ -448,11 +448,13 @@ OPENID_IMPORT_USER = {
 
 The sign-in token request no longer follows a redirect from the `TOKEN_ENDPOINT` of an auth server in `OPENID_CONNECT_AUTH_SERVERS`. `OPENID_IMPORT_USER` is not changed yet. Earlier releases followed a 307 or 308 redirect, and sign-in worked. Now every sign-in through that provider fails. Users see the error page "Unable to retrieve ID Token". The log shows `Token request failed: HTTP <status>`, for example `HTTP 308`.
 
-To fix it, set `TOKEN_ENDPOINT` to the final URL. A redirect can point to a URL that also redirects. To find the final URL, use the `token_endpoint` value from the provider's `/.well-known/openid-configuration` document. Or run this command and use the URL that it prints:
+To fix it, set `TOKEN_ENDPOINT` to the final URL. A redirect can point to a URL that also redirects. To find the final URL, use the `token_endpoint` value from the provider's `/.well-known/openid-configuration` document. Or run this command:
 
 ```sh
-curl -sS -o /dev/null -L -X POST -w '%{url_effective}\n' <TOKEN_ENDPOINT>
+curl -sS -o /dev/null -L -d '' --post301 --post302 --post303 -w '%{http_code} %{url_effective}\n' <TOKEN_ENDPOINT>
 ```
+
+The command prints a status and a URL. Use the URL. If the status is 3xx or 411, the command did not get to the token endpoint.
 
 The discovery `token_endpoint` can also redirect, for example behind a TLS proxy with a bad configuration. If that URL also redirects, use the URL that the curl command prints. Do not copy a `Location` header that has a query string. When `REQUEST_MODE` is `query`, that query string can contain the client secret.
 
