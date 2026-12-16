@@ -274,9 +274,11 @@ verified, for a binding that compares an address. With it, a provider that
 sends the address only in `emails` fails step-up. The `oidc.W006`
 system check warns when the binding compares an address, the opt-out is
 set and the server does not set `REQUIRE_VERIFIED_EMAIL`. Each step-up
-callback must make this check with `verify_email_verified`. It must also
-check the subject and the assurance level, because `verify_email_verified`
-does not make these checks.
+callback must make this check with `verify_email_verified`. That function
+checks only the address. The callback must also compare the subject claim
+with the user, and check the assurance claim and `auth_time`, as
+[Step-up authentication](#step-up-authentication) tells.
+`oidc.stepup.subject_binding` gives the claim and the user field to compare.
 
 When `sub` or `oid` is read into the `email` field, step-up always applies
 the server's settings, as login does, because these claims are not
