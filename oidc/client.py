@@ -793,7 +793,6 @@ class OpenIDClient:
                 # Any redirect can send the code and secret to another URL.
                 allow_redirects=False,
             )
-            response.raise_for_status()
             if not 200 <= response.status_code < 300:
                 raise requests.HTTPError(response=response)
             tokens = response.json()
