@@ -16,6 +16,7 @@ HIDDEN_NAMES = frozenset(
         "code",
         "state",
         "id_token",
+        "oidc_id_token",
         "access_token",
         "refresh_token",
         "code_verifier",

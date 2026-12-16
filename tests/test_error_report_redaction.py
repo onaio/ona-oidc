@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 from django.http import HttpResponseRedirect
 from django.test import SimpleTestCase, override_settings
+from django.utils.datastructures import MultiValueDict
 
 from oidc.error_report_redaction import (
     SUBSTITUTE,
@@ -16,6 +17,7 @@ from oidc.error_report_redaction import (
     is_request_header_name,
     meta_header_name,
     redact_key,
+    redact_parameters,
     redact_query,
     redact_text,
     redirect_summary,
@@ -88,6 +90,21 @@ class TestRedactQuery(SimpleTestCase):
         query = "lang=sw&q=a%20b&empty="
 
         self.assertIs(redact_query(query), query)
+
+
+class TestRedactParameters(SimpleTestCase):
+    """Tests for function redact_parameters"""
+
+    def test_the_id_token_in_a_copied_session_is_hidden(self):
+        """The callback keeps the raw ID token as ``oidc_id_token`` in the
+        session for logout."""
+        redacted = redact_parameters(
+            MultiValueDict({"oidc_id_token": ["secret"], "lang": ["sw"]})
+        )
+
+        self.assertEqual(redacted.getlist("oidc_id_token"), [SUBSTITUTE])
+        self.assertEqual(redacted.getlist("lang"), ["sw"])
+        self.assertTrue(holds_secret("oidc_id_token=secret"))
 
 
 class TestRedactText(SimpleTestCase):
