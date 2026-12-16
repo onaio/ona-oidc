@@ -9,7 +9,7 @@ import threading
 import time
 from contextlib import ExitStack
 from datetime import timedelta
-from itertools import permutations
+from itertools import permutations, product
 from urllib.parse import parse_qs, urlparse
 
 from django.conf import settings
@@ -2402,11 +2402,13 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
     def test_a_failed_login_cannot_be_replayed(self):
-        """Every failing end of the callback removes the PKCE verifier, so a
-        replay of the same code and state gets 401 and makes no second token
-        request. The "pkce" server has browser binding off, so nothing else
-        spends the state."""
-        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        """Every failure after the token request starts removes the PKCE
+        verifier, in form_post and query mode, so a replay of the same code
+        and state gets 401 and makes no second token request. The "pkce"
+        server has browser binding off, so nothing else spends the state."""
+        view = UserModelOpenIDConnectViewset.as_view(
+            {"get": "callback", "post": "callback"}
+        )
         id_token = jwt.encode({"sub": "user@example.com"}, "k", algorithm="HS256")
         failures = {
             "token request": (
@@ -2464,7 +2466,9 @@ class TestUserModelOpenIDConnectViewset(TestCase):
             "retrieve_tokens_using_auth_code": {"return_value": {"id_token": id_token}},
             "verify_and_decode_id_token": {"return_value": {"sub": "user@example.com"}},
         }
-        for case, (first_status, method, behaviour) in failures.items():
+        for mode, (case, (first_status, method, behaviour)) in product(
+            ("form_post", "query"), failures.items()
+        ):
             # The JWKS fetch runs inside verify_and_decode_id_token, so that
             # case needs the real method.
             patches = {
@@ -2476,7 +2480,15 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 },
                 method: behaviour,
             }
-            with self.subTest(case), ExitStack() as stack:
+            servers = {
+                **OPENID_CONNECT_AUTH_SERVERS,
+                "pkce": {**OPENID_CONNECT_AUTH_SERVERS["pkce"], "RESPONSE_MODE": mode},
+            }
+            with (
+                self.subTest(case, mode=mode),
+                override_settings(OPENID_CONNECT_AUTH_SERVERS=servers),
+                ExitStack() as stack,
+            ):
                 mocks = {
                     name: stack.enter_context(
                         patch.object(OpenIDClient, name, **kwargs)
@@ -2484,13 +2496,14 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                     for name, kwargs in patches.items()
                 }
                 token_request = mocks["retrieve_tokens_using_auth_code"]
-                state = f"pkce_{case.replace(' ', '_')}"
+                state = f"pkce_{mode}_{case.replace(' ', '_')}"
                 cache.set(state_cache_key(state), "123")
                 self.assertEqual(cache.get(state_cache_key(state)), "123")
                 data = {"state": state, "code": "c"}
+                send = self.factory.post if mode == "form_post" else self.factory.get
 
-                first = view(self.factory.post("/", data=data), auth_server="pkce")
-                replay = view(self.factory.post("/", data=data), auth_server="pkce")
+                first = view(send("/", data=data), auth_server="pkce")
+                replay = view(send("/", data=data), auth_server="pkce")
 
                 self.assertEqual(first.status_code, first_status)
                 self.assertIsNone(cache.get(state_cache_key(state)))
@@ -2596,11 +2609,39 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 self.assertEqual(response.status_code, expected)
                 logged = str(log.mock_calls)
                 if server == "pkce":
-                    delete.assert_called_with(state_cache_key(state))
+                    delete.assert_called_once_with(state_cache_key(state))
                     self.assertIn("ConnectionError", logged)
                 else:
                     delete.assert_not_called()
                 self.assertNotIn(state, logged)
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+    )
+    def test_an_identity_provider_error_removes_the_verifier(self):
+        """With browser binding off, an error response from the identity
+        provider (state and error, no code) gets 400 and removes the PKCE
+        verifier, so a replay with a code gets 401 and no token request."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        state = "pkce_idp_error"
+        cache.set(state_cache_key(state), "123")
+        self.assertEqual(cache.get(state_cache_key(state)), "123")
+        with patch.object(
+            OpenIDClient, "retrieve_tokens_using_auth_code"
+        ) as token_request:
+            response = view(
+                self.factory.post("/", data={"state": state, "error": "access_denied"}),
+                auth_server="pkce",
+            )
+            replay = view(
+                self.factory.post("/", data={"state": state, "code": "c"}),
+                auth_server="pkce",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIsNone(cache.get(state_cache_key(state)))
+        self.assertEqual(replay.status_code, 401)
+        token_request.assert_not_called()
 
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
@@ -2653,6 +2694,7 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 ):
                     failed = view(callback, auth_server="pkce")
                 self.assertEqual(failed.status_code, 401)
+                self.assertIsNone(cache.get(state_cache_key(state)))
 
                 resubmit = view(
                     self.factory.post(
@@ -2674,10 +2716,10 @@ class TestUserModelOpenIDConnectViewset(TestCase):
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
-    def test_username_form_on_a_pkce_server_keeps_the_verifier(self):
-        """Showing the username form keeps the PKCE verifier. The re-submit
-        does not read the verifier, and the continuation is single use; the
-        sign-in then removes the verifier."""
+    def test_username_form_on_a_pkce_server_removes_the_verifier(self):
+        """Showing the username form removes the PKCE verifier, so a replay
+        of the same code and state gets 401 and makes no second token
+        request. The form's re-submit still signs in."""
         view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
         state = "pkce_username_form"
         cache.set(state_cache_key(state), "123")
@@ -2697,9 +2739,17 @@ class TestUserModelOpenIDConnectViewset(TestCase):
                 auth_server="pkce",
             )
 
+            replay = view(
+                self.factory.post("/", data={"state": state, "code": "c"}),
+                auth_server="pkce",
+            )
+            token_requests = OpenIDClient.retrieve_tokens_using_auth_code.call_count
+
         self.assertEqual(form.status_code, 200)
         self.assertIn(LOGIN_CONTINUATION_FIELD, form.data)
-        self.assertEqual(cache.get(state_cache_key(state)), "123")
+        self.assertIsNone(cache.get(state_cache_key(state)))
+        self.assertEqual(replay.status_code, 401)
+        self.assertEqual(token_requests, 1)
 
         resubmit = view(
             self.factory.post(
@@ -2715,7 +2765,6 @@ class TestUserModelOpenIDConnectViewset(TestCase):
 
         self.assertEqual(resubmit.status_code, 302)
         self.assertTrue(User.objects.filter(username="jane_chosen").exists())
-        self.assertIsNone(cache.get(state_cache_key(state)))
 
     def test_nonce_and_key_failures_show_a_fixed_message(self):
         """A nonce or signing-key failure shows a fixed message and logs the
@@ -4152,6 +4201,30 @@ class LoginBrowserBindingTestCase(TestCase):
 
         self.assertEqual(response.status_code, 429)
         self.assertIsNone(cache.get(state_cache_key("refused")))
+
+    @override_settings(
+        OPENID_CONNECT_AUTH_SERVERS={
+            "default": {**BINDING_AUTH_SERVERS["default"], "USE_PKCE": True}
+        }
+    )
+    def test_a_failed_binding_release_still_removes_the_verifier(self):
+        """When ending the binding raises, the callback has already removed
+        the PKCE verifier."""
+        jar = {}
+        state, response = self._start_login_response(jar)
+        self._store_cookies(jar, response)
+        self.assertIsNotNone(cache.get(state_cache_key(state)))
+
+        with (
+            patch(
+                "oidc.viewsets.release_login_binding",
+                side_effect=ConnectionError("cache down"),
+            ),
+            self.assertRaises(ConnectionError),
+        ):
+            self._callback_with_cookies(state, self._cross_site_post_cookies(jar))
+
+        self.assertIsNone(cache.get(state_cache_key(state)))
 
     def test_completed_login_ends_only_its_own_binding(self):
         """Success ends the finished attempt's binding and no other.

@@ -759,13 +759,15 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
             continues = isinstance(data, dict) and LOGIN_CONTINUATION_FIELD in data
             return response
         finally:
+            # No step after the token exchange reads the verifier. With
+            # binding off, nothing else stops a replay of the same code and
+            # state.
+            if bound:
+                self._clear_login_states(bound["client"], {"state": bound["state"]})
             if bound and not continues:
                 self._expire_login_binding(
                     bound["client"], request.COOKIES, bound["state"]
                 )
-                # A finished login must not leave its verifier. With binding
-                # off, nothing else stops a replay of the same code and state.
-                self._clear_login_states(bound["client"], {"state": bound["state"]})
 
     @sensitive_variables()
     def _callback_response(  # noqa
@@ -802,9 +804,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 if continuation is None:
                     return self._retry_authentication_response()
                 # The stashed `state` binds the re-submit to the login that
-                # rendered the form, and lets the success path's
-                # _clear_login_states drop the PKCE cache entry that
-                # client.login() wrote.
+                # rendered the form.
                 server_response = {
                     "id_token": continuation["id_token"],
                     "state": continuation.get("state"),
@@ -924,7 +924,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                         user_data.update({"username": provided_username})
                     if self._email_is_unverified(client, user_claims, user_data):
                         logger.warning("Login rejected: email address not verified")
-                        self._clear_login_states(client, server_response)
                         return self._unverified_email_response()
                     filter_kwargs = None
                     q_objects = Q()
@@ -949,7 +948,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                         user = self.user_model.objects.get(q_objects)
 
                     if not user and not self.auto_create_user:
-                        self._clear_login_states(client, server_response)
                         response = Response(
                             {
                                 "error": _(
@@ -1067,7 +1065,6 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                     if user:
                         user.last_login = timezone.now()
                         user.save(update_fields=["last_login"])
-                        self._clear_login_states(client, server_response)
                         response = self.generate_successful_response(
                             request,
                             user,
