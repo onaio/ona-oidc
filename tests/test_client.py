@@ -39,6 +39,7 @@ from oidc.client import (
     check_login_binding_cache,
     claim_login_binding,
     has_login_binding,
+    is_well_formed_state,
     login_browser_cookie_name,
     login_browser_id,
     mint_login_browser_id,
@@ -1906,6 +1907,20 @@ class StateCacheKeyTestCase(TestCase):
     def test_distinct_states_get_distinct_keys(self):
         """Two different states never share a cache key."""
         self.assertNotEqual(state_cache_key("state-1"), state_cache_key("state-2"))
+
+
+class IsWellFormedStateTestCase(TestCase):
+    """Tests for method is_well_formed_state"""
+
+    def test_accepts_a_state_login_creates(self):
+        """The value login() uses as state is well formed."""
+        self.assertTrue(is_well_formed_state(secrets.token_urlsafe(32)))
+
+    def test_rejects_anything_else(self):
+        """Missing, non-string, too long and unsafe values are refused."""
+        for state in (None, "", {"a": 1}, "a" * 129, "a b", "a\n", "é"):
+            with self.subTest(state=state):
+                self.assertFalse(is_well_formed_state(state))
 
 
 class LoginBrowserCookieNameTestCase(TestCase):

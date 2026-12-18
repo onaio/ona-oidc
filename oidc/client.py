@@ -67,6 +67,22 @@ def state_cache_key(state: str) -> str:
     return f"{_STATE_CACHE_PREFIX}{state}"
 
 
+# login() mints 43 URL-safe characters. The limit leaves room for a
+# cache KEY_PREFIX below memcached's 250 characters.
+_STATE_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def is_well_formed_state(state: object) -> bool:
+    """
+    Whether ``state`` is safe to use in a cache key.
+
+    The callback receives ``state`` from the request, so it can be any
+    value. Memcached refuses a key that is too long or has a space, and
+    Django then raises ``InvalidCacheKey``.
+    """
+    return isinstance(state, str) and _STATE_PATTERN.fullmatch(state) is not None
+
+
 # Login bindings (RFC 9700 §4.4, login CSRF). Each browser carries a
 # random identifier in an HttpOnly cookie, one per response mode. A
 # login start records its state's digest in the shared cache under
