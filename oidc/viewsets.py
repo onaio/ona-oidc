@@ -49,6 +49,7 @@ from oidc.client import (
     UserInfoRequestFailed,
     claim_login_binding,
     has_login_binding,
+    is_well_formed_state,
     login_browser_cookie_name,
     login_browser_id,
     mint_login_browser_id,
@@ -714,7 +715,7 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
         response the caller sends.
         """
         state = server_response.get("state")
-        if not client.use_pkce or not state:
+        if not client.use_pkce or not is_well_formed_state(state):
             return
         try:
             cache.delete(state_cache_key(state))
@@ -849,7 +850,10 @@ class BaseOpenIDConnectViewset(viewsets.ViewSet):
                 # — so an attacker who reaches this branch with a
                 # chosen `state` cannot probe arbitrary keys (e.g.
                 # session IDs) for existence via cache-hit timing.
-                code_verifier = cache.get(state_cache_key(state_value))
+                # login() never creates a malformed state, so it has no
+                # verifier either.
+                if is_well_formed_state(state_value):
+                    code_verifier = cache.get(state_cache_key(state_value))
 
                 if code_verifier is None:
                     logger.error("PKCE code verifier not found in cache")

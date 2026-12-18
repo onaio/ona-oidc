@@ -2603,6 +2603,46 @@ class TestUserModelOpenIDConnectViewset(TestCase):
     @override_settings(
         OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
         OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
+        CACHES={"default": {"BACKEND": "tests.caches.MemcachedKeyRulesCache"}},
+    )
+    def test_a_malformed_state_gets_401_on_a_memcached_cache_with_pkce(self):
+        """A state that memcached refuses as a key gives the retry page, not
+        500. The posted ID token is not read, so a malformed state does not
+        skip the verifier check."""
+        view = UserModelOpenIDConnectViewset.as_view({"post": "callback"})
+        malformed = {
+            "too long": "a" * 300,
+            "space": "a b",
+            "trailing newline": "a" * 43 + "\n",
+            "not a string": {"a": 1},
+        }
+        for shape, state in malformed.items():
+            with (
+                self.subTest(shape=shape),
+                patch.object(cache, "delete") as delete,
+                patch.object(OpenIDClient, "verify_and_decode_id_token") as decode,
+                patch.object(
+                    OpenIDClient, "retrieve_tokens_using_auth_code"
+                ) as token_request,
+            ):
+                request = self.factory.post(
+                    "/",
+                    data={"state": state, "code": "c", "id_token": "a.b.c"},
+                    format="json",
+                )
+                response = view(request, auth_server="pkce")
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(
+                    response.data["error_title"],
+                    "Authentication request verification failed",
+                )
+                delete.assert_not_called()
+                decode.assert_not_called()
+                token_request.assert_not_called()
+
+    @override_settings(
+        OPENID_CONNECT_VIEWSET_CONFIG=OPENID_CONNECT_VIEWSET_CONFIG,
+        OPENID_CONNECT_AUTH_SERVERS=OPENID_CONNECT_AUTH_SERVERS,
     )
     def test_a_cache_outage_does_not_turn_a_login_response_into_a_500(self):
         """With browser binding off, when the cache cannot delete, a failed
